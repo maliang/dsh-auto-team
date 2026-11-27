@@ -2165,6 +2165,22 @@ export const AUTO_TEAM_CSS = `
 [data-task-detail] [data-awaiting-receipt] {
   color: var(--dsw-alias-state-business-primary, currentColor);
 }
+/* t5：返工为什么没接 —— 三种成因各一档色；行内单行截断，完整原因（宿主原文）由 title 承载。
+   320px 下 dd 撑满剩余列宽，text-overflow 保证不压到 dt、也不把详情区顶宽。 */
+[data-task-detail] [data-detail-rework] {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+[data-task-detail] [data-detail-rework][data-rework-state="delivery-failed"] {
+  color: var(--dsw-alias-state-error-primary, currentColor);
+}
+[data-task-detail] [data-detail-rework][data-rework-state="rework"] {
+  color: var(--dsw-alias-state-warn-primary, currentColor);
+}
 [data-task-detail] [data-usage-metrics] {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

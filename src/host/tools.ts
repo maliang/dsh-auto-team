@@ -22,7 +22,7 @@ import type {
   RejectionCode,
   Result,
 } from '../shared/types.ts'
-import { MEMORY_LINES_PER_TASK, TOOL_PREFIX } from './config.ts'
+import { MAX_ATTEMPTS, MEMORY_LINES_PER_TASK, TOOL_PREFIX } from './config.ts'
 import { parseEntryFile, topicCatalogOf, type EntryDraft } from './memory/entries.ts'
 import { blockedTasks, readyTasks } from './plan/graph.ts'
 import {
@@ -176,6 +176,55 @@ function messageBrief(
     body: truncated ? `${codePoints.slice(0, maxBody).join('')}…` : body,
     ...(truncated ? { truncated: true, bodyChars: codePoints.length } : {}),
   }
+}
+
+/**
+ * 状态工具附带的返工清单来自账本。账本读不到（运行文件损坏，或测试替身没实现 `load`）时
+ * 只丢这一项可选信息，不能把整个 `auto_team_status` 打挂 —— 它是队长唯一的观测口，
+ * 读不到返工清单不该连带看不到任务与成员。
+ */
+function runForRework(store: RunsStore, runId: string | undefined): RunState | null {
+  if (runId === undefined) return null
+  try {
+    return store.load(runId)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * r64：`auto_team_status` 的「为什么卡在返工/失败」投影（只列 `rework` / `failed`）。
+ *
+ * 为什么要这个段：状态工具是队长唯一能看见「没人推进」的窗口。只有 `status: 'rework'`
+ * 时，队长不知道上次门禁退出码、也不知道续跑消息为什么没送到（`lastDispatchError`），
+ * 于是只能凭感觉重派 —— 有了这三个字段，重派/改验收/取消是可以判断的。
+ *
+ * `maxAttempts` 取 `config.MAX_ATTEMPTS`：`ToolsDeps` 里没有设置页读数（返工上限的生效点
+ * 在 `dispatchReady` 的 `deps.maxAttempts()`），这里只做展示口径，不参与任何判定。
+ */
+function reworkTaskBriefsOf(state: RunState | null): Array<{
+  taskId: string
+  attempts: number
+  maxAttempts: number
+  lastExitCode?: number
+  reasons: string[]
+  lastDispatchError?: string
+}> {
+  if (state === null) return []
+  return state.plan.tasks
+    .filter((task) => task.status === 'rework' || task.status === 'failed')
+    .map((task) => {
+      const exitCode = task.evidence?.exitCode
+      return {
+        taskId: task.id,
+        attempts: task.attempts ?? 0,
+        maxAttempts: MAX_ATTEMPTS,
+        ...(typeof exitCode === 'number' ? { lastExitCode: exitCode } : {}),
+        // 人工验收打回时的必改项（门禁转返工时没有 review，返回空数组而不是编理由）。
+        reasons: task.review?.reasons ?? [],
+        ...(task.lastDispatchError === undefined ? {} : { lastDispatchError: task.lastDispatchError }),
+      }
+    })
 }
 
 /** 成员投影（dispatch 与 status 工具共用的那一份，避免两处字段慢慢分叉）。 */
@@ -893,6 +942,8 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         const detail = args?.detail === 'full' ? 'full' : 'compact'
         const limit = detail === 'full' ? STATUS_MESSAGES_FULL_LIMIT : STATUS_MESSAGES_COMPACT_LIMIT
         const messages = snapshot.messages.slice(-limit)
+        // r64：返工/失败任务的解释段（读盘上真值：TaskDetailView 不带 review/lastDispatchError）。
+        const reworkTasks = reworkTaskBriefsOf(runForRework(deps.store, snapshot.runId))
         return {
           ok: true,
           enabled: snapshot.enabled,
@@ -934,6 +985,8 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
             files: snapshot.memory.files.map((file) => `${file.track}/${file.name}`),
           },
           roles: snapshot.roles.map((role) => ({ id: role.id, name: role.name, model: role.model })),
+          // r64：**没有就缺席**（空数组会把「没人卡住」伪装成「有一个空段」，模型会当成异常读）。
+          ...(reworkTasks.length === 0 ? {} : { reworkTasks }),
         }
       },
     },

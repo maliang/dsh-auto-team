@@ -147,6 +147,14 @@ export interface PlanTask {
   autoReceipt?: { at: number; exitCode: number }
   /** 已返工次数（AC-19）：达到 MAX_ATTEMPTS 后转 failed 并需人工处理。 */
   attempts?: number
+  /**
+   * r64：最近一次**续跑消息投递失败**的原因（人话，宿主写入，面板原样渲染）。
+   *
+   * 只有「成员还活着、但消息没送到」时才写：此时任务**保持原状态**（通常是 `rework`），
+   * 由下一轮 tick 重试；投递成功后清除。它的作用是不让失败静默 —— 任务既不显示在跑，
+   * 也不是没人管，用户能从面板看到「卡在投递这一层」。
+   */
+  lastDispatchError?: string
   /** 上一次 resume 的时间（AC-17 幂等去抖，见 RESUME_DEBOUNCE_MS）。 */
   lastResumeAt?: number
   /** 上一次 resume 时任务的状态（与 lastResumeAt 一起构成幂等判据）。 */

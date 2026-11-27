@@ -659,6 +659,8 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
         : {}),
       sendMessage: spawnPorts.sendMessage,
       hostConcurrency,
+      // r64：返工卡/投递失败通知的分母与 applyReceipt 同源（settings 的返工上限）。
+      maxAttempts: () => settingsRepo.read().maxAttempts,
       now,
     })
     // renamed 必须显式投影：bridge 是编排接口层，漏了这一行会「编译通过但面板永远不提示改名」（TECHNICAL §2.5）。

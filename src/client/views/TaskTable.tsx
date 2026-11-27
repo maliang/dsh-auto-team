@@ -269,6 +269,20 @@ function TaskRow(props: {
                 <dd data-detail-attempts>{panel.attemptsText}</dd>
               </>
             ) : null}
+            {panel.reworkNotice ? (
+              // t5：返工为什么没接 —— 投递失败 / 返工第 n 次 / 已转人工。
+              // 文案（含截断与全文）全部来自 viewmodel.reworkNoticeOf；这里只渲染。
+              <>
+                <dt>{panel.reworkNotice.label}</dt>
+                <dd
+                  data-detail-rework
+                  data-rework-state={panel.reworkNotice.state}
+                  title={panel.reworkNotice.title}
+                >
+                  {panel.reworkNotice.text}
+                </dd>
+              </>
+            ) : null}
             {panel.waitReason ? (
               <>
                 <dt>等待</dt>

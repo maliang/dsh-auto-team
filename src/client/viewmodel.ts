@@ -1791,6 +1791,13 @@ export interface TaskRevisionFacts {
    * 历史 run 的 `TaskDetailView` 宿主还没投影 → 缺席即「没记录」，不补、不反推。
    */
   review?: TaskReview
+  /**
+   * t5：宿主写的「上次续跑消息没送到」原文（`PlanTask.lastDispatchError`，r64）。
+   *
+   * 历史 `TaskDetailView` 还没投影该字段 → 缺席即「没记录」，不补、不反推。
+   * 只有 `status='rework'` 时才会变成可见的「上次派发未送达」行（见 `reworkNoticeOf`）。
+   */
+  lastDispatchError?: string
 }
 
 /* ─────────────────── t46：宿主代跑门禁（与「待回执」互斥） ─────────────────── */
@@ -1978,6 +1985,82 @@ export function awaitingReceiptSummaryOf(
   }
 }
 
+/* ───────── t5：返工为什么没接（投递失败 / 返工次数 / 已转人工） ───────── */
+
+/**
+ * 返工提示的三种来源，与 `data-rework-state` 取值一一对应。
+ *
+ * - `delivery-failed`：宿主写了 `lastDispatchError`（成员还在、续跑消息没送到，下一轮 tick 重试）；
+ * - `rework`：仍在返工队列且已有返工次数（宿主 `attempts`）；
+ * - `failed`：返工次数耗尽，已转人工。
+ */
+export type ReworkState = 'delivery-failed' | 'rework' | 'failed'
+
+export interface ReworkNoticeView {
+  state: ReworkState
+  /** 展开区 dt 列的短标签：「投递 / 返工 / 人工」（36px 列宽只放得下两个字）。 */
+  label: string
+  /** 行内文案（失败原文按 code point 截断，完整原文在 `title`）。 */
+  text: string
+  /** `title` 悬停全文：投递失败**必须**能读到宿主写入的原因原文。 */
+  title: string
+}
+
+export const REWORK_DELIVERY_FAILED_TEXT = '上次派发未送达'
+export const REWORK_FAILED_TEXT = '已转人工'
+
+/** 行内展示失败原文的上限（code point，中文/emoji 都算 1）；全文由 `title` 承载。 */
+export const REWORK_ERROR_MAX = 36
+
+/** 返工次数归一：只认有限正数（旧快照缺席 / 0 都不显示「返工第 0 次」）。 */
+function reworkAttemptsOf(task: TaskCardSource): number {
+  const raw = task.attempts
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 0
+  return Math.floor(raw)
+}
+
+/**
+ * 返工提示的**唯一判定与文案出处**（任务行与展开区都消费本函数，组件不得另写一句）。
+ *
+ * 判定顺序：投递失败（有宿主原文）→ 返工第 n 次 → 已转人工。
+ * 三者互斥；`status` 不是 `rework`/`failed` 时返回 `undefined`（不渲染该行）。
+ */
+export function reworkNoticeOf(task: TaskCardSource): ReworkNoticeView | undefined {
+  const attempts = reworkAttemptsOf(task)
+  const error = (task.lastDispatchError ?? '').trim()
+  if (task.status === 'rework' && error !== '') {
+    const attemptNote = attempts > 0 ? `本任务已返工 ${attempts} 次。` : ''
+    return {
+      state: 'delivery-failed',
+      label: '投递',
+      text: `${REWORK_DELIVERY_FAILED_TEXT} · ${truncateCodePoints(error, REWORK_ERROR_MAX)}`,
+      title:
+        `${REWORK_DELIVERY_FAILED_TEXT}：${error}。${attemptNote}` +
+        '任务仍在返工队列，下一轮派发会自动重试；若持续失败，请检查该成员是否已被宿主回收。',
+    }
+  }
+  if (task.status === 'rework' && attempts > 0) {
+    return {
+      state: 'rework',
+      label: '返工',
+      text: `返工第 ${attempts} 次`,
+      title: `本任务已返工 ${attempts} 次，门禁仍未通过。若怀疑验收命令有误，可修改验收后重跑；也可取消任务后重新派发。`,
+    }
+  }
+  if (task.status === 'failed') {
+    return {
+      state: 'failed',
+      label: '人工',
+      text: REWORK_FAILED_TEXT,
+      title:
+        attempts > 0
+          ? `已连续返工 ${attempts} 次仍未通过门禁，任务已转人工处理。建议：改验收命令后重跑 / 重新派发成员 / 取消任务。`
+          : '任务门禁未通过且已转人工处理（没有返工次数记录）。建议：改验收命令后重跑 / 重新派发成员 / 取消任务。',
+    }
+  }
+  return undefined
+}
+
 /** 任务卡可消费的来源：`TaskDetailView`（历史）+ 可选修订事实（当前 run 才有）。 */
 export type TaskCardSource = TaskDetailView & TaskRevisionFacts
 
@@ -2029,6 +2112,12 @@ export interface TaskRowView {
   actions: TaskActionView[]
   /** r33：附加标记「待回执」—— 状态徽标仍是任务状态，两者并存，不互相改写。 */
   awaitingReceipt?: AwaitingReceiptView
+  /**
+   * t5：返工为什么没接 —— 投递失败 / 返工次数 / 已转人工。
+   *
+   * 与 `awaitingReceipt` 同构：只是附加事实，不改写 badge；文案唯一出处是 `reworkNoticeOf`。
+   */
+  reworkNotice?: ReworkNoticeView
 }
 
 /** 修订徽标文案（r21）：宿主只下发事实位，中文在客户端这一处。 */
@@ -2103,6 +2192,9 @@ export function taskRowOf(task: TaskCardSource, expanded: boolean): TaskRowView 
   if (awaitingReceiptOf(task)) {
     row.awaitingReceipt = { text: AWAITING_RECEIPT_TEXT, title: awaitingReceiptTitleOf(task) }
   }
+  // t5：返工为什么没接（与展开区同一份文案）。
+  const rowRework = reworkNoticeOf(task)
+  if (rowRework !== undefined) row.reworkNotice = rowRework
   return row
 }
 
@@ -2133,6 +2225,8 @@ export interface TaskDetailPanelView {
   awaitingReceipt?: AwaitingReceiptView
   /** r42：展开区里的验收结论行 —— 只有 `task.review` 存在时才出现（旧快照不补）。 */
   review?: TaskReviewView
+  /** t5：展开区里的返工说明行 —— 与任务行共用 `reworkNoticeOf` 的同一份文案。 */
+  reworkNotice?: ReworkNoticeView
 }
 
 /** 展开区的内容（键值行）。没有的东西给「未声明 / 无」，不留空行。 */
@@ -2176,6 +2270,9 @@ export function taskDetailOf(task: TaskCardSource): TaskDetailPanelView {
   // r42：验收结论紧跟门禁/回执（先给「机器过了没」，再给「人点头了没」）。
   const review = taskReviewViewOf(task)
   if (review !== undefined) panel.review = review
+  // t5：返工为什么没接 —— 同一份 `reworkNoticeOf`，与任务行不会分叉。
+  const rework = reworkNoticeOf(task)
+  if (rework !== undefined) panel.reworkNotice = rework
   return panel
 }
 
@@ -3261,6 +3358,8 @@ export function buildTaskDetail(task: PlanTask, parts: TaskDetailContext): TaskC
   if (task.autoReceipt !== undefined) detail.autoReceipt = { ...task.autoReceipt }
   // r42：人工验收结论原样带入（`PlanTask.review`；旧快照/历史 run 缺席就不显示）。
   if (task.review !== undefined) detail.review = task.review
+  // t5：投递失败原因原样带入（宿主 r64 写入；缺席 = 没失败过，不显示该行）。
+  if (typeof task.lastDispatchError === 'string') detail.lastDispatchError = task.lastDispatchError
   return detail
 }
 

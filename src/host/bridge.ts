@@ -3744,7 +3744,13 @@ function uniqueCodes(raws: string[]): RejectionCode[] {
   return codes
 }
 
-function skipText(reason: string): string {
+/**
+ * 派发跳过码 → 面板人话（dispatch 动作的 notices 唯一翻译口）。
+ *
+ * 导出供单测逐条锁文案：新增拒绝码时 default 会把英文码原样丢给用户，r64 的
+ * `DELIVERY_FAILED` 就是这么漏出去的。
+ */
+export function skipText(reason: string): string {
   switch (reason) {
     case 'CONCURRENCY_FULL':
       return '并发已满，等运行中的任务结束再派发'
@@ -3756,6 +3762,9 @@ function skipText(reason: string): string {
       return '实际模型与角色声明不一致：请核对模型路由'
     case 'ALREADY_RUNNING':
       return '成员已在运行（幂等，不重复起人）'
+    // r64：投递失败时任务保持原状态、下一轮 tick 自动重试；面板不能只显示英文码。
+    case 'DELIVERY_FAILED':
+      return '续跑消息未送达，下一轮重试（任务保持原状态）'
     default:
       return reason
   }

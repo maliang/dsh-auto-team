@@ -97,6 +97,14 @@ export interface DispatchDeps {
   /** 可选：宿主实际并发上限（缺省用 DEFAULT_MAX_CONCURRENT）。 */
   hostConcurrency?(): { limit: number; source: 'host' | 'default' }
   /**
+   * 可选：读真实返工上限（settings.maxAttempts）。
+   *
+   * 返工卡与投递失败通知的「第 n/m 次」分母必须与 `applyReceipt` 真实使用的 `limit` 同源，
+   * 否则用户把设置改成 5、卡片却仍写「第 2/3 次」。端口缺失/抛错/非正数一律回落
+   * `MAX_ATTEMPTS`（绝不显示 0 或 NaN）。
+   */
+  maxAttempts?(): number
+  /**
    * 可选：成员名算法注入点（缺省即本文件的 `memberNameFor`）。
    *
    * 生产装配不传；测试注入一个「恒同名」的算法，验证同名任务会被确定性追加序号继续派发
@@ -109,7 +117,7 @@ export interface DispatchDeps {
 export interface DispatchResult {
   state: RunState
   started: string[]
-  skipped: { taskId: string; reason: RejectionCode | 'ALREADY_RUNNING' }[]
+  skipped: { taskId: string; reason: RejectionCode | 'ALREADY_RUNNING' | 'DELIVERY_FAILED' }[]
   errors: { taskId: string; error: string; code?: RejectionCode }[]
   /** 本轮真消歧的任务（`suffix > 0` 且非沿用旧名）；bridge 把它转成用户可读 notice（AC-5）。 */
   renamed: RenameRecord[]
@@ -134,6 +142,23 @@ const READABLE_MAX = 20
 
 /** 消息账本里短任务标签的字符上限（含省略号；r28）。 */
 const TASK_LABEL_MAX = 60
+
+/**
+ * 返工卡里门禁证据尾部的字符上限（r64）。
+ *
+ * 证据 `tail` 默认就有 `GATE_TAIL_CHARS` 那么大，返工卡再原样贴进去会让成员上下文与
+ * run JSON 账本同时膨胀；1200 字符足够看清失败现场（错误行一般在前几十行），
+ * 超出部分**必须**在文案里显式注明截断 —— 静默截断会让成员误以为输出就到这里。
+ */
+const REWORK_TAIL_MAX = 1200
+
+/**
+ * r64 的三条账本通知标识：写在 `body` 开头，既是人眼可见的分类，也是**幂等判据**
+ * （同 taskId + 同标识只写一次，避免每个 tick 都刷一条）。
+ */
+const REWORK_CARD_MARK = '【返工派发】'
+const DELIVERY_FAILED_MARK = '【投递失败】'
+const REWORK_EXHAUSTED_MARK = '【返工用尽】'
 
 /** 身份短哈希位数（base36 末 6 位）。 */
 const HASH_LEN = 6
@@ -633,6 +658,23 @@ function appendMissingPointerHint(next: RunState, state: RunState, task: PlanTas
 }
 
 /**
+ * 读真实返工上限：端口缺失、抛错、非有限数、非正数一律回落 `MAX_ATTEMPTS`。
+ *
+ * `applyReceipt` 侧也做同样的「?? MAX_ATTEMPTS」，但那边拿到的已经是宿主 settings 的数值；
+ * 这里再校验一次是因为端口来自装配层（可能读到损坏的 settings.json），文案绝不能写出
+ * 「第 2/0 次」或「第 2/NaN 次」。
+ */
+function maxAttemptsOf(deps: DispatchDeps): number {
+  if (!deps.maxAttempts) return MAX_ATTEMPTS
+  try {
+    const value = deps.maxAttempts()
+    return Number.isFinite(value) && value > 0 ? value : MAX_ATTEMPTS
+  } catch {
+    return MAX_ATTEMPTS
+  }
+}
+
+/**
  * 派发：把 ready 的任务按空闲并发位创建成员。
  *
  * 串行：整段（含 spawn 的 await 窗口）在 runId 锁内跑，**锁内重新 load** 一次状态 ——
@@ -838,14 +880,44 @@ async function dispatchReadyLocked(state: RunState, deps: DispatchDeps): Promise
       const alive = members === null || members.some((member) => member.id === binding.memberId || member.name === binding.name)
       if (alive) {
         const at = now()
-        const text = resumeText(task)
+        // r64：返工任务必须带着门禁证据与打回理由重新派活；gate / interrupted 等其余状态
+        // 沿用通用续跑文案（它们没有「上一轮没过」这个语义）。
+        const text = task.status === 'rework' ? reworkCardText(task, maxAttemptsOf(deps)) : resumeText(task)
+        // r64：投递结果是翻状态的**唯一**依据。成员没收到消息却把任务写成 running，
+        // 等于「成员在跑、但没人给它新指令」——没人会再管它，直到 artifact 过期。
+        // 未接发送端口（老装配 / 单测）保持旧行为：没有投递通道可判失败，不能凭空造一条。
+        let deliveryError: string | null = null
         if (deps.sendMessage) {
           try {
-            await deps.sendMessage(binding.memberId, text, next.plan.sessionId)
-          } catch {
-            /* 发送失败不拦派发：成员仍活着，下一轮 watcher/resume 会再试 */
+            const sent = await deps.sendMessage(binding.memberId, text, next.plan.sessionId)
+            if (sent.ok === false) {
+              deliveryError = sent.error ?? `宿主返回 ok=false${sent.code ? `（${sent.code}）` : ''}`
+            }
+          } catch (error) {
+            deliveryError = messageOf(error)
           }
         }
+        if (deliveryError !== null) {
+          // 任务**保持原状态**（返工仍是 rework）→ 下一轮 tick 会重新取到它并重试投递。
+          // 不写 captain→member 的账本：那条消息并没有送达，记成「已派活」是假证据。
+          const attempts = task.attempts ?? 0
+          next = patchTask(next, taskId, {
+            lastDispatchError: `续跑消息未送达：${deliveryError}`,
+          })
+          next = appendCaptainNotice(next, {
+            taskId,
+            at,
+            mark: DELIVERY_FAILED_MARK,
+            body:
+              `${DELIVERY_FAILED_MARK}任务 ${taskId}「${taskLabelOf(task)}」续跑消息未送达（${deliveryError}）；` +
+              `任务保持原状态（${task.status}，当前 ${attempts}/${maxAttemptsOf(deps)} 次），下一轮 tick 自动重试。` +
+              '下一步：改验收后重跑 / 在面板上重派 / 取消。',
+          })
+          changed = true
+          skipped.push({ taskId, reason: 'DELIVERY_FAILED' })
+          continue
+        }
+        next = clearDispatchError(next, taskId)
         next = appendMessage(
           next,
           makeMessage({ from: 'captain', to: binding.name, toMemberId: binding.memberId, taskId, at, body: text }),
@@ -1291,6 +1363,8 @@ export function applyReceipt(
   const evidence = receipt.evidence ?? task.evidence
   let next = state
   let body = ''
+  /** r64：本次回执是否把任务推到「返工用尽 → failed」，用于补一条可见的用户通知。 */
+  let exhausted = false
 
   if (receipt.verdict === 'done') {
     next = patchTask(next, taskId, { status: 'done', evidence })
@@ -1316,6 +1390,7 @@ export function applyReceipt(
   } else {
     const nextAttempts = attempts + 1
     const giveUp = nextAttempts >= limit
+    exhausted = giveUp
     next = patchTask(next, taskId, {
       status: giveUp ? 'failed' : 'rework',
       attempts: nextAttempts,
@@ -1333,6 +1408,21 @@ export function applyReceipt(
       ...next.plan,
       tasks: next.plan.tasks.map((item) => (item.id === taskId ? withoutSilentFinish(item) : item)),
     },
+  }
+
+  // r64：返工用尽 → failed 不能只在成员账本里留一条「member → captain」。
+  // 任务不会再被派发、下游永远阻塞，用户必须收到一条可直接照做的指引（改验收后重跑 /
+  // 重派 / 取消）。状态机语义不变，这里只补可见性；同一任务同一原因只写一次（回执可重放）。
+  if (exhausted) {
+    next = appendCaptainNotice(next, {
+      taskId,
+      at,
+      mark: REWORK_EXHAUSTED_MARK,
+      body:
+        `${REWORK_EXHAUSTED_MARK}任务 ${taskId}「${taskLabelOf(task)}」返工已达上限（${attempts + 1}/${limit} 次），已转 failed，下游保持阻塞。` +
+        (receipt.note ? `成员备注：${receipt.note}。` : '') +
+        '下一步：改验收后重跑 / 在面板上重派 / 取消。',
+    })
   }
 
   next = appendMessage(
@@ -1460,6 +1550,106 @@ export function hasLinePointer(text: string): boolean {
 /** 续跑文案：明确「从哪继续」，避免成员当作新任务重头做一遍。 */
 export function resumeText(task: PlanTask): string {
   return `继续执行任务 ${task.id}「${taskLabelOf(task)}」：沿用你已有的上下文，补齐未完成部分；完成后按验收判定回报回执。`
+}
+
+/**
+ * 返工派发文案（r64）：**必须**带着「上一轮为什么没过」重新派活。
+ *
+ * 旧实现里返工任务也走 `resumeText` 的通用续跑文案（「补齐未完成部分」），成员看不到门禁
+ * 退出码、证据尾部和人工打回理由，只能靠猜 —— 返工因此退化成「再跑一次同样的东西」。
+ * 本函数把三样证据原样交给成员：门禁证据（命令 + 退出码 + 尾部）、人工验收打回理由逐条、
+ * 验收命令原文，并明确「只改失败的部分」。
+ *
+ * @param maxAttempts 返工上限（缺省 `MAX_ATTEMPTS`）；只影响「第 n/m 次」的展示。
+ */
+export function reworkCardText(task: PlanTask, maxAttempts: number = MAX_ATTEMPTS): string {
+  const attempt = Math.max(1, task.attempts ?? 1)
+  // 上限不得小于已发生的次数：否则会写出「第 4/3 次返工」这种自相矛盾的文案。
+  const limit = Math.max(attempt, maxAttempts)
+  const lines: string[] = [
+    `${REWORK_CARD_MARK}任务 ${task.id}「${taskLabelOf(task)}」第 ${attempt}/${limit} 次返工 —— 上一轮未通过验收。`,
+    '只改失败的部分，不要重做已完成部分。',
+    '',
+  ]
+
+  const evidence = task.evidence
+  if (evidence) {
+    lines.push(
+      '## 上次门禁证据',
+      `- 命令：\`${evidence.command}\``,
+      `- 退出码：${evidence.exitCode ?? 'null（超时/被杀）'}`,
+      '- 输出尾部：',
+      '```',
+    )
+    const tail = evidence.tail ?? ''
+    const chars = Array.from(tail)
+    if (chars.length > REWORK_TAIL_MAX) {
+      lines.push(chars.slice(0, REWORK_TAIL_MAX).join(''))
+      lines.push('```', `（证据已截断：仅显示前 ${REWORK_TAIL_MAX} 字符，原文共 ${chars.length} 字符）`)
+    } else {
+      lines.push(tail === '' ? '（证据尾部为空）' : tail, '```')
+    }
+  } else {
+    lines.push('## 上次门禁证据', '（无门禁证据：上一轮没有留下证据，按当前失败现象定位）')
+  }
+
+  const reviewReasons = task.review?.verdict === 'fail' ? (task.review.reasons ?? []) : []
+  if (reviewReasons.length > 0) {
+    lines.push(
+      '',
+      `## 人工验收打回理由（${task.review?.by ?? 'review'}）`,
+      ...reviewReasons.map((reason) => `- ${reason}`),
+    )
+  }
+
+  lines.push(
+    '',
+    '## 验收判定（必须实际执行并回报退出码）',
+    task.acceptance === '' ? '（未声明；视为需要人工确认，不得自称完成）' : `\`${task.acceptance}\``,
+    '',
+    `完成后按验收判定回报回执（taskId = ${task.id}）；回执只针对本次任务，不要把上一个任务的结论混进来。`,
+  )
+  return lines.join('\n')
+}
+
+/** 账本里是否已有「队长 → 用户」的某类通知（r64 幂等：同 taskId + 同标识只写一次）。 */
+function hasCaptainNotice(state: RunState, taskId: string, mark: string): boolean {
+  return state.messages.some(
+    (message) =>
+      message.taskId === taskId &&
+      message.from === 'captain' &&
+      message.to === 'user' &&
+      message.body.startsWith(mark),
+  )
+}
+
+/**
+ * 记录一条「队长 → 用户」通知（r64）：已记过同 taskId + 同标识时**原样返回**，不重复写。
+ *
+ * 幂等的必要性：投递失败每个 tick 都会重试，返工回执也会被重放；不去重就会把账本刷满，
+ * 用户反而看不到真正的新信息。
+ */
+function appendCaptainNotice(
+  state: RunState,
+  input: { taskId: string; at: number; mark: string; body: string },
+): RunState {
+  if (hasCaptainNotice(state, input.taskId, input.mark)) return state
+  return appendMessage(
+    state,
+    makeMessage({ from: 'captain', to: 'user', taskId: input.taskId, at: input.at, body: input.body }),
+  )
+}
+
+/** 投递成功后清掉 `lastDispatchError`（保留 undefined 键会污染落盘 JSON 的可读性）。 */
+function clearDispatchError(state: RunState, taskId: string): RunState {
+  const task = state.plan.tasks.find((item) => item.id === taskId)
+  if (!task || task.lastDispatchError === undefined) return state
+  const cleaned: PlanTask = { ...task }
+  delete cleaned.lastDispatchError
+  return {
+    ...state,
+    plan: { ...state.plan, tasks: state.plan.tasks.map((item) => (item.id === taskId ? cleaned : item)) },
+  }
 }
 
 function gateSummary(task: PlanTask, evidence: PlanTask['evidence'], prefix: string): string {

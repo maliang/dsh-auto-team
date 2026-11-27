@@ -27,16 +27,21 @@ import {
   deviationWriteCountOf,
   planStatusView,
   progressOf,
+  reworkNoticeOf,
+  REWORK_ERROR_MAX,
   scopeLockRowOf,
   TASK_PAUSE_TITLE,
   scopeLockRowsOf,
   statusBadge,
   taskActionCommandOf,
   taskActionsOf,
+  taskDetailOf,
   taskPauseCommandOf,
   taskPauseLabelOf,
+  taskRowOf,
   waitReasonOf,
 } from '../src/client/viewmodel.ts'
+import type { TaskCardSource } from '../src/client/viewmodel.ts'
 import { projectRunRowOf, runSummaryRowOf } from '../src/client/tabs/rows.ts'
 import { tasksEmptyStateOf } from '../src/client/nav.ts'
 import { TASK_ACTION_ALLOW, TASK_STATUS_LABELS, taskActionDisabledReason } from '../src/shared/task-actions.ts'
@@ -1315,4 +1320,74 @@ test('样式：r13 新块只用宿主 token，关键尺寸来自设计稿', () =
   // 5) 右栏与左栏共用同一批规则（否则同一任务行两处会长得不一样）
   const shared = block.split('[data-auto-team-panel]').length - 1
   assert.equal(shared > 3, true, '样式必须同时覆盖左栏与右栏作用域')
+})
+
+/* ───────── t5：返工为什么没接（投递失败 / 返工第 n 次 / 已转人工） ───────── */
+
+function reworkCardOf(over: Partial<TaskCardSource> = {}): TaskCardSource {
+  return {
+    id: 't5',
+    title: '返工可见性',
+    roleId: 'dev',
+    roleName: '开发',
+    status: 'rework',
+    dependsOn: [],
+    acceptance: 'true',
+    messageCount: 0,
+    usage: { source: 'unavailable', reason: '无用量事件' },
+    duration: { state: 'unavailable', text: '—', reason: '没有开始时间' },
+    ...over,
+  }
+}
+
+test('t5：返工提示三态同源（行与展开区一份文案），且无 lastDispatchError 时不出该行', () => {
+  // ① 投递失败：行内截断，title 必须能读到宿主原文全文
+  const longError = 'host session closed：目标成员不在本会话中，sendMessage 返回 ok=false'
+  const failedDelivery = reworkCardOf({ lastDispatchError: longError, attempts: 2 })
+  const notice = reworkNoticeOf(failedDelivery)
+  assert.equal(notice?.state, 'delivery-failed')
+  assert.equal(notice?.text.startsWith('上次派发未送达 · '), true, '行内必须先说明是投递失败')
+  assert.equal(notice?.title.includes(longError), true, 'title 必须承载宿主原文（可读全）')
+  const headLength = Array.from('上次派发未送达 · ').length
+  assert.equal(
+    Array.from(notice?.text ?? '').length <= headLength + REWORK_ERROR_MAX + 1,
+    true,
+    '行内文本要截断（原文上限 + 省略号）',
+  )
+  // 行视图与展开区共用同一份判定：deepEqual 即「文案同源」的机械判据
+  assert.deepEqual(taskRowOf(failedDelivery, false).reworkNotice, notice)
+  assert.deepEqual(taskDetailOf(failedDelivery).reworkNotice, notice)
+
+  // ② 返工第 n 次：没有投递错误时退回次数
+  const reworked = reworkCardOf({ attempts: 2 })
+  const reworkNotice = reworkNoticeOf(reworked)
+  assert.equal(reworkNotice?.state, 'rework')
+  assert.equal(reworkNotice?.text, '返工第 2 次')
+  assert.equal(reworkNotice?.title.includes('2 次'), true)
+  assert.deepEqual(taskDetailOf(reworked).reworkNotice, reworkNotice)
+
+  // ③ 已转人工：带返工次数与处置建议
+  const failed = reworkCardOf({ status: 'failed', attempts: 3 })
+  const failedNotice = reworkNoticeOf(failed)
+  assert.equal(failedNotice?.state, 'failed')
+  assert.equal(failedNotice?.text, '已转人工')
+  assert.equal(failedNotice?.title.includes('3 次'), true)
+  assert.equal(failedNotice?.title.includes('取消任务'), true, '必须给出可执行的下一步')
+
+  // ④ 没有 lastDispatchError、也没有返工次数 → 不渲染该行（不补「返工第 0 次」）
+  const blank = reworkCardOf({ attempts: 0 })
+  assert.equal(reworkNoticeOf(blank), undefined)
+  assert.equal(taskRowOf(blank, false).reworkNotice, undefined)
+  assert.equal(taskDetailOf(blank).reworkNotice, undefined)
+  // 非 rework/failed 状态一律不出现（返工行不能污染 done/running）
+  assert.equal(reworkNoticeOf(reworkCardOf({ status: 'done' })), undefined)
+  assert.equal(reworkNoticeOf(reworkCardOf({ status: 'failed', attempts: undefined }))?.state, 'failed')
+
+  // ⑤ 组件只渲染、不另写文案：截断/标点/建议句都只能来自 viewmodel
+  const code = viewCode('TaskTable')
+  assert.match(code, /data-detail-rework/)
+  assert.match(code, /data-rework-state=\{panel\.reworkNotice\.state\}/)
+  assert.match(code, /title=\{panel\.reworkNotice\.title\}/)
+  assert.equal(code.includes('返工第'), false, '组件里不许再写一份返工文案')
+  assert.equal(code.includes('上次派发未送达'), false, '组件里不许再写一份投递失败文案')
 })

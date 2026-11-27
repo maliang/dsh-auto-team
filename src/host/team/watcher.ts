@@ -116,7 +116,9 @@ export interface MemberWatcher {
  *  - 成员重新出现（running / provisioning）→ 中断态任务恢复 `running`；
  *  - 拿不到成员行（status 未知）→ **不动**：未知不等于死亡，误杀比漏报更伤。
  *
- * 只处理 running / gate / interrupted 三类任务：done / failed 是终态，rework 由回执链路负责。
+ * 只处理 running / gate / interrupted 三类任务：done / failed 是终态；rework 不在本函数的
+ * 「存活对账」口径里（返工是等下一轮派发，不是等成员活着），它的孤儿兜底见
+ * `sweepOrphanRework`（同一个 tick 里调用）。
  *
  * `paused`（团队级冻结 + r37 任务级暂停）天然不在这三类里 —— **这是有意的**：暂停不是死亡，
  * 不能因为「成员静默」就把暂停的卡判成 interrupted/failed；解冻由 `resumeTeam` / `resumeTask` 负责。
@@ -419,6 +421,129 @@ export function recordStepReminder(state: RunState, reminder: StepReminder, at: 
   return appendMessage(state, { ...message, messageId: stepReminderKeyOf(reminder.taskId) })
 }
 
+/**
+ * r64：孤儿返工的账本标识（幂等键 = taskId + 本标识）。
+ *
+ * 与 dispatch.ts 的 `【投递失败】` / `【返工用尽】` 同一种做法：正文以标识开头，
+ * 「是否已经提示过」只按标识判，不看正文其余部分 —— 文案调整不该把旧记录判成没提示过。
+ */
+const ORPHAN_REWORK_MARK = '【返工无人接手】'
+
+export interface OrphanReworkSweepInput {
+  now: number
+  /** 返工上限（只用于提示文案里的「n/m」）：缺省 `config.MAX_ATTEMPTS`。 */
+  maxAttempts?: number
+  /**
+   * 当前宿主成员名单（与服务存活对账同一份）。
+   *
+   * **缺省 = 不判成员死活**：只有名单摆在那里才敢说「绑定指向的成员不存在了」，
+   * 与 `reconcileMembers` 同一条纪律（未知 ≠ 死亡，误判会重复起人、重复干活）。
+   */
+  members?: HostMember[]
+}
+
+export interface OrphanReworkSweep {
+  state: RunState
+  /**
+   * 需要调用方**触发一次派发**的任务 id（本函数只判「该派」，不改任务状态；
+   * 真正把任务翻成 running 的仍是 `dispatchReady`）。
+   */
+  dispatchTaskIds: string[]
+  /** 本轮新写入收口提示的任务 id（幂等：同一 taskId 只写一条）。 */
+  notifiedTaskIds: string[]
+  /** 状态变更数（退役死绑定 + 新写提示），供 tick 计入返回值。 */
+  changed: number
+}
+
+/**
+ * r64：**孤儿返工兜底** —— 「停在 rework、但已经没有任何人会再去碰它」的那类任务。
+ *
+ * 回执链路只在「有人提交回执」那一刻存在。下面三种情形里 rework 会永久挂着：
+ *  ① 成员已死 / 绑定已退休（没人会收到返工卡，`shouldAutoDispatch` 还会以
+ *     「就绪任务均已派出成员」为由把整轮派发挡掉 —— 死绑定自己不会消失）；
+ *  ② 计划已 terminated / cancelled / paused（`dispatchReady` 的闸门也不再放行）；
+ *  ③ run 不再活跃（只剩 pending / rework 的旧 run 连 tick 的对账循环都进不去）。
+ *
+ * 本函数只做两件事，且都**不碰任务状态**：
+ *  - 可派发（draft / dispatching 且无团队暂停）→ 把**已死绑定退役**（否则派发闸门永远说
+ *    「已经派过了」），并把这批 taskId 交回调用方去推一次派发；
+ *  - 已收口（terminated / cancelled / paused）→ 写一条幂等的 `captain → user` 提示。
+ *
+ * 幂等：同 taskId 的提示只写一次（正文以 `ORPHAN_REWORK_MARK` 开头）；重复调用不会变大。
+ */
+export function sweepOrphanRework(state: RunState, input: OrphanReworkSweepInput): OrphanReworkSweep {
+  const at = input.now
+  const limit = input.maxAttempts ?? MAX_ATTEMPTS
+  const members = input.members
+  const planStatus = state.plan.status
+  const closed = planStatus === 'terminated' || planStatus === 'cancelled' || planStatus === 'paused'
+  // 团队级暂停（`state.pause`）既不算可派发，也不算「计划已收口」：它会被恢复，
+  // 现在写一条「计划已收口，请重开计划」的永久提示反而是错误信息。等恢复后再判。
+  const dispatchable = (planStatus === 'draft' || planStatus === 'dispatching') && state.pause === undefined
+
+  let next = state
+  const dispatchTaskIds: string[] = []
+  const notifiedTaskIds: string[] = []
+  let changed = 0
+
+  for (const task of state.plan.tasks) {
+    if (task.status !== 'rework') continue
+    const binding = next.bindings.find((item) => item.taskId === task.id && item.retired !== true)
+    // 名单缺席时只认「根本没有未退休绑定」这一条：不知道成员死活就不许替他判死。
+    const memberGone =
+      members !== undefined &&
+      binding !== undefined &&
+      !members.some((row) => row.id === binding.memberId || row.name === binding.name)
+    if (binding !== undefined && !memberGone) continue // 有人在册 → 返工会由下一轮派发/回执链路接手
+
+    if (closed) {
+      const attempts = task.attempts ?? 0
+      const body =
+        `${ORPHAN_REWORK_MARK}任务 ${task.id}「${task.title}」停在返工且计划已收口` +
+        `（计划状态 ${planStatus}，已返工 ${attempts}/${limit} 次）` +
+        '，请重开计划或改验收后重跑。'
+      const noticed = appendOrphanReworkNotice(next, task.id, at, body)
+      if (noticed !== next) {
+        next = noticed
+        notifiedTaskIds.push(task.id)
+        changed += 1
+      }
+      continue
+    }
+    // 团队级暂停（`state.pause`）：恢复后同一张卡照旧可派发，现在既不该推派发，也不该写收口提示。
+    if (!dispatchable) continue
+
+    if (memberGone) {
+      // 死绑定必须退役：不然 `shouldAutoDispatch` 会把「就绪任务均已派出成员」当成
+      // 「已经派过了」，派发永远不被调用，而 `dispatchReady` 步 b 的「退役旧绑定、重建成员」
+      // 也就永远走不到 —— 两边互相等，任务停在 rework 直到进程重启。
+      next = {
+        ...next,
+        bindings: next.bindings.map((item) =>
+          item.taskId === task.id && item.retired !== true ? { ...item, retired: true } : item,
+        ),
+      }
+      changed += 1
+    }
+    dispatchTaskIds.push(task.id)
+  }
+
+  return { state: next, dispatchTaskIds, notifiedTaskIds, changed }
+}
+
+/** 写一条孤儿返工提示；同 taskId 已有同标识的记录时原样返回（幂等）。 */
+function appendOrphanReworkNotice(state: RunState, taskId: string, at: number, body: string): RunState {
+  const exists = state.messages.some(
+    (message) =>
+      message.taskId === taskId &&
+      message.from === 'captain' &&
+      message.to === 'user' &&
+      message.body.startsWith(ORPHAN_REWORK_MARK),
+  )
+  if (exists) return state
+  return appendMessage(state, makeMessage({ from: 'captain', to: 'user', taskId, at, body }))
+}
+
 /** 轮询器：一个 run 一次 listMembers（不是一任务一次），只在存在非终态任务时才查。 */
 export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const now = deps.now ?? Date.now
   const intervalMs = deps.intervalMs ?? WATCHER_INTERVAL_MS
@@ -459,6 +584,8 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
       // （跨工作区/跨会话），拿第一个 run 的 root 名单去对账后面的 run，只会把别人的成员
       // 当成「不存在」→ 误判 interrupted 或静默跳过。键 = `state.plan.sessionId`，每个 root 各取一次。
       const membersByRoot = new Map<string, HostMember[]>()
+      /** r64：本轮扫出的孤儿返工任务（出锁后统一补推一次派发，见循环末尾）。 */
+      const orphanDispatchIds: string[] = []
       let changed = 0
 
       for (const summary of runs) {
@@ -471,12 +598,16 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         // 只跳过停滞判定与 Trigger 轮询兜底。反过来（暂停连对账也停）会让面板在暂停期间
         // 一直显示「运行中」，恢复后才发现成员早就没了。
         const paused = state.plan.status === 'paused'
+        // r64：`rework` 也进这一批 —— 它不在存活对账口径里（见 reconcileMembers 注释），
+        // 但「停在返工、成员已死」的孤儿需要一份**真实成员名单**才判得出来。少了这一项，
+        // 只剩 rework 的 run 连这里都进不去，`sweepOrphanRework` 永远等不到调用。
         const active = state.plan.tasks.some(
           (task) =>
             task.status === 'running' ||
             task.status === 'gate' ||
             task.status === 'interrupted' ||
-            task.status === 'paused',
+            task.status === 'paused' ||
+            task.status === 'rework',
         )
         if (!active) return 0
 
@@ -518,10 +649,14 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         const judged = paused
           ? { state: reconciled.state, raised: [] as ActivityEvent[] }
           : stallAlertsOf(reconciled.state, at, stallMs)
+        // r64 孤儿返工兜底（在 `onDispatchTick` 之后：先让派发自己跑一遍，剩下的才是孤儿）：
+        // 只判「该派 / 该提示」，派发仍由 dispatchReady 落盘。用刚判完的同一份 state，
+        // 提示与死绑定退役都跟着下面那一次 save 一起落盘（不另开写口）。
+        const swept = sweepOrphanRework(judged.state, { now: at, maxAttempts, members })
         // r39：步数提醒（幂等、不阻断）。顺序固定在「对账 → 停滞判定」之后：任务刚被判成
         // interrupted 时成员已不在跑，不该再发提醒。发送成功才落账；失败/无端口静默跳过，
         // 下一轮 tick 自然重试（提醒不是护栏，绝不能连累存活对账）。
-        let next = judged.state
+        let next = swept.state
         /** 本 run 本轮实际推进数（锁内累计，出锁后并入 tick 总数）。 */
         let delta = 0
         if (!paused && stepReminderAt > 0 && deps.sendMemberMessage !== undefined) {
@@ -538,8 +673,10 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         if (reconciled.changed > 0 || next !== reconciled.state) {
           deps.store.save(next)
           deps.onReconciled?.(next)
-          delta += reconciled.changed + judged.raised.length
+          delta += reconciled.changed + judged.raised.length + swept.changed + swept.dispatchTaskIds.length
         }
+        // 本轮扫出的孤儿返工：**出锁之后**统一补推一次派发（dispatchReady 要拿同一把 runId 锁）。
+        orphanDispatchIds.push(...swept.dispatchTaskIds)
 
         // Trigger 轮询兜底（AC-18）：紧跟在「对账 → 停滞判定」之后，喂的是同一份已落盘状态，
         // 所以 poll 看到的世界与刚写下去的一致（不会基于旧状态重复推导同一条 Trigger）。
@@ -554,6 +691,17 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         }
           return delta
         })
+      }
+
+      // r64：本轮扫出「该派、但没人会去派」的返工任务 → **在所有 run 锁之外**补推一次派发。
+      // 锁内调会与 dispatchReady 抢同一把 runId 锁；而且这里只需要「叫一次派发」，
+      // 具体派给谁仍由 dispatcher 自己遍历 store.list() 决定。
+      if (orphanDispatchIds.length > 0 && deps.onDispatchTick !== undefined) {
+        try {
+          await deps.onDispatchTick()
+        } catch {
+          // 与开头那次同一口径：派发失败只影响本轮少一次推进，绝不能连累存活对账。
+        }
       }
 
       return changed
