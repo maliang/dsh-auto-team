@@ -533,8 +533,12 @@ export function capsuleOf(enabled: boolean, snapshot: PanelSnapshot | null | und
     failed,
     interrupted,
     members: members.length,
+    ...(snapshot.terminationReason !== undefined && snapshot.terminationReason.trim() !== ''
+      ? { terminationReason: snapshot.terminationReason }
+      : {}),
   })
 
+  if (stage.key === 'completed') return { tone: 'done', text: `已完成 · ${tasks.length} 任务` }
   if (snapshot.planStatus === 'cancelled') return { tone: 'idle', text: '已取消' }
   if (snapshot.planStatus === 'terminated') return { tone: 'idle', text: '已终止' }
   if (snapshot.planStatus === 'paused') return { tone: 'idle', text: '已暂停' }
@@ -638,7 +642,7 @@ export async function actFeedback<A>(
 
 /* ─────────────────── r5：队长模型与「最近推进」（AC-2 / AC-17） ─────────────────── */
 
-/** 「最近推进」默认条数（DESIGN §3：计划页顶部一行，最多 3 条）。 */
+/** 「最近推进」默认条数（DESIGN §3：运行细节里一行，最多 3 条）。 */
 export const TRIGGER_ROW_LIMIT = 3
 
 /** 一行「最近推进」：来源徽标 + 时钟 + 已由 host 侧写好的中文原因。 */
@@ -805,10 +809,10 @@ const PLAN_TONE_BADGE_TONE: Record<PlanStatusTone, BadgeTone> = {
   muted: 'neutral',
 }
 
-/* ───────────── r26：运行阶段（唯一判定，判定表 1..11） ───────────── */
+/* ───────────── r26：运行阶段（唯一判定，判定表 1..12） ───────────── */
 
 /**
- * 阶段判定表的 11 个结果，数组顺序即优先级（先命中先返回，见 `runStageOf`）。
+ * 阶段判定表的 12 个结果，数组顺序即优先级（先命中先返回，见 `runStageOf`）。
  *
  * 为什么要单独一个「阶段」而不是继续用 `PlanStatus`：`draft` 既可能是「刚拆好任务、
  * 一个成员都没有」，也可能是「派发过但成员全挂了」；直接把 `draft` 当「计划就绪」渲染
@@ -818,6 +822,8 @@ const PLAN_TONE_BADGE_TONE: Record<PlanStatusTone, BadgeTone> = {
 export type RunStageKey =
   | 'disabled'
   | 'cancelled'
+  /** 正常收口：计划终止且全部任务已完成、没有终止原因（不是人为中止）。 */
+  | 'completed'
   | 'terminated'
   | 'paused'
   | 'failed'
@@ -864,6 +870,7 @@ export interface RunStageView {
 const RUN_STAGE_ICON: Record<RunStageKey, string> = {
   disabled: '·',
   cancelled: '⊘',
+  completed: '✓',
   terminated: '■',
   paused: '⏸',
   failed: '✕',
@@ -887,7 +894,8 @@ function stageCountOf(value: unknown): number | undefined {
  * 计划 goal 里的阶段判定表（r26）：**唯一**的阶段判定实现。
  *
  * 优先级从高到低，先命中先返回：
- *  1 无计划 → 未启用；2 已取消；3 已终止（detail 取终止原因）；4 已暂停；
+ *  1 无计划 → 未启用；2 已取消；3 已完成（terminated + 全部 done + 无原因）；
+ *  3b 已终止（detail 取终止原因）；4 已暂停；
  *  5 有失败；6 已中断；7 执行中；8 有待验收（r42）；9 任务全部结束但计划未收口 → 待收口；
  *  10 派发中；11 计划就绪（total>0 && 零成员 && done===0）；12 待派发。
  *
@@ -926,6 +934,23 @@ export function runStageOf(input: RunStageInput): RunStageView {
       label: '已取消',
       tone: 'muted',
       detail: reason !== '' ? reason : '计划已取消，不再派发新任务',
+    }
+  }
+  // 宿主在「全部任务结束」时会把计划落成 terminated（见 dispatch.allSettled），
+  // 于是**成功的 run 与人为终止的 run 是同一个 planStatus**。没有终止原因 + 全部 done
+  // 才叫「已完成」；带原因（stale / 用户取消 / 需求修订）仍是「已终止」。
+  if (
+    planStatus === 'terminated' &&
+    reason === '' &&
+    total !== undefined &&
+    total > 0 &&
+    done === total
+  ) {
+    return {
+      key: 'completed',
+      label: `已完成 · ${done}/${total}`,
+      tone: 'ok',
+      detail: '全部任务已完成，计划已收口',
     }
   }
   if (planStatus === 'terminated') {
@@ -1256,6 +1281,25 @@ export function taskPauseCommandOf(
   status: TaskStatus | string,
 ): Extract<PanelAction, { taskId: string }> {
   return status === 'paused' ? { type: 'resumeTask', taskId } : { type: 'pauseTask', taskId }
+}
+
+/**
+ * 任务级可逆动作 → 实际发出的 `PanelAction`（取消 / 跳过 / 改验收）。
+ *
+ * 为什么要这个函数：`TaskActionName` 是界面词表（`edit-acceptance`），`PanelAction.type` 是
+ * 契约词表（`updateAcceptance`）。两套词表在组件里各自拼字面量，第一次改名就会一侧漏改，
+ * 症状是「按钮能点、宿主说 BAD_REQUEST」。映射只留这里一处。
+ *
+ * `acceptance` 只在 `edit-acceptance` 时使用；空串由调用方禁用按钮（宿主也会拒）。
+ */
+export function taskActionCommandOf(
+  action: Exclude<TaskActionName, 'pause'>,
+  taskId: string,
+  acceptance = '',
+): Extract<PanelAction, { taskId: string }> {
+  if (action === 'cancel') return { type: 'cancelTask', taskId }
+  if (action === 'skip') return { type: 'skipTask', taskId }
+  return { type: 'updateAcceptance', taskId, acceptance }
 }
 
 /** 一行动作按钮的视图（disabled 与原因都从 shared 的允许表派生，客户端不再自己判状态）。 */
@@ -1649,11 +1693,14 @@ export function runHeadOf(
   stage?: RunStageView,
 ): RunHeadView {
   const status = planStatusView(detail.planStatus)
+  // 没传 stage 时按详情里的真实任务计数派生（历史详情 / 抽屉），否则正常收口的 run
+  // 会被 planStatusView 显示成「已终止」，而同一条 run 的卡片写着「已完成」。
+  const effective = stage ?? (detail.tasks.length > 0 ? stageOfDetail(detail) : undefined)
   const inflightView = inflightOf(inflight)
   const head: RunHeadView = {
     runId: detail.runId,
-    planStatusLabel: stage === undefined ? status.label : stage.label,
-    planStatusTone: stage === undefined ? status.tone : stage.tone,
+    planStatusLabel: effective === undefined ? status.label : effective.label,
+    planStatusTone: effective === undefined ? status.tone : effective.tone,
     plannedAtText: detail.plannedAt ? `计划于 ${formatStamp(detail.plannedAt)}` : '计划时间未记录',
     windowText: `${detail.plannedAt ? formatClock(detail.plannedAt) : '--:--:--'} → ${
       detail.finishedAt ? formatClock(detail.finishedAt) : '进行中'
@@ -1666,7 +1713,7 @@ export function runHeadOf(
     inflightText: inflightView.text,
     inflightState: inflightView.state,
   }
-  if (stage !== undefined && stage.detail !== undefined) head.planStatusDetail = stage.detail
+  if (effective !== undefined && effective.detail !== undefined) head.planStatusDetail = effective.detail
   if (head.usageSource !== 'provider') head.downgrade = `token ${UNAVAILABLE_TEXT}（无用量来源）`
   // r21：只透传宿主落盘的 reason；没有就缺席（历史列表旧数据不显示「未记录原因」占位）。
   if (detail.terminationReason !== undefined && detail.terminationReason.trim() !== '') {
@@ -1973,6 +2020,13 @@ export interface TaskRowView {
    * 团队级按钮在 RunHeader，文案是「暂停团队/继续团队」。
    */
   pauseAction: TaskActionView
+  /**
+   * r11 的任务级动作全集（取消 / 跳过 / 改验收 / 暂停）。
+   *
+   * 之前只有 `pauseAction` 被渲染，另外三个动作虽然一直有允许矩阵与宿主执行体，
+   * 界面上却没有出口；展开详情里的动作区直接消费本数组（暂停仍走行内独立按钮）。
+   */
+  actions: TaskActionView[]
   /** r33：附加标记「待回执」—— 状态徽标仍是任务状态，两者并存，不互相改写。 */
   awaitingReceipt?: AwaitingReceiptView
 }
@@ -2020,6 +2074,7 @@ export function taskRowOf(task: TaskCardSource, expanded: boolean): TaskRowView 
     expanded,
     // 行视图从同一份矩阵取 pause：状态→文案/disabled 不会与 ops 面板分叉。
     pauseAction: taskPauseActionOf(task),
+    actions: taskActionsOf(task),
   }
   // r21：只在宿主真的写了 `revisedAt` 时标「已修订」，不拿 revisionNote 反推。
   if (typeof task.revisedAt === 'number' && task.revisedAt > 0) {
@@ -3404,6 +3459,8 @@ export function buildRunDetail(source: RunDetailSource, runId?: string): RunDeta
   if (snapshot.plannedAt) detail.plannedAt = snapshot.plannedAt
   if (duration.endAt) detail.finishedAt = duration.endAt
   if (snapshot.pendingConfirmation) detail.pendingConfirmation = snapshot.pendingConfirmation
+  const termination = typeof snapshot.terminationReason === 'string' ? snapshot.terminationReason.trim() : ''
+  if (termination !== '') detail.terminationReason = termination
   return detail
 }
 

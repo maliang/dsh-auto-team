@@ -13,7 +13,15 @@
  */
 import * as React from 'react'
 import type { AutoTeamSettings, Result, Role, SkillInfo, SkillMutation } from '../shared/types.ts'
-import { reviewPolicyOf, settingsKeysView, settingsReviewPolicyView, settingsToggleView } from './ui.ts'
+import {
+  CLIENT_DEFAULT_SETTINGS,
+  SETTINGS_NUMERIC_LIMITS,
+  reviewPolicyOf,
+  settingsKeysView,
+  settingsReviewPolicyView,
+  settingsStepReminderView,
+  settingsToggleView,
+} from './ui.ts'
 import type { ReviewPolicy } from './ui.ts'
 import { actFeedback, hintOf } from './viewmodel.ts'
 import { panelApi } from './api.ts'
@@ -22,25 +30,14 @@ import { RoleEditorList } from './RoleEditor.tsx'
 import { usePanelState, sessionIdOf } from './state.ts'
 import { useAutoTeamStyle } from './styles.ts'
 
-/** 与 host `src/host/config.ts` 的 `DEFAULT_SETTINGS` 逐字一致：仅在快照未带 settings 时兜底显示。 */
-const FALLBACK_SETTINGS: AutoTeamSettings = {
-  concurrencyLimit: 3,
-  memoryBudget: 4000,
-  stallMs: 90000,
-  maxAttempts: 3,
-  gateTimeoutMs: 300000,
-}
-
-/** 与 host `src/host/config.ts` 的 `SETTINGS_LIMITS` 逐字一致（client 不能 import host）。 */
-const LIMITS: Record<'concurrencyLimit' | 'memoryBudget' | 'stallMs' | 'maxAttempts' | 'gateTimeoutMs', [number, number]> = {
-  concurrencyLimit: [1, 8],
-  memoryBudget: [200, 4000],
-  stallMs: [1000, 600000],
-  maxAttempts: [1, 10],
-  gateTimeoutMs: [1000, 600000],
-}
-
-const NUMBER_KEYS = ['concurrencyLimit', 'memoryBudget', 'stallMs', 'maxAttempts', 'gateTimeoutMs'] as const
+const NUMBER_KEYS = [
+  'concurrencyLimit',
+  'memoryBudget',
+  'stallMs',
+  'maxAttempts',
+  'gateTimeoutMs',
+  'stepReminderAt',
+] as const
 type NumberKey = (typeof NUMBER_KEYS)[number]
 
 interface Draft {
@@ -49,6 +46,8 @@ interface Draft {
   stallMs: string
   maxAttempts: string
   gateTimeoutMs: string
+  /** r39：步数提醒阈值（0 = 关闭）。 */
+  stepReminderAt: string
   captainProvider: string
   captainModel: string
   /** t46：布尔开关，缺省开启（主机同样只在显式 false 时关闭）。 */
@@ -64,6 +63,7 @@ function draftOf(settings: AutoTeamSettings): Draft {
     stallMs: String(settings.stallMs),
     maxAttempts: String(settings.maxAttempts),
     gateTimeoutMs: String(settings.gateTimeoutMs),
+    stepReminderAt: String(settings.stepReminderAt ?? CLIENT_DEFAULT_SETTINGS.stepReminderAt),
     captainProvider: settings.captainModel?.provider ?? '',
     captainModel: settings.captainModel?.model ?? '',
     autoReceipt: settings.autoReceipt !== false,
@@ -76,7 +76,7 @@ function validateDraft(draft: Draft): Record<string, string> {
   const errors: Record<string, string> = {}
   for (const key of NUMBER_KEYS) {
     const raw = draft[key].trim()
-    const [low, high] = LIMITS[key]
+    const [low, high] = SETTINGS_NUMERIC_LIMITS[key]
     if (raw === '') {
       errors[key] = '必填'
       continue
@@ -103,7 +103,7 @@ export function SettingsSection(props: SettingsSectionProps): React.ReactElement
   useAutoTeamStyle()
   const sessionId = sessionIdOf(props)
   const state = usePanelState(sessionId)
-  const settings: AutoTeamSettings = state.snapshot?.settings ?? FALLBACK_SETTINGS
+  const settings: AutoTeamSettings = state.snapshot?.settings ?? CLIENT_DEFAULT_SETTINGS
   const roles: Role[] = state.snapshot?.roles ?? []
   const skills: SkillInfo[] = state.snapshot?.skills ?? []
 
@@ -139,6 +139,7 @@ export function SettingsSection(props: SettingsSectionProps): React.ReactElement
       stallMs: Number(draft.stallMs.trim()),
       maxAttempts: Number(draft.maxAttempts.trim()),
       gateTimeoutMs: Number(draft.gateTimeoutMs.trim()),
+      stepReminderAt: Number(draft.stepReminderAt.trim()),
       autoReceipt: draft.autoReceipt,
       reviewPolicy: draft.reviewPolicy,
     }
@@ -200,6 +201,9 @@ export function SettingsSection(props: SettingsSectionProps): React.ReactElement
   const policyHintId = `${policyId}-hint`
   const toggleId = `dsh-auto-team-setting-${toggle.key}`
   const toggleHintId = `${toggleId}-hint`
+  const step = settingsStepReminderView(settings)
+  const stepId = `dsh-auto-team-setting-${step.key}`
+  const stepHintId = `${stepId}-hint`
 
   return (
     <section data-auto-team-settings data-busy={busy ? 'true' : 'false'}>
@@ -218,10 +222,12 @@ export function SettingsSection(props: SettingsSectionProps): React.ReactElement
           if (key === 'captainModel') {
             return (
               <div key={key} data-setting-row data-setting-key={key} data-error-state={errors.captainModel ? 'true' : 'false'}>
-                <span data-setting-label>队长默认模型</span>
+                <label data-setting-label htmlFor={`${fieldId}-provider`}>
+                  队长默认模型
+                </label>
                 <span data-setting-inputs>
                   <input
-                    id={fieldId}
+                    id={`${fieldId}-provider`}
                     data-setting-input="captainModel.provider"
                     placeholder="provider（留空 = 会话默认）"
                     value={draft.captainProvider}
@@ -267,6 +273,34 @@ export function SettingsSection(props: SettingsSectionProps): React.ReactElement
             </div>
           )
         })}
+        {/*
+          r39：步数提醒阈值 —— 宿主早已参与 watcher 判定，这里补上唯一可见入口。
+          独立一行，不塞进 AC-16 钉住的 6 行参数区。
+        */}
+        <div
+          key={step.key}
+          data-setting-row
+          data-setting-key={step.key}
+          data-error-state={errors.stepReminderAt ? 'true' : 'false'}
+        >
+          <label data-setting-label htmlFor={stepId}>
+            {step.label}
+          </label>
+          <span data-setting-inputs>
+            <input
+              id={stepId}
+              data-setting-input={step.key}
+              inputMode="numeric"
+              value={draft.stepReminderAt}
+              disabled={busy}
+              aria-describedby={stepHintId}
+              onChange={(event) => patch('stepReminderAt', event.target.value)}
+            />
+          </span>
+          <span data-setting-hint data-setting-hint-full id={stepHintId}>
+            {errors.stepReminderAt ?? step.hint}
+          </span>
+        </div>
         <div
           key={toggle.key}
           data-setting-row

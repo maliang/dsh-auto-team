@@ -4,7 +4,7 @@
 
 Turn the current DeepSeek Harness session into a team lead: the goal becomes a **dependency-aware task graph**, roles **dispatch in parallel** to resumable sub-agents, every completion must pass a **quality gate**, and the whole run stays visible and editable from the composer switch and the right-side panel.
 
-Current version `dsh-auto-team@0.2.17` (`package.json`), compatible with Node `>=22.18` and DSH `>=0.2.1-alpha.2 <0.3.0`, verified on host `0.2.2-rc.2`.
+Current version `dsh-auto-team@0.2.23` (`package.json`), compatible with Node `>=22.18` and DSH `>=0.2.1-alpha.2 <0.3.0`, verified on host `0.2.2-rc.2`.
 
 ## Features
 
@@ -51,7 +51,7 @@ grep -c '"dsh-auto-team"' package.json
 
 | Step | What happens | What you can see / change |
 | --- | --- | --- |
-| Split | The lead calls `auto_team_plan` to build tasks with `dependsOn`, each with a `roleId` + `acceptance`; blank acceptances, missing dependencies or cycles reject the whole batch | The panel "plan" page lets you change roles and cancel tasks; cancelling drops the member count to 0 |
+| Split | The lead calls `auto_team_plan` to build tasks with `dependsOn`, each with a `roleId` + `acceptance`; blank acceptances, missing dependencies or cycles reject the whole batch | Expand a task on the Tasks page to cancel / skip / change its acceptance (irreversible actions ask for confirmation); cancelling drops the member count to 0 |
 | Dispatch | Ready tasks are taken in dependency order, at most `maxConcurrent`; write-scope conflicts queue as `waiting`; `auto_team_dispatch` only confirms idempotently (no `runId` is rejected outright) | Task status: `pending` / `waiting` / `running` / `gate` / `rework` / `done`, plus `paused` (frozen), `interrupted` (member died, resumable), `failed`, `cancelled` and `skipped` |
 | Work | Members are resumable sub-agents reached directly with `auto_team_message`; idle members may be reused, and a different route creates a new member | Click a member card or a flow node to open that member's session |
 | Receipt | A member or the lead calls `auto_team_receipt`, which really runs acceptance and records the exit code and output tail; a failure turns into `rework`, the evidence goes back to the same member, downstream stays `blocked`, and the per-task rework cap defaults to 3 (configurable 1..10) | Gate conclusion and command on the task row, full log in artifacts, "rework" badge with evidence, no auto-retry past the cap |
@@ -62,9 +62,9 @@ grep -c '"dsh-auto-team"' package.json
 | Capability | Entry point | Notes |
 | --- | --- | --- |
 | Enable / disable (per session, default off) | Capsule on the left of the composer | `conversation.input.left`; when off every tool answers "not enabled" |
-| Right-side panel (tasks / history / memory) | "Auto team" tab in the right sidebar | keyed slot: `sidebar.right.pane.tab` + `.title`, and it must also register into `sidebarRightTabs` |
+| Right-side panel (tasks / history / memory) | "Auto team" tab in the right sidebar | keyed slot: `sidebar.right.pane.tab` + `.title`, and it must also register into `sidebarRightTabs`; the Tasks page bottom lists write-scope holds and the lead's own edits |
 | Project library / memory | Left sidebar section + full-page main area; panel "Memory" (project track), "Global" (public track) | Falls back to an inline library if the main-area registration fails; two-track md, also via `auto_team_memory` |
-| Settings / roles / skills | "Auto team" settings section | 6 parameters; 11 built-in roles + 12 skills, editable but not deletable (skills can be restored) |
+| Settings / roles / skills | "Auto team" settings section | 6 base parameters + step-reminder threshold; 11 built-in roles + 12 skills, editable but not deletable (skills can be restored) |
 | Lead tools (8) | Callable in any session with the switch on | `plan` → `dispatch` form the backbone; `add_tasks` / `status` / `message` / `receipt` (the only completion path) / `memory` / `role` complete the set; when disabled all of them return the same "auto team is not enabled…" message |
 
 ## Screenshots
@@ -107,7 +107,7 @@ License: MIT (see [LICENSE](LICENSE))
 | Path | Contents |
 | --- | --- |
 | `~/.dsh/auto-team/runs/` | Run state: plan, tasks, member bindings, gate evidence, `termination` |
-| `~/.dsh/auto-team/sessions.json`, `settings.json` | Per-session switch; 6 parameters (concurrency, memory budget, stall threshold, rework cap, gate timeout, lead model) |
+| `~/.dsh/auto-team/sessions.json`, `settings.json` | Per-session switch; 6 base parameters (concurrency, memory budget, stall threshold, rework cap, gate timeout, lead model) + step-reminder threshold (0 = off) |
 | `~/.dsh/auto-team/roles/<id>.json`, `skills/<id>.md` | Roles and skills (seeded on first start; editable, not deletable) |
 | `~/.dsh/auto-team/memory/public/`, `<workspace>/.auto-team/memory/` | Public (cross-project) and project memory; the project `workspace` is resolved from the real run project and reports `degraded/degradeReason` when it cannot be resolved |
 | `<session workspace>/.auto-team/artifacts/<taskId>.log` | Full gate log (relative paths inside acceptance commands are usable) |
@@ -165,7 +165,7 @@ Reproduce the whole chain in one line:
 export REPO="$(git rev-parse --show-toplevel)" && cd "$REPO" && pnpm typecheck && pnpm test && pnpm build && node --input-type=module -e "await import('./lib/index.js')" && node --input-type=module -e "await import('./lib/client.js')" && npm pack --dry-run --cache /tmp/npm-pack-cache
 ```
 
-- Baseline (measured 2026-11-20): `pnpm test` **1487 pass / 0 fail / 0 skipped**; `npm pack --dry-run` lists 9 files (`package.json`, `LICENSE`, both READMEs, `cordis.patch.yml`, both `lib/` bundles, `locale/en.json`, `locale/zh.json`), with `LICENSE` included automatically by npm.
+- Baseline (measured 2026-11-26): `pnpm test` **1517 pass / 0 fail / 0 skipped**; `npm pack --dry-run` lists 9 files (`package.json`, `LICENSE`, both READMEs, `cordis.patch.yml`, both `lib/` bundles, `locale/en.json`, `locale/zh.json`), with `LICENSE` included automatically by npm.
 - Do not bypass: `lib/` must be committed (it is the `pnpm add file:` install source); local imports carry the `.ts` extension; host and client never import each other and only talk over `GET/POST /api/auto-team`; host service access is concentrated in `src/host/adapters.ts`.
 
 ## Documentation

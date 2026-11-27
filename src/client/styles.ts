@@ -274,10 +274,6 @@ export const AUTO_TEAM_CSS = `
 [data-auto-team-panel] [data-head-capsule][data-tone="run"] { color: var(--dsw-alias-state-business-primary, #2f6feb); }
 [data-auto-team-panel] [data-head-capsule][data-tone="fail"] { color: var(--dsw-alias-state-error-primary, #d33); }
 [data-auto-team-panel] [data-head-capsule][data-tone="done"] { color: var(--dsw-alias-state-success-primary, #2f9e44); }
-[data-auto-team-panel] [data-head-meta] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
-}
 [data-auto-team-panel] button {
   font: inherit;
   color: inherit;
@@ -336,83 +332,6 @@ export const AUTO_TEAM_CSS = `
 }
 /* basis 0（不是 auto）：auto 会让 basis 等于内容高度，容器溢出时页签条/头部一起被压缩。 */
 [data-auto-team-panel] [data-panel-body] { flex: 1 1 0; overflow: auto; min-height: 0; }
-/*
- * 页头控制条（DESIGN §0.2 / §2.3）：高 40、padding 8-12、底部 1px 分隔。
- * 「完成 x/N」用 tabular-nums（数字位宽固定，计数跳动时其它元素不抖）；320px 下限时
- * 「完成 999/999」≈79px + 状态 chip + 暂停按钮 80px，仍在可用宽度内。
- */
-[data-auto-team-panel] [data-panel-progress-row] {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  box-sizing: border-box;
-  height: 40px;
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2, currentColor);
-  min-width: 0;
-}
-[data-auto-team-panel] [data-panel-progress] {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-primary, inherit);
-}
-[data-auto-team-panel] [data-panel-progress-spacer] { flex: 1 1 auto; }
-[data-auto-team-panel] [data-panel-plan-status] {
-  box-sizing: border-box;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--dsw-radius-xs, 4px);
-  border: 1px solid var(--dsw-alias-border-l1, currentColor);
-  color: var(--dsw-alias-label-secondary, inherit);
-  white-space: nowrap;
-  font: var(--dsw-font-xxxs-11, 11px/18px sans-serif);
-}
-[data-auto-team-panel] [data-panel-plan-status][data-tone="ok"] {
-  color: var(--dsw-alias-state-success-primary, #2f9e44);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2f9e44) 45%, transparent);
-}
-[data-auto-team-panel] [data-panel-plan-status][data-tone="warn"] {
-  color: var(--dsw-alias-state-warn-primary, #b58900);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b58900) 45%, transparent);
-}
-/*
- * 暂停/继续按钮：两态**逐像素同尺寸**（min-width 80 / 高 28），文案切换时页头不重排。
- * busy 时文案逐字不变、只置 disabled + 转环（非乐观更新，DESIGN §0.3）。
- */
-[data-auto-team-panel] [data-auto-team-pause] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  box-sizing: border-box;
-  height: 28px;
-  min-width: 80px;
-  padding: 0 8px;
-  border-radius: var(--dsw-radius-sm, 8px);
-  border: 1px solid var(--dsw-alias-border-l2, currentColor);
-  background: var(--dsw-alias-bg-layer-1, transparent);
-  color: var(--dsw-alias-label-primary, inherit);
-  white-space: nowrap;
-  font: var(--dsw-font-xs-13, 13px/20px sans-serif);
-  cursor: pointer;
-}
-[data-auto-team-panel] [data-auto-team-pause][data-tone="warn"] {
-  color: var(--dsw-alias-state-warn-primary, #b58900);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b58900) 55%, transparent);
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b58900) 14%, transparent);
-}
-[data-auto-team-panel] [data-auto-team-pause][aria-busy="true"] { cursor: progress; }
-[data-auto-team-panel] [data-pause-label] { white-space: nowrap; }
-[data-auto-team-panel] [data-pause-spinner] {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  box-sizing: border-box;
-  border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
-  border-top-color: currentColor;
-  animation: dsh-auto-team-spin 800ms linear infinite;
-}
 /* 暂停横幅（DESIGN §0.2 / §0.4）：高 32、左 3px 琥珀竖条、无阴影 —— 琥珀不是红。 */
 [data-auto-team-panel] [data-panel-paused-banner] {
   display: flex;
@@ -436,6 +355,7 @@ export const AUTO_TEAM_CSS = `
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
 [data-auto-team-panel] [data-empty] { color: var(--dsw-alias-label-tertiary, inherit); padding: 8px 0; }
 [data-auto-team-panel] [data-empty] p { margin: 0 0 4px; }
 [data-auto-team-panel] [data-empty-next] {
@@ -449,182 +369,27 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-state-warn-primary, #b58900);
   padding: 2px 0;
 }
-[data-auto-team-panel] [data-budget] {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 0;
-  color: var(--dsw-alias-label-secondary, inherit);
-}
-[data-auto-team-panel] [data-budget][data-over="true"] { color: var(--dsw-alias-state-warn-primary, #b58900); }
-[data-auto-team-panel] [data-chip] {
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 6px;
-  box-sizing: border-box;
-  border-radius: var(--dsw-radius-xs, 4px);
-  border: 1px solid currentColor;
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-
-/* ───────────────── 计划页 ───────────────── */
-[data-auto-team-plan] { display: flex; flex-direction: column; gap: 6px; }
-[data-auto-team-plan] [data-plan-meta-row] {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
-}
-[data-auto-team-plan] [data-plan-planned-at] { color: var(--dsw-alias-label-secondary, inherit); }
-[data-auto-team-plan] [data-plan-concurrency] {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 0;
-  color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
-}
-[data-auto-team-plan] [data-plan-concurrency][data-concurrency-source="default"] [data-concurrency-source-label] {
-  color: var(--dsw-alias-state-warn-primary, #b58900);
-}
-[data-auto-team-plan] [data-plan-actions] {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 2px 0;
-}
-[data-auto-team-plan] [data-plan-members] { color: var(--dsw-alias-label-tertiary, inherit); }
-[data-auto-team-plan] [data-plan-table] { display: flex; flex-direction: column; gap: 8px; }
-/*
- * 任务卡（DESIGN §0.2 / §2.3）：radius 12 / padding 10-12 / 卡间距 8 / bg-layer-1 + border-l2 + lv1 阴影。
- * paused 卡**去阴影 + 琥珀 40% 描边 + 左 3px 竖条**：琥珀不是红（红留给 interrupted/failed），
- * 且暂停时列表不重排 —— 位置稳定才看得出谁被打断。
- */
-[data-auto-team-plan] [data-plan-row] {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  box-sizing: border-box;
-  padding: 10px 12px;
-  border: 1px solid var(--dsw-alias-border-l2, currentColor);
-  border-radius: var(--dsw-radius-md, 12px);
-  background: var(--dsw-alias-bg-layer-1, transparent);
-  box-shadow: var(--dsw-shadow-lv1, 0 1px 2px color-mix(in srgb, currentColor 10%, transparent));
-}
-[data-auto-team-plan] [data-plan-row][data-paused="true"] {
-  box-shadow: none;
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b58900) 40%, transparent);
-  border-left: 3px solid var(--dsw-alias-state-warn-primary, #b58900);
-  padding-left: 10px;
-}
-[data-auto-team-plan] [data-task-head] {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-[data-auto-team-plan] [data-task-title] {
-  flex: 1 1 auto;
-  min-width: 0;
-  font-weight: 600;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-auto-team-plan] [data-task-status-badge] {
-  flex: 0 0 auto;
-  box-sizing: border-box;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--dsw-radius-xs, 4px);
-  border: 1px solid var(--dsw-alias-border-l1, currentColor);
-  color: var(--dsw-alias-label-secondary, inherit);
-  white-space: nowrap;
-  font: var(--dsw-font-xxxs-11, 11px/18px sans-serif);
-}
-[data-auto-team-plan] [data-task-status-badge][data-tone="success"] {
-  color: var(--dsw-alias-state-success-primary, #2f9e44);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, #2f9e44) 45%, transparent);
-}
-[data-auto-team-plan] [data-task-status-badge][data-tone="warn"] {
-  color: var(--dsw-alias-state-warn-primary, #b58900);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b58900) 45%, transparent);
-}
-[data-auto-team-plan] [data-task-status-badge][data-tone="danger"] {
-  color: var(--dsw-alias-state-error-primary, #d33);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d33) 45%, transparent);
-}
-[data-auto-team-plan] [data-task-acceptance] {
-  margin: 0;
-  color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
-  overflow-wrap: anywhere;
-  /* 内容最多两行：卡高 100px 的上界靠这条守住（DESIGN §0.2） */
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-[data-auto-team-plan] [data-task-foot] {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  min-width: 0;
-}
-[data-auto-team-plan] [data-task-foot] select { max-width: 140px; }
-[data-auto-team-plan] [data-task-role-readonly] {
-  color: var(--dsw-alias-label-secondary, inherit);
-  box-sizing: border-box;
-  height: 20px;
-  padding: 0 6px;
-  border-radius: var(--dsw-radius-xs, 4px);
-  background: var(--dsw-alias-bg-layer-3, color-mix(in srgb, currentColor 10%, transparent));
-}
-[data-auto-team-plan] [data-task-has-evidence] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  font-family: var(--ds-font-family-code, ui-monospace, monospace);
-  overflow-wrap: anywhere;
-}
-[data-auto-team-plan] [data-task-id-label] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font-family: var(--ds-font-family-code, ui-monospace, monospace);
-  flex: 0 0 auto;
-}
 
 /* ═════════ r11：写域占用 / 等待条 / 三动作 / 改验收浮层 / 执行痕迹 ═════════
+ *
+ * 这几块的**唯一活着的宿主**是任务页（[data-region="task-list"]）与运行细节区
+ * （[data-region="run-details"]）。r13 删掉旧「计划」页后，本段曾长期挂在已不存在的
+ * 旧计划页前缀下（构建全绿、样式全不生效）；现在按真实 DOM 重新落位。
+ *
  * 三条纪律（DESIGN §0）：
  *  1. 字号一律 font 简写（--dsw-font-* 是复合值，写 font-size 是无效声明）；
  *  2. 颜色只用语义 token；等待/取消/跳过是琥珀或中性，**不用红**；
  *  3. 等待原因、占用原因、留痕原因不 clamp 关键信息（留痕原因按设计单行省略 120 字）。 */
 
-/* 任务卡是浮层的定位上下文（改验收浮层绝对定位在卡内）。 */
-[data-auto-team-plan] [data-plan-row] { position: relative; }
+/* 任务卡是改验收浮层的定位上下文。 */
+[data-region="task-list"] [data-task-row] { position: relative; }
 /* 等待写域：左 3px 琥珀竖条，阴影保留（它不是异常，只是被挡住了）。 */
-[data-auto-team-plan] [data-plan-row][data-status="waiting"] {
+[data-region="task-list"] [data-task-row][data-status="waiting"] {
   border-left: 3px solid var(--dsw-alias-state-warn-primary, #b58900);
   padding-left: 10px;
 }
-[data-auto-team-plan] [data-task-status-badge][data-status="waiting"] {
-  color: var(--dsw-alias-label-secondary, inherit);
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b58900) 45%, transparent);
-}
-/* 动作成功后的 300ms 闪烁：只改描边，尺寸不动（否则整页会跳）。 */
-[data-auto-team-plan] [data-plan-row][data-flash="true"] {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f6feb) 60%, transparent);
-  transition: border-color 120ms var(--ds-ease-in-out, ease);
-}
-[data-auto-team-plan] [data-plan-row][data-editing="true"] {
-  z-index: 2;
-  box-shadow: var(--dsw-shadow-lv3, 0 8px 24px color-mix(in srgb, currentColor 18%, transparent));
-}
-
-/* 等待条（acceptance 与 foot 之间）：快照原文，不截断。 */
-[data-auto-team-plan] [data-wait-reason] {
+/* 等待条（验收与详情之间）：快照原文，不截断。 */
+[data-region="task-list"] [data-wait-reason] {
   margin: 0;
   box-sizing: border-box;
   padding: 4px 8px;
@@ -635,8 +400,15 @@ export const AUTO_TEAM_CSS = `
   overflow-wrap: anywhere;
 }
 
-/* 写域占用区块（动作行与任务表之间；空数组时组件根本不渲染）。 */
-[data-auto-team-plan] [data-scope-locks] {
+/* ── 运行细节：写域占用 + 执行痕迹（空数据时组件整块不渲染） ── */
+[data-region="run-details"] {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+[data-region="run-details"] [data-scope-locks],
+[data-region="run-details"] [data-deviation] {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -646,12 +418,14 @@ export const AUTO_TEAM_CSS = `
   border-radius: var(--dsw-radius-md, 12px);
   background: var(--dsw-alias-bg-layer-2, transparent);
 }
-[data-auto-team-plan] [data-locks-head] {
+[data-region="run-details"] [data-locks-head],
+[data-region="run-details"] [data-deviation-head] {
   color: var(--dsw-alias-label-tertiary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
   letter-spacing: 0.02em;
 }
-[data-auto-team-plan] [data-lock-list] {
+[data-region="run-details"] [data-lock-list],
+[data-region="run-details"] [data-deviation-list] {
   list-style: none;
   margin: 0;
   padding: 0;
@@ -661,28 +435,78 @@ export const AUTO_TEAM_CSS = `
   max-height: 180px;
   overflow-y: auto;
 }
-[data-auto-team-plan] [data-lock-row] {
+[data-region="run-details"] [data-trigger-list] {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--dsw-alias-border-l2, currentColor);
+  border-radius: var(--dsw-radius-md, 12px);
+  background: var(--dsw-alias-bg-layer-2, transparent);
+}
+[data-region="run-details"] [data-trigger-head] {
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  letter-spacing: 0.02em;
+}
+[data-region="run-details"] [data-trigger-rows] {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-region="run-details"] [data-auto-team-trigger] {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+}
+[data-region="run-details"] [data-trigger-clock] {
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+[data-region="run-details"] [data-trigger-source] {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary, inherit);
+}
+[data-region="run-details"] [data-auto-team-trigger][data-source="自动"] [data-trigger-source] {
+  color: var(--dsw-alias-state-business-primary, currentColor);
+}
+[data-region="run-details"] [data-trigger-text] {
+  flex: 1 1 100%;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary, inherit);
+  overflow-wrap: anywhere;
+}
+
+[data-region="run-details"] [data-lock-row] {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
   gap: 4px 6px;
   min-width: 0;
 }
-[data-auto-team-plan] [data-lock-path] {
+[data-region="run-details"] [data-lock-path] {
   min-width: 0;
   color: var(--dsw-alias-label-primary, inherit);
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
   font-family: var(--ds-font-family-code, ui-monospace, monospace);
   overflow-wrap: anywhere;
 }
-[data-auto-team-plan] [data-lock-holder] {
+[data-region="run-details"] [data-lock-holder] {
   margin-left: auto;
   flex: 0 0 auto;
   color: var(--dsw-alias-label-tertiary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
   white-space: nowrap;
 }
-[data-auto-team-plan] [data-lock-waiters] {
+[data-region="run-details"] [data-lock-waiters] {
   flex: 1 1 100%;
   list-style: none;
   margin: 0;
@@ -692,56 +516,23 @@ export const AUTO_TEAM_CSS = `
   gap: 2px;
   border-left: 1px dashed var(--dsw-alias-border-l2, currentColor);
 }
-[data-auto-team-plan] [data-lock-waiter] {
+[data-region="run-details"] [data-lock-waiter] {
   color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
   overflow-wrap: anywhere;
 }
 
-/* 三动作（foot 末尾整组）：取消 → 跳过 → 验收。 */
-[data-auto-team-plan] [data-task-actions] {
-  margin-left: auto;
-  flex: 0 0 auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-[data-auto-team-plan] [data-task-action] {
-  box-sizing: border-box;
-  height: 22px;
-  padding: 0 8px;
-  border: 1px solid var(--dsw-alias-border-l2, currentColor);
-  border-radius: var(--dsw-radius-xs, 4px);
-  background: transparent;
-  color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/20px sans-serif);
-  cursor: pointer;
-  transition: background-color 120ms var(--ds-ease-in-out, ease), border-color 120ms var(--ds-ease-in-out, ease);
-}
-[data-auto-team-plan] [data-task-action]:hover:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent));
-  border-color: var(--dsw-alias-border-l3, currentColor);
-}
-[data-auto-team-plan] [data-task-action]:active:not(:disabled) {
-  background: var(--dsw-alias-interactive-bg-active, color-mix(in srgb, currentColor 14%, transparent));
-}
-[data-auto-team-plan] [data-task-action]:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary, #2f6feb);
-  outline-offset: 1px;
-}
-[data-auto-team-plan] [data-task-action="cancel"]:hover:not(:disabled) {
+/* ── 三动作（取消 / 跳过 / 改验收）：基础按钮样式见任务表段的 [data-task-action] ── */
+[data-region="task-list"] [data-task-actions-scope="detail"] { margin: 0 12px 8px; }
+[data-region="task-list"] [data-task-action="cancel"]:hover:not(:disabled) {
   color: var(--dsw-alias-state-error-primary, #d33);
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #d33) 45%, transparent);
 }
-[data-auto-team-plan] [data-task-action="edit-acceptance"] {
+[data-region="task-list"] [data-task-action="edit-acceptance"] {
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f6feb) 40%, transparent);
   color: var(--dsw-alias-state-business-primary, #2f6feb);
 }
-[data-auto-team-plan] [data-task-action]:disabled {
-  cursor: not-allowed;
-  opacity: 0.5;
-}
-[data-auto-team-plan] [data-task-action-spinner] {
+[data-region="task-list"] [data-task-action-spinner] {
   display: inline-block;
   width: 12px;
   height: 12px;
@@ -754,119 +545,90 @@ export const AUTO_TEAM_CSS = `
   animation: dsh-auto-team-spin 800ms linear infinite;
 }
 
-/* 改验收浮层（卡内绝对浮层，不是模态）：宽 272 / 最小高 196。 */
-[data-auto-team-plan] [data-acceptance-editor] {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 6;
-  width: 272px;
-  max-width: calc(100% - 16px);
-  min-height: 196px;
-  box-sizing: border-box;
+/* ── 改验收编辑器（行内面板，不是模态） ── */
+[data-region="task-list"] [data-acceptance-editor] {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  box-sizing: border-box;
+  margin: 0 12px 8px;
   padding: 10px 12px;
   border: 1px solid var(--dsw-alias-border-l3, currentColor);
   border-radius: var(--dsw-radius-md, 12px);
-  background: var(--dsw-alias-bg-layer-2, #fff);
-  box-shadow: var(--dsw-shadow-lv3, 0 8px 24px color-mix(in srgb, currentColor 18%, transparent));
+  background: var(--dsw-alias-bg-layer-2, transparent);
 }
-[data-auto-team-plan] [data-acceptance-editor-head] {
+[data-region="task-list"] [data-acceptance-editor-head] {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
 }
-[data-auto-team-plan] [data-acceptance-editor-title] {
+[data-region="task-list"] [data-acceptance-editor-title] {
   color: var(--dsw-alias-label-primary, inherit);
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
   font-weight: 600;
 }
-[data-auto-team-plan] [data-acceptance-input] {
+[data-region="task-list"] [data-acceptance-input] {
   width: 100%;
   height: 96px;
   box-sizing: border-box;
-  resize: none;
+  resize: vertical;
   padding: 6px 8px;
   border: 1px solid var(--dsw-alias-border-l2, currentColor);
   border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-1, transparent);
   color: var(--dsw-alias-label-primary, inherit);
-  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
   font-family: var(--ds-font-family-code, ui-monospace, monospace);
+  font-size: 11px;
+  line-height: 16px;
 }
-[data-auto-team-plan] [data-acceptance-input]:focus {
+[data-region="task-list"] [data-acceptance-input]:focus {
   outline: 2px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f6feb) 40%, transparent);
   outline-offset: 1px;
   border-color: var(--dsw-alias-state-business-primary, #2f6feb);
 }
-[data-auto-team-plan] [data-acceptance-hint] {
+[data-region="task-list"] [data-acceptance-hint] {
   margin: 0;
   color: var(--dsw-alias-label-tertiary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
-[data-auto-team-plan] [data-acceptance-actions] {
+[data-region="task-list"] [data-acceptance-actions] {
   display: flex;
   justify-content: flex-end;
   gap: 6px;
-  margin-top: auto;
 }
-[data-auto-team-plan] [data-acceptance-actions] button {
+[data-region="task-list"] [data-acceptance-actions] button {
   box-sizing: border-box;
-  height: 24px;
-  padding: 0 10px;
+  min-height: 24px;
+  padding: 2px 10px;
   border: 1px solid var(--dsw-alias-border-l2, currentColor);
   border-radius: var(--dsw-radius-xs, 4px);
   background: transparent;
   color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xs-13, 13px/22px sans-serif);
+  font: var(--dsw-font-xs-13, 13px/20px sans-serif);
   cursor: pointer;
 }
-[data-auto-team-plan] [data-acceptance-actions] button:hover:not(:disabled) {
+[data-region="task-list"] [data-acceptance-actions] button:hover:not(:disabled) {
   background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent));
   border-color: var(--dsw-alias-border-l3, currentColor);
 }
-[data-auto-team-plan] [data-acceptance-actions] button:focus-visible {
+[data-region="task-list"] [data-acceptance-actions] button:focus-visible {
   outline: 2px solid var(--dsw-alias-state-business-primary, #2f6feb);
   outline-offset: 1px;
 }
-[data-auto-team-plan] [data-acceptance-save] {
+[data-region="task-list"] [data-acceptance-save] {
   border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f6feb) 55%, transparent);
   background: color-mix(in srgb, var(--dsw-alias-state-business-primary, #2f6feb) 14%, transparent);
   color: var(--dsw-alias-state-business-primary, #2f6feb);
   font-weight: 600;
 }
-[data-auto-team-plan] [data-acceptance-actions] button:disabled {
+[data-region="task-list"] [data-acceptance-actions] button:disabled {
   cursor: not-allowed;
   opacity: 0.45;
 }
 
-/* 执行痕迹（页面最末；审计不是告警，不用红/琥珀、不加 badge）。 */
-[data-auto-team-plan] [data-deviation] {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 2px;
-  padding-top: 8px;
-  border-top: 1px solid var(--dsw-alias-border-l1, currentColor);
-}
-[data-auto-team-plan] [data-deviation-head] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-[data-auto-team-plan] [data-deviation-list] {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  max-height: 160px;
-  overflow-y: auto;
-}
-[data-auto-team-plan] [data-deviation-row] {
+/* ── 执行痕迹（审计不是告警，不用红/琥珀、不加 badge） ── */
+[data-region="run-details"] [data-deviation-row] {
   display: flex;
   align-items: baseline;
   flex-wrap: wrap;
@@ -875,20 +637,20 @@ export const AUTO_TEAM_CSS = `
   border-radius: var(--dsw-radius-xs, 4px);
   transition: background-color 100ms var(--ds-ease-in-out, ease);
 }
-[data-auto-team-plan] [data-deviation-row]:hover {
+[data-region="run-details"] [data-deviation-row]:hover {
   background: var(--dsw-alias-interactive-bg-hover, color-mix(in srgb, currentColor 8%, transparent));
 }
-[data-auto-team-plan] [data-deviation-at] {
+[data-region="run-details"] [data-deviation-at] {
   color: var(--dsw-alias-label-tertiary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
   font-variant-numeric: tabular-nums;
 }
-[data-auto-team-plan] [data-deviation-tool] {
+[data-region="run-details"] [data-deviation-tool] {
   color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
   font-family: var(--ds-font-family-code, ui-monospace, monospace);
 }
-[data-auto-team-plan] [data-deviation-paths] {
+[data-region="run-details"] [data-deviation-paths] {
   flex: 1 1 auto;
   min-width: 0;
   color: var(--dsw-alias-label-primary, inherit);
@@ -896,412 +658,22 @@ export const AUTO_TEAM_CSS = `
   font-family: var(--ds-font-family-code, ui-monospace, monospace);
   overflow-wrap: anywhere;
 }
-[data-auto-team-plan] [data-deviation-count] {
+[data-region="run-details"] [data-deviation-count] {
   color: var(--dsw-alias-state-warn-primary, #b58900);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
   font-variant-numeric: tabular-nums;
 }
-[data-auto-team-plan] [data-deviation-reason] {
+[data-region="run-details"] [data-deviation-reason] {
   flex: 1 1 100%;
   min-width: 0;
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-@media (max-width: 360px) {
-  [data-auto-team-plan] [data-acceptance-editor] {
-    left: 4px;
-    right: 4px;
-    width: auto;
-    max-width: none;
-  }
-}
-
-
-/* ───────────────── 成员页 ───────────────── */
-[data-auto-team-members] { display: flex; flex-direction: column; gap: 8px; }
-[data-auto-team-member] {
-  display: grid;
-  grid-template-columns: 76px minmax(96px, 1fr) 64px 44px;
-  gap: 6px 8px;
-  align-items: center;
-  padding: 6px 0;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor);
-}
-[data-auto-team-member][data-status="interrupted"] {
-  border-left: 2px dashed var(--dsw-alias-state-error-primary, #d33);
-  padding-left: 6px;
-}
-[data-auto-team-member][data-status="failed"] {
-  border-left: 2px solid var(--dsw-alias-state-error-primary, #d33);
-  padding-left: 6px;
-}
-[data-auto-team-member] [data-member-name] {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-[data-auto-team-member] [data-member-task] { color: var(--dsw-alias-label-tertiary, inherit); }
-[data-auto-team-member] [data-member-last-event] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  white-space: nowrap;
-}
-[data-auto-team-member] [data-model-route] {
-  grid-column: 1 / -1;
-  font: var(--dsw-font-xxxs-11, 11px/16px inherit);
-  font-family: var(--ds-font-family-code, ui-monospace, monospace);
-  color: var(--dsw-alias-label-tertiary, inherit);
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-/*
- * 停滞条：跨全宽插槽（grid-column 1/-1），不参与 76/96/64/44 四列的宽度竞争。
- *
- * 颜色分工是被对比度逼出来的：琥珀 #b58900 落在 bg-layer-1 上约 3.2:1，11px 正文不达标，
- * 所以琥珀只承担「非文本」部分（左竖条 / 图标 / 描边 / 8% 底），正文一律 label-secondary。
- * 与 interrupted 的差别是**实线 vs 虚线 + 琥珀 vs 红 + 文案完全不同**，去掉颜色仍可分辨。
- */
-[data-auto-team-member] [data-member-stall] {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 0 2px;
-  margin: 2px 0;
-  padding: 2px 6px 2px 6px;
-  border-left: 2px solid var(--dsw-alias-state-warn-primary, #b58900);
-  border: 1px solid var(--dsw-alias-state-warn-primary, #b58900);
-  border-left-width: 2px;
-  border-radius: var(--dsw-radius-xs, 4px);
-  background: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #b58900) 8%, transparent);
-  color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px inherit);
-  /* 秒数是判断依据，绝不 ellipsis，允许折到第二行 */
-  white-space: normal;
-  animation: auto-team-stall-in 120ms var(--ds-ease-in-out, ease-out) both;
-}
-[data-auto-team-member] [data-member-stall] [data-stall-icon] {
-  color: var(--dsw-alias-state-warn-primary, #b58900);
-}
-[data-auto-team-member] [data-member-stall] [data-stall-seconds] {
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-@keyframes auto-team-stall-in {
-  from { opacity: 0; }
-  to { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  [data-auto-team-member] [data-member-stall] { animation: none; }
-}
-[data-auto-team-member] [data-member-actions],
-[data-auto-team-member] [data-member-message-row] {
-  grid-column: 1 / -1;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-[data-auto-team-member] [data-member-actions] input { flex: 1 1 120px; }
-[data-auto-team-member] [data-member-message-row] input { flex: 1 1 140px; }
-[data-auto-team-member] [data-evidence-drawer] {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  margin: 2px 0 6px;
-  padding: 6px 8px;
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-bg-layer-2, transparent);
-  border: 1px solid var(--dsw-alias-border-l1, currentColor);
-  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
-}
-[data-auto-team-member] [data-evidence-line] {
-  display: flex;
-  gap: 6px;
-  align-items: baseline;
-  min-width: 0;
-}
-[data-auto-team-member] [data-evidence-label] {
-  flex: 0 0 auto;
-  color: var(--dsw-alias-label-tertiary, inherit);
-}
-[data-auto-team-member] [data-evidence-line] code {
-  font-family: var(--ds-font-family-code, ui-monospace, monospace);
-  word-break: break-all;
-}
-[data-auto-team-member] [data-evidence-tail] {
-  margin: 4px 0 0;
-  max-height: 180px;
-  overflow: auto;
-  white-space: pre-wrap;
-  word-break: break-all;
-  font: var(--dsw-font-xxxs-11, 11px/16px inherit);
-  font-family: var(--ds-font-family-code, ui-monospace, monospace);
-  color: var(--dsw-alias-label-secondary, inherit);
-}
-[data-message-ledger] {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  margin-top: 4px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--dsw-alias-border-l2, currentColor);
-}
-[data-message-ledger] [data-ledger-head] {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-[data-message-ledger] [data-ledger-meta] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-[data-message-ledger] [data-ledger-list] {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  max-height: 220px;
-  overflow: auto;
-}
-/*
- * 账本行：行头一行 + 正文整行独占。
- *
- * 旧布局是「auto auto auto minmax(0,1fr)」四列，正文只捞到约 115px（12px 字 ≈ 9 汉字/行），
- * 而直投正文最长是「上游 id/title + 命令 + 退出码 + 800 字证据尾部 + 产物路径」，
- * 照旧布局要 80+ 行，账本直接废掉。改 flex 后正文拿到整行 ≈ 28 汉字/行。
- */
-[data-message-ledger] [data-message] {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  align-items: baseline;
-  padding: 4px 4px 4px 0;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor);
-  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
-  transition: background-color 100ms var(--ds-ease-in-out, ease-out);
-}
-[data-message-ledger] [data-message]:hover {
-  background: var(--dsw-alias-interactive-bg-hover, transparent);
-}
-[data-message-ledger] [data-message-route] { color: var(--dsw-alias-label-secondary, inherit); white-space: nowrap; }
-[data-message-ledger] [data-message-task],
-[data-message-ledger] [data-message-at] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  white-space: nowrap;
-}
-/*
- * peer 行（上游直投）：左侧中性竖条。用 border-l3 而不是琥珀——
- * 来源不是状态，给它上状态色会让「谁发的」和「有没有问题」混成一件事。
- */
-[data-message-ledger] [data-message][data-from="peer"] {
-  border-left: 2px solid var(--dsw-alias-border-l3, currentColor);
-  padding-left: 6px;
-}
-[data-message-ledger] [data-message-body] {
-  flex: 1 0 100%;
-  min-width: 0;
-  box-sizing: border-box;
-  padding: 4px 6px;
-  border-radius: var(--dsw-radius-xs, 4px);
-  background: var(--dsw-alias-bg-layer-2, transparent);
-  font: var(--dsw-font-xxs-12, 12px/18px inherit);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-/* 折叠：54px = 3 行；展开 324px = 18 行 + 内部滚动。用 max-height 不用 line-clamp——
- * body 是 pre-wrap 多行结构且含无空格长路径，line-clamp 的 -webkit-box 会把换行算坏。 */
-[data-message-ledger] [data-message][data-message-expanded="false"] [data-message-body] {
-  max-height: 54px;
-  overflow: hidden;
-}
-[data-message-ledger] [data-message][data-message-expanded="true"] [data-message-body] {
-  max-height: 324px;
-  overflow: auto;
-}
-[data-message-ledger] [data-message-toggle] {
-  flex: 0 0 auto;
-  margin-left: auto;
-  border: 0;
-  background: transparent;
-  padding: 2px 6px;
-  border-radius: var(--dsw-radius-xs, 4px);
-  cursor: pointer;
-  color: var(--dsw-alias-state-business-primary, #2f6feb);
-  font: var(--dsw-font-xxxs-11, 11px/16px inherit);
-  transition: background-color 100ms var(--ds-ease-in-out, ease-out);
-}
-[data-message-ledger] [data-message-toggle]:hover {
-  background: var(--dsw-alias-interactive-bg-hover, transparent);
-}
-[data-message-ledger] [data-message-toggle]:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary, #2f6feb);
-  outline-offset: 1px;
-}
-
-/* ───────────────── 记忆页 ───────────────── */
-[data-auto-team-memory] { display: flex; flex-direction: column; gap: 8px; }
-[data-auto-team-memory] [data-memory-tracks] { display: flex; gap: 6px; }
-[data-auto-team-memory] [data-memory-track][aria-selected="true"] {
-  border-color: var(--dsw-alias-state-business-primary, #2f6feb);
-  color: var(--dsw-alias-state-business-primary, #2f6feb);
-}
-[data-auto-team-memory] [data-memory-list] {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-[data-auto-team-memory] [data-memory-file] {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 3px 0;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor);
-}
-[data-auto-team-memory] [data-memory-file][data-active="true"] [data-memory-open] {
-  color: var(--dsw-alias-state-business-primary, #2f6feb);
-}
-[data-auto-team-memory] [data-memory-open] {
-  flex: 1 1 auto;
-  text-align: left;
-  border: 0;
-  background: transparent;
-  padding: 2px 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-auto-team-memory] [data-memory-degraded] {
-  margin: 0;
-  padding: 6px 8px;
-  border: 1px solid var(--dsw-alias-state-warning-primary, #b8860b);
-  border-radius: 6px;
-  color: var(--dsw-alias-state-warning-primary, #b8860b);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-[data-auto-team-memory] [data-memory-chars] {
-  flex: 0 0 auto;
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-[data-auto-team-memory] [data-memory-delete][data-confirm="true"] {
-  color: var(--dsw-alias-state-error-primary, #d33);
-  border-color: var(--dsw-alias-state-error-primary, #d33);
-}
-[data-auto-team-memory] [data-memory-editor] {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 4px;
-  border-top: 1px dashed var(--dsw-alias-border-l2, currentColor);
-}
-[data-auto-team-memory] [data-editor-head] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-[data-auto-team-memory] [data-memory-body] { resize: vertical; min-height: 96px; }
-[data-auto-team-memory] [data-editor-actions],
-[data-auto-team-roles] [data-editor-actions] { display: flex; gap: 8px; }
-
-/* ───────────────── 角色页 ───────────────── */
-[data-auto-team-roles] { display: flex; flex-direction: column; gap: 8px; }
-[data-auto-team-roles] [data-roles-head] {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-[data-auto-team-roles] [data-roles-meta] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-[data-auto-team-roles] [data-role-list] {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-[data-auto-team-roles] [data-role-row] {
-  display: grid;
-  grid-template-columns: minmax(64px, auto) minmax(0, 1fr) auto;
-  gap: 4px 8px;
-  align-items: center;
-  padding: 5px 0;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor);
-}
-[data-auto-team-roles] [data-role-name] { white-space: nowrap; }
-[data-auto-team-roles] [data-role-duty] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-[data-auto-team-roles] [data-role-actions] { display: flex; gap: 6px; flex-wrap: wrap; }
-[data-auto-team-roles] [data-role-list] [data-model-route] {
-  grid-column: 1 / -1;
-  font: var(--dsw-font-xxxs-11, 11px/16px inherit);
-  font-family: var(--ds-font-family-code, ui-monospace, monospace);
-  color: var(--dsw-alias-label-tertiary, inherit);
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-[data-auto-team-roles] [data-model-route][data-unverified="true"] {
-  color: var(--dsw-alias-state-warn-primary, #b58900);
-}
-[data-auto-team-roles] [data-role-unverified-note] {
-  grid-column: 1 / -1;
-  color: var(--dsw-alias-state-warn-primary, #b58900);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-[data-auto-team-roles] [data-role-delete][data-confirm="true"] {
-  color: var(--dsw-alias-state-error-primary, #d33);
-  border-color: var(--dsw-alias-state-error-primary, #d33);
-}
-[data-auto-team-roles] [data-role-editor] {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding-top: 6px;
-  border-top: 1px dashed var(--dsw-alias-border-l2, currentColor);
-}
-[data-auto-team-roles] [data-role-model-editor] {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px;
-  gap: 6px;
-  align-items: center;
-}
-[data-auto-team-roles] [data-role-model-preview] {
-  grid-column: 1 / -1;
-  font: var(--dsw-font-xxxs-11, 11px/16px inherit);
-  font-family: var(--ds-font-family-code, ui-monospace, monospace);
-  color: var(--dsw-alias-label-tertiary, inherit);
-  white-space: pre-wrap;
-  word-break: break-all;
-}
-[data-auto-team-roles] [data-role-editor] [data-editor-head] {
   color: var(--dsw-alias-label-tertiary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
 
 /* ───────────────── 状态徽标（图标由 viewmodel 出，这里只上色） ───────────────── */
-[data-auto-team-panel] [data-badge-icon] {
-  display: inline-block;
-  width: 1em;
-  text-align: center;
-}
 [data-auto-team-panel] [data-tone="business"] { color: var(--dsw-alias-state-business-primary, #2f6feb); }
 [data-auto-team-panel] [data-tone="warn"] { color: var(--dsw-alias-state-warn-primary, #b58900); }
 [data-auto-team-panel] [data-tone="danger"] { color: var(--dsw-alias-state-error-primary, #d33); }
@@ -1774,8 +1146,7 @@ export const AUTO_TEAM_CSS = `
  * 点击在真机上失效（Playwright 合成点击绕过该判定，所以 e2e 永远绿）——portal 移出该子树，
  * 顺带避免被角色卡的 overflow:hidden 裁掉。 */
 [data-role-model-popover],
-[data-skill-dialog-backdrop],
-[data-dialog-backdrop] {
+[data-skill-dialog-backdrop] {
   position: fixed;
   z-index: 1000;
 }
@@ -2198,10 +1569,9 @@ export const AUTO_TEAM_CSS = `
 @media (prefers-reduced-motion: reduce) {
   [data-skill-dialog] [data-skill-body-skeleton] > span,
   [data-auto-team-option] [data-option-spinner],
-  [data-auto-team-plan] [data-task-action-spinner] {
+  [data-region="task-list"] [data-task-action-spinner] {
     animation: none;
   }
-  [data-auto-team-plan] [data-plan-row][data-flash="true"] { transition: none; }
 }
 
 /* 右栏页签标题（keyed pane.tab.title）：宿主画 hover/active，这里只保证不换行不撑高 */
@@ -3057,26 +2427,6 @@ export const AUTO_TEAM_CSS = `
   white-space: nowrap;
   color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-}
-[data-region="task-flow"] [data-flow-dot] {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  margin: 0;
-  border-radius: 50%;
-  background: var(--dsw-alias-label-tertiary, currentColor);
-}
-[data-region="task-flow"] [data-flow-dot][data-tone="business"] {
-  background: var(--dsw-alias-state-business-primary, currentColor);
-}
-[data-region="task-flow"] [data-flow-dot][data-tone="success"] {
-  background: var(--dsw-alias-state-success-primary, currentColor);
-}
-[data-region="task-flow"] [data-flow-dot][data-tone="warn"] {
-  background: var(--dsw-alias-state-warn-primary, currentColor);
-}
-[data-region="task-flow"] [data-flow-dot][data-tone="danger"] {
-  background: var(--dsw-alias-state-error-primary, currentColor);
 }
 /* 状态胶囊：18 高、999、11/500；5 个 tone 统一 10% 底 + 40% 边（文字永远在，颜色只是冗余通道） */
 [data-region="task-flow"] [data-flow-status] {
@@ -3989,6 +3339,15 @@ export const AUTO_TEAM_CSS = `
 [data-confirm-dialog] [data-dialog-waited] {
   color: var(--dsw-alias-label-tertiary, inherit);
 }
+[data-confirm-dialog] [data-dialog-error] {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: color-mix(in srgb, var(--dsw-alias-state-error-primary, currentColor) 12%, transparent);
+  color: var(--dsw-alias-state-error-primary, currentColor);
+  overflow-wrap: anywhere;
+  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
+}
 [data-confirm-dialog] [data-dialog-actions] {
   display: flex;
   justify-content: flex-end;
@@ -4380,6 +3739,11 @@ export const AUTO_TEAM_CSS = `
 [data-role-grid] [data-role-duration] {
   flex: 0 0 auto;
 }
+[data-role-grid] [data-role-done-count] {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font-variant-numeric: tabular-nums;
+}
 [data-role-grid] [data-role-usage][data-usage-source="unavailable"],
 [data-role-grid] [data-role-duration][data-duration-state="unavailable"],
 [data-role-grid] [data-role-duration][data-duration-state="not-started"] {
@@ -4474,15 +3838,6 @@ export const AUTO_TEAM_CSS = `
   font-weight: 500;
 }
 [data-auto-team-panel] [data-panel-library-warn] {
-  flex: 0 0 auto;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--dsw-alias-state-warn-primary, currentColor);
-}
-/* DESIGN §9 的另一路命名：只在「空元素」时当圆点（TECH §6.3 定稿用 data-panel-library-warn，
-   若后续把它当文案容器用，这条不会误伤排版） */
-[data-auto-team-panel] [data-library-notice]:empty {
   flex: 0 0 auto;
   width: 6px;
   height: 6px;
@@ -5317,6 +4672,45 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-label-secondary, inherit);
   overflow-wrap: anywhere;
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
+}
+/* 续聊：能力承诺必须配一个真按钮（宿主 resume 动作），不能只是一句「可从面板继续」。 */
+[data-member-page] [data-member-resume] {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+[data-member-page] [data-member-resume-action] {
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 2px 10px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-state-business-primary, currentColor) 45%, transparent);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, currentColor) 10%, transparent);
+  color: var(--dsw-alias-state-business-primary, currentColor);
+  cursor: pointer;
+  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
+}
+[data-member-page] [data-member-resume-action]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-state-business-primary, currentColor) 18%, transparent);
+}
+[data-member-page] [data-member-resume-action]:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);
+  outline-offset: 1px;
+}
+[data-member-page] [data-member-resume-action]:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+[data-member-page] [data-member-resume-hint] {
+  color: var(--dsw-alias-label-tertiary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+}
+[data-member-page] [data-member-resume-notice] {
+  margin: 0;
+  padding: 0 12px 8px;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
 /* r33「待回执」：蓝色 pill，与下面停滞的琥珀竖条是两种事实（人停了 vs 人还活着却没产出）。 */
 [data-member-page] [data-awaiting-receipt] {

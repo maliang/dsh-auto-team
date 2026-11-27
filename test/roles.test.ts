@@ -220,7 +220,7 @@ test('seed() 升级路径：r7 安装（标记 schema=2、只有 6 个内置角�
       assert.equal(repo.get(id)?.prompt, BUILTIN_ROLES.find((role) => role.id === id)?.prompt, `${id} 的 prompt 必须是内置原样`)
     }
     assert.equal(repo.get('pm')?.duty, '用户改过的职责', '既有文件只补缺键：用户改过的 duty 不许被覆盖')
-    assert.equal(JSON.parse(readFileSync(join(dir, '.seeded'), 'utf8')).schema, 3, '补齐完成后标记必须升到 3，否则每次启动都重补')
+    assert.equal(JSON.parse(readFileSync(join(dir, '.seeded'), 'utf8')).schema, 4, '迁移完成后标记必须升到 4，否则每次启动都重迁')
   })
 })
 
@@ -398,5 +398,49 @@ test('restoreDefaults()：把被删掉的内置角色文件补回盘上（不新
     for (const role of BUILTIN_ROLES) {
       assert.equal(existsSync(join(dir, `${role.id}.json`)), true, `${role.id} 文件必须被重建`)
     }
+  })
+})
+
+test('seed()：schema=3 → 4 只升级未被用户改过的内置 prompt/duty，不复活已清空的 prompt', () => {
+  withRepo((repo, dir) => {
+    // 先落一份「旧出厂」角色：prompt/duty 与 legacy 哈希匹配（这里直接写旧正文）。
+    const oldPmPrompt = [
+      '你负责把一句话需求变成可判定的合同：',
+      '- 需求转写必须忠实：保留用户原话的要点与约束，不要替用户发明技术方案。',
+      '- 每条验收标准都必须能落到一条命令或一段结构断言上；写不出验证方式的需求，先问清楚再落笔。',
+      '- 验收标准必须可判定：禁止「体验良好」「尽量优化」这类给不出红绿的表述。',
+      '- 明确写出「不做」与「范围外」清单，防止下游自行扩大范围。',
+    ].join('\n')
+    writeFileSync(
+      join(dir, 'pm.json'),
+      JSON.stringify({
+        id: 'pm',
+        name: '产品经理',
+        duty: '澄清需求、拆解目标、定义验收标准与范围外事项',
+        skillIds: ['prd-writing'],
+        builtin: true,
+        updatedAt: 1,
+        prompt: oldPmPrompt,
+      }),
+      'utf8',
+    )
+    // qa 被用户改过 prompt、清空过 duty：两者都不许被迁移覆盖。
+    writeFileSync(
+      join(dir, 'qa.json'),
+      JSON.stringify({ id: 'qa', name: 'QA 测试工程师', skillIds: ['testing', 'review'], builtin: true, updatedAt: 2, prompt: '我的自定义 QA 要求' }),
+      'utf8',
+    )
+    // 模拟当前安装已升到 schema=3：不应该再走「补缺字段」。
+    writeFileSync(join(dir, '.seeded'), JSON.stringify({ schema: 3, at: 1 }), 'utf8')
+
+    repo.seed()
+
+    const pm = JSON.parse(readFileSync(join(dir, 'pm.json'), 'utf8')) as { prompt?: string; duty?: string }
+    assert.equal(pm.prompt, BUILTIN_ROLES.find((role) => role.id === 'pm')?.prompt, '未改过的旧 prompt 必须升级')
+    assert.equal(pm.duty, BUILTIN_ROLES.find((role) => role.id === 'pm')?.duty, '未改过的旧 duty 必须升级')
+    const qa = JSON.parse(readFileSync(join(dir, 'qa.json'), 'utf8')) as { prompt?: string; duty?: string }
+    assert.equal(qa.prompt, '我的自定义 QA 要求', '用户改过的 prompt 逐字保留')
+    assert.equal(qa.duty, undefined, '用户清空的 duty 不许被 backfill 复活')
+    assert.equal(JSON.parse(readFileSync(join(dir, '.seeded'), 'utf8')).schema, 4)
   })
 })

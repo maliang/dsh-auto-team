@@ -174,7 +174,7 @@ test('memberPageOf：基础投影（状态、角色、路由、任务单元格�
   assert.equal(view.routeAudit?.text, '声明 p/a · 已核对')
   assert.equal(view.lastActiveText, formatStamp(AT))
   assert.equal(view.canResume, true)
-  assert.equal(view.resumeText, '可从面板「继续」恢复该成员')
+  assert.equal(view.resumeText, '继续可恢复该成员的会话（保留上下文）')
   assert.equal(view.task?.taskId, 't1')
   assert.equal(view.task?.tokenText, '1,200')
   assert.equal(view.task?.durationText, '2 分钟')

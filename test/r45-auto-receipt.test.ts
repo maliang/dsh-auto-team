@@ -29,6 +29,7 @@ import { join } from 'node:path'
 import { apply } from '../src/host/index.ts'
 import { RUN_STATE_VERSION, RunsStore, type RunState } from '../src/host/store.ts'
 import {
+  autoReceiptKeyOf,
   autoReceiptNoteOf,
   shouldAutoReceipt,
   withAutoReceipt,
@@ -353,6 +354,14 @@ test('r45 ① shouldAutoReceipt 全组合：只有「开、running、无证据�
     assert.equal(shouldAutoReceipt({ ...base, ...item.patch }), item.expected, item.label)
   }
 
+  // 自动回执幂等键：修订验收 / 成员又干活（calls 变化）/ 返工（attempts）都必须开启新一轮，
+  // 否则「第一次 idle 代跑被拒 → 队长修订 3 轮 → 永远不再代跑」。
+  const key = autoReceiptKeyOf({ runId: RUN, task: { id: 't1', attempts: 0, revisedAt: NOW }, calls: 5 })
+  assert.equal(autoReceiptKeyOf({ runId: RUN, task: { id: 't1', attempts: 0, revisedAt: NOW }, calls: 5 }), key, '同输入恒定')
+  assert.notEqual(autoReceiptKeyOf({ runId: RUN, task: { id: 't1', attempts: 0, revisedAt: NOW + 1 }, calls: 5 }), key, '需求修订后允许重新代跑')
+  assert.notEqual(autoReceiptKeyOf({ runId: RUN, task: { id: 't1', attempts: 0, revisedAt: NOW }, calls: 6 }), key, '成员重新干活后允许重新代跑')
+  assert.notEqual(autoReceiptKeyOf({ runId: RUN, task: { id: 't1', attempts: 1, revisedAt: NOW }, calls: 5 }), key, '返工后允许重新代跑')
+
   // 账本文案：人话必须区分「已通过 / 转返工 / 未执行」，否则成员看不出该不该再交回执。
   assert.equal(autoReceiptNoteOf({ exitCode: 0 }), '宿主代跑门禁：exit 0 → 已通过')
   assert.match(autoReceiptNoteOf({ exitCode: 3 }), /exit 3 → 转返工/)
@@ -419,6 +428,31 @@ test('r45 ②b 宿主代跑 exit 3 → 任务 rework、attempts 递增、保留�
     assert.equal(settled.evidence?.exitCode, 3, '返工必须保留失败证据')
     assert.equal(settled.silentFinish, undefined, '代跑已收口（rework）不得再标「待回执」')
     assert.match(noticesOfRun(store).filter((notice) => /宿主代跑门禁/.test(notice.body))[0]?.body ?? '', /exit 3 → 转返工/)
+  } finally {
+    await h.close()
+    rmSync(home, { recursive: true, force: true })
+  }
+})
+
+/* ───────────── ②c 已落盘 silentFinish（idle 事件丢失）→ 轮询 tick 兜底代跑 ───────────── */
+
+test('r45 ②c 盘上已有 silentFinish 且无新推进 → 下一轮 tick 自动代跑门禁（不依赖 idle 事件）', async () => {
+  const { h, home, store } = openHarness()
+  try {
+    const counter = join(home, 'gate-scan.txt')
+    const toggled = await h.act(SESSION, { type: 'toggle', enabled: true })
+    assert.equal(toggled.error, undefined)
+    store.save(
+      stateOf(
+        [taskOf({ acceptance: gateScript(counter, 0), silentFinish: { at: NOW - 1000, memberId: MEMBER_ID } })],
+        [bindingOf()],
+      ),
+    )
+
+    const settled = await waitForTask(store, (task) => (task.status === 'done' ? task : undefined), '轮询扫描代跑 done')
+    assert.equal(gateRuns(counter), 1, '事件丢失时也必须真跑一次 acceptance')
+    assert.ok(settled.autoReceipt, '必须留下 autoReceipt 事实')
+    assert.equal(settled.silentFinish, undefined, '代跑收口后 silentFinish 必须消失')
   } finally {
     await h.close()
     rmSync(home, { recursive: true, force: true })

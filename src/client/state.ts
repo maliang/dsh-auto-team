@@ -137,6 +137,15 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
   /** 最近一次成功拿到快照的时刻（用于"刚取过就别重复取"，React StrictMode 双挂载时不打双份请求）。 */
   let lastDataAt = Number.NEGATIVE_INFINITY
   /**
+   * 快照版本号：`act()` 落地的快照更新它，早于它的轮询响应一律丢弃。
+   *
+   * 没有它就会有一个典型的「点了没反应」：轮询请求在点击**之前**发出、在动作返回**之后**
+   * 才回来，旧快照把刚暂停/刚继续的卡片又覆盖回原状态，用户看到 1~2 秒的「闪回」。
+   */
+  let snapshotEpoch = 0
+  /** 动作请求序号：并发动作只允许最新一次的响应落地（旧响应可能携带更旧的服务端快照）。 */
+  let actSeq = 0
+  /**
    * library 的缓存与单飞（r13 AC-23）。
    *
    * key = runId（空串表示"列表"）。**缓存必须是 store 内部的**：放在组件里就等于每个挂载面
@@ -195,10 +204,12 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
     if (disposed) return Promise.resolve()
     if (inflight !== null) return inflight
     const sessionId = view.sessionId
+    const epoch = snapshotEpoch
     inflight = api
       .snapshot(sessionId)
       .then((result) => {
-        if (disposed) return
+        // 请求在飞期间动作已经落地（epoch 变了）：旧响应不许覆盖较新的快照。
+        if (disposed || epoch !== snapshotEpoch) return
         // 单点解包（api.request 已解过）：这里只用 result.data / result.error 之一。
         if (result.error !== undefined) setView({ error: result.error, loading: false })
         else {
@@ -207,7 +218,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
         }
       })
       .catch((error: unknown) => {
-        if (disposed) return
+        if (disposed || epoch !== snapshotEpoch) return
         setView({ error: error instanceof Error ? error.message : String(error), loading: false })
       })
       .finally(() => {
@@ -218,9 +229,12 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
   }
 
   async function act(action: PanelAction): Promise<Result<ActResult>> {
+    const seq = (actSeq += 1)
     try {
       const result = await api.act(view.sessionId, action)
-      if (disposed) return result
+      // 更新的动作已经抢先落地：本次响应携带的快照更旧，只把结果交还给调用方（用于提示），
+      // 不再写 view；否则连点两张卡时先点的结果会盖掉后点的结果。
+      if (disposed || seq !== actSeq) return result
       if (result.error !== undefined) {
         setView({ error: result.error, loading: false })
         return result
@@ -228,6 +242,8 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       const next = result.data
       if (next !== undefined && next !== null && next.snapshot !== undefined) {
         // 动作返回的快照直接落地：界面立刻反映结果，不等下一轮轮询。
+        // 落地前推进版本号，让所有更早发出的轮询响应作废。
+        snapshotEpoch += 1
         setView({ snapshot: next.snapshot, error: null, loading: false })
       } else {
         setView({ error: '面板动作返回了空快照（契约不一致）', loading: false })

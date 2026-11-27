@@ -430,16 +430,49 @@ export function restoreConfirmView(input: RestoreConfirmInput): RestoreConfirmVi
 /* ─────────────────────── 设置页 6 参数（AC-16） ─────────────────────── */
 
 /**
- * 设置项的取值域**在这里写死一份**：client 不能 import `src/host/config.ts`
- * （host/client 零直接 import 铁律），而取值范围是用户可见文案的一部分。
- * 真值仍是 `SETTINGS_LIMITS`；两处漂移由 T5 的守卫脚本比对（grep 两侧数字）。
+ * 数值型设置项的 client 端**唯一**真值（取值域 + 缺省值）。
+ *
+ * 为什么仍然写一份：client 不能 import `src/host/config.ts`（host/client 零直接 import 铁律）。
+ * 但旧实现散成了三份（`ui.ts` 的提示文案、`SettingsPage.tsx` 的 `LIMITS` / `FALLBACK_SETTINGS`），
+ * 任何一处改动都要手工对齐；现在客户端只有这一份，渲染与校验都从它派生。
+ *
+ * 与宿主 `SETTINGS_LIMITS` / `DEFAULT_SETTINGS` 的一致性由
+ * `test/settings.test.ts` 的直接 deepEqual 守住（测试可以同时 import 两侧）。
  */
+export const SETTINGS_NUMERIC_LIMITS = {
+  concurrencyLimit: [1, 8],
+  memoryBudget: [200, 4000],
+  stallMs: [1_000, 600_000],
+  maxAttempts: [1, 10],
+  gateTimeoutMs: [1_000, 600_000],
+  // r39：步数提醒阈值，0 = 关闭。
+  stepReminderAt: [0, 200],
+} as const satisfies Record<string, readonly [number, number]>
+
+export type SettingsNumericKey = keyof typeof SETTINGS_NUMERIC_LIMITS
+
+/** 快照未带 settings 时的兜底（与宿主 DEFAULT_SETTINGS 同一组数字）。 */
+export const CLIENT_DEFAULT_SETTINGS: AutoTeamSettings = {
+  concurrencyLimit: 3,
+  memoryBudget: 4000,
+  stallMs: 90_000,
+  maxAttempts: 3,
+  gateTimeoutMs: 300_000,
+  stepReminderAt: 40,
+}
+
+/** `1–8` 这类取值范围提示：由 limits 派生，不再手写第二份数字。 */
+function rangeHint(key: SettingsNumericKey): string {
+  const [low, high] = SETTINGS_NUMERIC_LIMITS[key]
+  return `${low}–${high}`
+}
+
 const SETTING_HINTS = {
-  concurrencyLimit: '1–8',
-  memoryBudget: '200–4000',
-  stallMs: '1000–600000',
-  maxAttempts: '1–10',
-  gateTimeoutMs: '1000–600000',
+  concurrencyLimit: rangeHint('concurrencyLimit'),
+  memoryBudget: rangeHint('memoryBudget'),
+  stallMs: rangeHint('stallMs'),
+  maxAttempts: rangeHint('maxAttempts'),
+  gateTimeoutMs: rangeHint('gateTimeoutMs'),
   captainModel: '缺省 = 跟随会话默认',
   autoReceipt: '成员停手没交回执时由宿主代跑门禁；关掉则只标『待回执』等人处理',
 } as const
@@ -580,6 +613,37 @@ export function settingsReviewPolicyView(settings: AutoTeamSettings): SettingsRe
     hint: '默认只对 src/ 有改动的任务要验收；all=所有任务；off=不验',
     value: reviewPolicyOf(s.reviewPolicy),
     options: REVIEW_POLICY_OPTIONS,
+  }
+}
+
+/* ─────────────── r39：步数提醒阈值（宿主早已支持，设置页此前不渲染） ─────────────── */
+
+/**
+ * 步数提醒阈值（`0` = 关闭）。
+ *
+ * 宿主 `settings.stepReminderAt` 从 r39 起就参与 watcher 判定，但设置页因为
+ * 「6 行参数被 AC-16 钉死」一直没有入口——用户只能手改 settings.json。这里把它做成
+ * 与自动回执/人工验收同级的**独立行**（不影响 `settingsKeysView` 的 6 行契约）。
+ */
+export const STEP_REMINDER_SETTING_KEY = 'stepReminderAt'
+
+export const STEP_REMINDER_SETTING_LABEL = '步数提醒阈值'
+
+export interface SettingsStepReminderView {
+  key: typeof STEP_REMINDER_SETTING_KEY
+  label: string
+  hint: string
+  /** 输入框初值（字符串；缺失给缺省值，不显示空串）。 */
+  value: string
+}
+
+export function settingsStepReminderView(settings: AutoTeamSettings): SettingsStepReminderView {
+  const s = (settings ?? {}) as Partial<AutoTeamSettings>
+  return {
+    key: STEP_REMINDER_SETTING_KEY,
+    label: STEP_REMINDER_SETTING_LABEL,
+    hint: `0 = 关闭；成员本次任务累计工具调用达到该值后发一条省 token 提醒（${rangeHint('stepReminderAt')}）`,
+    value: num(s.stepReminderAt ?? CLIENT_DEFAULT_SETTINGS.stepReminderAt),
   }
 }
 

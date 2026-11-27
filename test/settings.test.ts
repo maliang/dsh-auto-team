@@ -14,6 +14,7 @@ import { join } from 'node:path'
 import { DEFAULT_SETTINGS, ROLE_PROMPT_MAX, SETTINGS_LIMITS } from '../src/host/config.ts'
 import { settingsPath } from '../src/host/paths.ts'
 import { createSettingsRepo, defaultSettings, validateSettings } from '../src/host/settings.ts'
+import { CLIENT_DEFAULT_SETTINGS, SETTINGS_NUMERIC_LIMITS, settingsStepReminderView } from '../src/client/ui.ts'
 
 const HOME = '/Users/maliang'
 
@@ -301,4 +302,36 @@ test('repo.save()：磁盘上的非法 reviewPolicy 被忽略、不搬回文件�
     )
     assert.equal(createSettingsRepo({ file }).read().concurrencyLimit, 2, '其余字段正常落盘')
   })
+})
+
+
+/* ───────────── 客户端设置真值与宿主同源（禁止第三份数字） ───────────── */
+
+test('client SETTINGS_NUMERIC_LIMITS 与宿主 SETTINGS_LIMITS 逐项相等', () => {
+  for (const key of Object.keys(SETTINGS_LIMITS) as Array<keyof typeof SETTINGS_LIMITS>) {
+    assert.deepEqual(
+      SETTINGS_NUMERIC_LIMITS[key],
+      SETTINGS_LIMITS[key],
+      `设置项 ${key} 的取值域在 client 与 host 之间漂移了`,
+    )
+  }
+  // client 多写了宿主没有的项同属漂移（会渲染出一个保存必失败的输入框）。
+  assert.equal(Object.keys(SETTINGS_NUMERIC_LIMITS).length, Object.keys(SETTINGS_LIMITS).length)
+})
+
+test('client CLIENT_DEFAULT_SETTINGS 与宿主 DEFAULT_SETTINGS 逐项相等', () => {
+  assert.equal(CLIENT_DEFAULT_SETTINGS.concurrencyLimit, DEFAULT_SETTINGS.concurrencyLimit)
+  assert.equal(CLIENT_DEFAULT_SETTINGS.memoryBudget, DEFAULT_SETTINGS.memoryBudget)
+  assert.equal(CLIENT_DEFAULT_SETTINGS.stallMs, DEFAULT_SETTINGS.stallMs)
+  assert.equal(CLIENT_DEFAULT_SETTINGS.maxAttempts, DEFAULT_SETTINGS.maxAttempts)
+  assert.equal(CLIENT_DEFAULT_SETTINGS.gateTimeoutMs, DEFAULT_SETTINGS.gateTimeoutMs)
+  assert.equal(CLIENT_DEFAULT_SETTINGS.stepReminderAt, DEFAULT_SETTINGS.stepReminderAt)
+})
+
+test('步数提醒阈值设置视图：缺失取缺省 40，显式 0（关闭）不被当成缺省', () => {
+  const missing = settingsStepReminderView({ ...DEFAULT_SETTINGS, stepReminderAt: undefined })
+  assert.equal(missing.value, '40')
+  assert.match(missing.hint, /0 = 关闭/)
+  assert.match(missing.hint, /0–200/)
+  assert.equal(settingsStepReminderView({ ...DEFAULT_SETTINGS, stepReminderAt: 0 }).value, '0')
 })

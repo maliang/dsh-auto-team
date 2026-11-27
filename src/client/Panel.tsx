@@ -16,7 +16,7 @@ import * as React from 'react'
 import { useAutoTeamStyle } from './styles.ts'
 import { sessionIdOf, usePanelState } from './state.ts'
 import { panelApi } from './api.ts'
-import { capsuleOf, captainModelLabelOf } from './viewmodel.ts'
+import { actFeedback, capsuleOf, captainModelLabelOf, hintOf } from './viewmodel.ts'
 import type { ClientAction } from './viewmodel.ts'
 import { OPEN_PANEL_EVENT, PANEL_CLOSE_EVENT } from './HeaderButton.tsx'
 import { TasksTab } from './tabs/TasksTab.tsx'
@@ -187,7 +187,6 @@ export function Panel(props: PanelProps): React.ReactElement {
 
   const tasks = snapshot?.tasks ?? []
   const total = tasks.length
-  const done = tasks.filter((task) => task.status === 'done').length
   const memberCount = snapshot?.members.length ?? 0
   const running = snapshot?.concurrency?.running ?? 0
   const limit = snapshot?.concurrency?.limit ?? 0
@@ -195,14 +194,25 @@ export function Panel(props: PanelProps): React.ReactElement {
   // 头部按钮「关不掉」时经由窗口事件把原因送到这里 —— 这是它唯一能说话的地方
   // （工具栏上不许出现红字，AC-5；面板的 `[data-error]` 是全插件错误文案的归口）。
   const [closeFailure, setCloseFailure] = React.useState<string | undefined>(undefined)
-  const shownError = typeof error === 'string' && error !== '' ? error : closeFailure
+  /**
+   * 面板级动作（暂停 / 确认闸）被拒绝时的原因。
+   *
+   * 这三处以前直接 `await act(...)` 并丢弃返回值：宿主用 `rejected` 回业务拒绝时
+   * store 只更新快照、不置 `error`，于是界面**既不变化也不说话**（典型「点了没反应」）。
+   * 拒绝原因必须落到 `[data-error]`，而 `view.error` 只承载传输层错误。
+   */
+  const [actionError, setActionError] = React.useState<string | undefined>(undefined)
+  const shownError =
+    typeof error === 'string' && error !== '' ? error : (actionError ?? closeFailure)
 
   async function togglePause(): Promise<void> {
     if (pauseBusy) return
     setPauseBusy(true)
+    setActionError(undefined)
     try {
       // 非乐观：不发本地翻转，只发动作；文案/几何等 snapshot.paused 回来再变。
-      await act({ type: paused ? 'resumeTeam' : 'pause' } as ClientAction)
+      const feedback = await actFeedback(act, { type: paused ? 'resumeTeam' : 'pause' } as ClientAction)
+      if (!feedback.ok) setActionError(hintOf(feedback) ?? '暂停/继续未生效')
     } finally {
       setPauseBusy(false)
     }
@@ -212,8 +222,13 @@ export function Panel(props: PanelProps): React.ReactElement {
   async function resolvePending(action: 'confirmPending' | 'rejectPending', pendingId: string): Promise<void> {
     if (confirmBusy) return
     setConfirmBusy(true)
+    setActionError(undefined)
     try {
-      await act({ type: action, pendingId } as PanelAction as ClientAction)
+      const feedback = await actFeedback(
+        act,
+        { type: action, pendingId } as PanelAction as ClientAction,
+      )
+      if (!feedback.ok) setActionError(hintOf(feedback) ?? '确认动作未生效')
     } finally {
       setConfirmBusy(false)
     }
@@ -355,6 +370,7 @@ export function Panel(props: PanelProps): React.ReactElement {
         <ConfirmDialog
           pending={pending}
           busy={confirmBusy}
+          error={actionError}
           onConfirm={() => void resolvePending('confirmPending', pending.id)}
           onReject={() => void resolvePending('rejectPending', pending.id)}
         />

@@ -204,18 +204,29 @@ export function reconcileMembers(
       continue
     }
 
-    if (status === 'alive' && task.status === 'interrupted') {
-      // 成员回来了（宿主重启后按名字重绑成功等）：状态跟着事实走。
-      // r33：人又在跑了，「待回执」不再成立 —— 不清就会让面板一直提示「没人干了」。
-      next = patch(next, task.id, { status: 'running' })
-      next = {
-        ...next,
-        plan: {
-          ...next.plan,
-          tasks: next.plan.tasks.map((item) => (item.id === task.id ? withoutSilentFinish(item) : item)),
-        },
+    if (status === 'alive') {
+      // 成员回来了（宿主重启后按名字重绑成功、队长发消息/需求修订把它拉起来等）：
+      //  - interrupted → running（状态跟着事实走）；
+      //  - running 任务只有在**产生了新推进**（progress.at 晚于 silentFinish.at）时才清
+      //    「待回执」—— 宿主把 idle 成员仍报成 alive 是常态，仅凭 alive 清掉会把真正的
+      //    「没人交回执」信号抹掉。修订/直达消息成功送达时由 bridge 负责清（更早、更准确）。
+      let updated: PlanTask = task
+      if (task.status === 'interrupted') updated = { ...updated, status: 'running' }
+      const progressAt = binding === undefined ? undefined : next.progress?.[binding.memberId]?.at
+      const workedAgain =
+        task.silentFinish !== undefined &&
+        (progressAt ?? 0) > task.silentFinish.at
+      if (task.status === 'interrupted' || workedAgain) updated = withoutSilentFinish(updated)
+      if (updated !== task) {
+        next = {
+          ...next,
+          plan: {
+            ...next.plan,
+            tasks: next.plan.tasks.map((item) => (item.id === task.id ? updated : item)),
+          },
+        }
+        changed += 1
       }
-      changed += 1
       continue
     }
 

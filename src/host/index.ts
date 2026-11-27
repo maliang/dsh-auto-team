@@ -78,7 +78,7 @@ import { readCaptainModel, captainModelView } from './team/captain.ts'
 import { triggerFromMemberExit } from './team/trigger.ts'
 import { isSilentFinish } from './team/silent-finish.ts'
 // t46：成员静默收工后的「宿主代跑门禁」——判定是纯函数，动作只经 bridge.act('receipt')。
-import { autoReceiptNoteOf, shouldAutoReceipt, withAutoReceipt } from './team/auto-receipt.ts'
+import { autoReceiptKeyOf, autoReceiptNoteOf, shouldAutoReceipt, withAutoReceipt } from './team/auto-receipt.ts'
 import { appendMessage, makeMessage } from './team/messages.ts'
 import { createExpander } from './memory/expand.ts'
 import { listMemoryItems } from './memory/repo.ts'
@@ -200,9 +200,15 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
     const cap = settingsRepo.read().concurrencyLimit
     // R2（QA-R7-03）：夹取必须可解释 —— 把「用户填的值」与「是否被夹」一起下发，
     // 界面就能显示「设置 6 · 实际生效 3（宿主上限更小）」，而不是让数字无声地不一样。
-    return host.limit <= cap
-      ? { limit: host.limit, source: host.source, requested: cap, clamped: false }
-      : { limit: cap, source: host.source, requested: cap, clamped: true }
+    // `clamped` 的判据是「实际生效 < 用户设置」，与谁更小无关：
+    // 宿主默认 3、设置 6 时 limit=3，也必须让界面说明「设置 6 · 实际 3」，
+    // 否则用户只会看到并发数与自己填的不一样（旧实现这里返回 clamped:false）。
+    // 宿主**显式**给了数值才用它夹；`source==='default'` 只是我们自己的保守缺省 3，
+    // 不能反过来把用户设置的 6 悄悄压回 3（否则设置页的并发上限永远不可能大于 3）。
+    // 真实宿主若实际只允许更少，spawn 会返回 `active child limit`，dispatch 把它降级成
+    // CONCURRENCY_FULL 并下一 tick 补位，不会误标任务失败。
+    const limit = host.source === 'host' ? Math.min(host.limit, cap) : cap
+    return { limit, source: host.source, requested: cap, clamped: limit < cap }
   }
 
   /**
@@ -336,11 +342,6 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
   const autoReceiptInflight = new Set<string>()
   const autoReceiptRan = new Set<string>()
 
-  /** 幂等键：「这一轮」= `attempts` 相同；任务被返工后 attempts 变化，视为新一轮。 */
-  function autoReceiptKeyOf(runId: string, taskId: string, attempts: number | undefined): string {
-    return `${runId}|${taskId}|${attempts ?? 0}`
-  }
-
   /** 一次代跑的入参（判定在纯函数里，这里只装事实）。 */
   interface AutoReceiptJob {
     sessionId: string
@@ -369,6 +370,8 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
     const { sessionId, runId, taskId, memberId, memberName, at, key } = job
     try {
       const result = await bridge.act(sessionId, { type: 'receipt', taskId }, runId)
+      // 计划暂停是**暂时**拒绝：解除暂停后应允许重新代跑，否则这个 key 会把任务永久钉住。
+      if (result.rejected?.code === 'PAUSED') autoReceiptRan.delete(key)
       // act 已经自己落盘；这里重新读一份真值再决定补什么，绝不拿 act 之前的 state 凑数。
       const fresh = store.load(runId)
       const task = fresh?.plan.tasks.find((item) => item.id === taskId)
@@ -431,6 +434,78 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
   }
 
   /**
+   * 轮询路径的自动回执兜底：扫掉**已经落盘为 silentFinish**的 running 任务。
+   *
+   * 为什么需要它：`recordMemberIdle` 只对**本进程收到 idle 事件**的成员生效。宿主重启、
+   * 事件丢失、成员在插件启动前就已 idle 的 run，只会留下 silentFinish 而永远等不到事件；
+   * 队长在忙需求修订时就会一直停在「等队长提交门禁回执」。
+   *
+   * 判定与事件路径共用 `shouldAutoReceipt`，动作仍只经 `bridge.act('receipt')`；
+   * 幂等键含 revisedAt/calls：需求修订或成员重新干活后允许再次代跑。
+   */
+  async function scanAwaitingReceipts(): Promise<void> {
+    let enabled = true
+    try {
+      enabled = settingsRepo.read().autoReceipt !== false
+    } catch {
+      enabled = true
+    }
+    if (!enabled) return
+    let summaries: ReturnType<RunsStore['list']>
+    try {
+      summaries = store.list()
+    } catch {
+      return
+    }
+    for (const summary of summaries) {
+      const state = store.load(summary.runId)
+      if (state === null) continue
+      if (state.plan.status === 'paused') continue
+      const candidates = state.plan.tasks.filter(
+        (task) => task.status === 'running' && task.evidence === undefined && task.silentFinish !== undefined,
+      )
+      if (candidates.length === 0) continue
+      for (const task of candidates) {
+        const binding = state.bindings.find((item) => item.taskId === task.id && item.retired !== true)
+        if (binding === undefined) continue
+        const progress = state.progress?.[binding.memberId]
+        // 成员在 silentFinish 之后又产生了新推进 = 已经在按新需求干活，watcher 会清掉该事实；
+        // 此时不要抢跑门禁。没有新推进（或没有进度记录）= 仍停在「干完没交回执」，允许代跑。
+        // **不看宿主 alive**：idle 成员常被报 alive，按它跳过会让重启前遗留的待回执永远不代跑。
+        if (progress?.at !== undefined && task.silentFinish !== undefined && progress.at > task.silentFinish.at) {
+          continue
+        }
+        const paused = state.taskPauses?.[task.id] !== undefined
+        const key = autoReceiptKeyOf({ runId: summary.runId, task, calls: progress?.calls })
+        if (autoReceiptInflight.has(key) || autoReceiptRan.has(key)) continue
+        if (
+          !shouldAutoReceipt({
+            status: task.status,
+            paused,
+            planPaused: false,
+            hasEvidence: false,
+            inflight: false,
+            enabled,
+          })
+        ) {
+          continue
+        }
+        autoReceiptInflight.add(key)
+        autoReceiptRan.add(key)
+        void runAutoReceipt({
+          sessionId: state.plan.sessionId,
+          runId: summary.runId,
+          taskId: task.id,
+          memberId: binding.memberId,
+          memberName: binding.name,
+          at: now(),
+          key,
+        })
+      }
+    }
+  }
+
+  /**
    * 成员结束本轮（`agent/status: idle`）→ 落「待回执」观察事实。
    *
    * 每个候选先问 `shouldAutoReceipt`（t46）：开启自动回执、任务仍 running、任务与计划都没暂停、
@@ -454,7 +529,8 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
           const task = next.plan.tasks.find((item) => item.id === binding.taskId)
           if (task === undefined) continue
           if (!isSilentFinish({ task, binding, memberStopped: true })) continue
-          const key = autoReceiptKeyOf(summary.runId, task.id, task.attempts)
+          const calls = next.progress?.[memberId]?.calls
+          const key = autoReceiptKeyOf({ runId: summary.runId, task, calls })
           const shouldAuto = shouldAutoReceipt({
             status: task.status,
             paused: state.taskPauses?.[task.id] !== undefined || task.status === 'paused',
@@ -738,6 +814,8 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
         } catch (error) {
           warn(ctx, `自动派发 tick 失败（下一轮重试）：${messageOf(error)}`)
         }
+        // 轮询兜底：事件丢失/重启前就 idle 的任务，靠这一轮补上「宿主代跑门禁」。
+        await scanAwaitingReceipts()
       },
       // Trigger 轮询兜底（AC-18/AC-20）：仍然只对 active run 跑 —— 它的每个动作都是「推进」，
       // 没有在跑任务的 run 没有可轮询的 Trigger。
@@ -843,6 +921,11 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
      */
     onRunChanged: (sessionId, runId, cause) => {
       libraryCache.invalidate()
+      // 盘上状态变了 = 进入了一个新情形：**用户显式动作（暂停/继续/改验收/取消…）必须解除
+      // 「连续派发失败 3 次」的退避**，否则暂停后再继续也仍然不派发（kick 被 stalled 挡掉，
+      // 界面看起来就是「点了没反应」）。自动派发自己的失败不走 bridge saveState（直接落盘），
+      // 所以这里的 reset 不会把真正的连续失败计数清零。
+      autoDispatcher.reset(runId)
       autoDispatcher.kick(sessionId, runId, cause)
     },
     expander,

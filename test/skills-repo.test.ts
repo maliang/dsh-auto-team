@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { SKILL_BODY_MAX, SKILL_DESCRIPTION_MAX, SKILL_TITLE_MAX } from '../src/shared/const.ts'
-import { BUILTIN_SKILLS, builtinSkillBody } from '../src/host/roles/builtin.ts'
+import { BUILTIN_SKILLS, builtinSkillBody, isLegacyBuiltinHash } from '../src/host/roles/builtin.ts'
 import {
   createSkillRepo,
   parseSkillFile,
@@ -106,6 +106,45 @@ test('seed()：已有 frontmatter 的文件（用户改过）重启不被覆盖'
 
     assert.equal(sha256(readFileSync(path, 'utf8')), before, 'seed 不许覆盖用户改过的正文（AC-20）')
     assert.equal(repo.get('implementation')?.modified, true, '改过的内置技能必须一直显示「已修改」')
+  })
+})
+
+test('seed()：盘上是旧出厂正文（用户没改）→ 升级成新出厂正文，modified=false', () => {
+  withRepo((repo, dir) => {
+    // 2026-11-23 优化前的 testing 正文（哈希登记在 LEGACY_BUILTIN_HASHES）。
+    const oldBody = [
+      '# 测试与质量门禁',
+      '- 断言前先问：把实现改回错误版本，这条断言会不会红？不会红就不是断言。',
+      '- 数值/计数类「不包含」断言禁止子串匹配。',
+      '- 门禁命令必须留下退出码与输出尾部作为证据。',
+    ].join('\n')
+    const oldHash = sha256(oldBody)
+    assert.equal(isLegacyBuiltinHash('testing', oldHash), true, '旧出厂哈希必须登记，否则升级会误判成用户版本')
+
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'testing.md'), `${oldBody}\n`, 'utf8')
+    repo.seed()
+
+    const record = repo.get('testing')
+    assert.equal(record?.body, builtinSkillBody('testing'), '旧出厂正文必须升级到新正文')
+    assert.equal(record?.modified, false, '没被用户改过的旧出厂副本升级后不能显示「已修改」')
+    assert.match(readFileSync(join(dir, 'testing.md'), 'utf8'), /^---\nid: testing\n/, '升级后保留 frontmatter')
+  })
+})
+
+test('seed()：旧出厂正文 + 用户改过一句 → 不升级、逐字保留（modified=true）', () => {
+  withRepo((repo, dir) => {
+    const oldBody = [
+      '# 测试与质量门禁',
+      '- 用户自己补的一条：先跑最小复现。',
+    ].join('\n')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'testing.md'), `${oldBody}\n`, 'utf8')
+    repo.seed()
+
+    const record = repo.get('testing')
+    assert.equal(record?.body, oldBody, '用户改过的正文必须逐字保留（body 为 trimEnd 视图）')
+    assert.equal(record?.modified, true, '与出厂不同就要显示「已修改」')
   })
 })
 

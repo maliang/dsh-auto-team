@@ -192,6 +192,14 @@ export function RoleCard(props: RoleCardProps): React.ReactElement {
         >
           {duration !== undefined ? duration.text : '不可得'}
         </span>
+        {/* 文档承诺的「已完成 N/总数」从来只存在于 data 属性里（组件没渲染）。
+            补回最小形态（`3/5` + title 全意），不占 meta 行多余宽度。 */}
+        <span data-role-sep aria-hidden="true">
+          ·
+        </span>
+        <span data-role-done-count title={`已完成 ${done}/${role.tasks} 个任务`}>
+          {done}/{role.tasks}
+        </span>
       </div>
     </article>
   )

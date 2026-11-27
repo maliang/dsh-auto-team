@@ -28,6 +28,7 @@ import {
   TASK_TABLE_HEADER,
   memberJumpOf,
   roleJumpLabelOf,
+  taskActionCommandOf,
   taskDetailOf,
   taskJumpLabelOf,
   taskOverviewOf,
@@ -53,8 +54,8 @@ export interface TaskTableProps {
    * 历史 run 不传 → 整颗按钮不渲染（只读快照不提供写入口）。
    */
   onTaskAction?: (action: Extract<PanelAction, { taskId: string }>) => void
-  /** 在飞的任务 id：只禁用那一行，避免同一张卡被连点两次。 */
-  taskActionBusyId?: string | null
+  /** 逐任务在飞集合：只禁用对应行，避免同一张卡被连点两次。 */
+  taskActionBusyIds?: ReadonlySet<string>
 }
 
 /**
@@ -84,6 +85,27 @@ function TaskRow(props: {
   const { row, task, done, onToggleTask, jump, roleJump, onJump, onTaskAction, taskActionBusy } = props
   const panel = row.expanded ? taskDetailOf(task) : null
   const detailId = `auto-team-task-detail-${task.id}`
+  /** 改验收是唯一需要输入的任务动作：编辑器只在这一行展开时存在。 */
+  const [editingAcceptance, setEditingAcceptance] = React.useState(false)
+  const [acceptanceDraft, setAcceptanceDraft] = React.useState('')
+
+  // 收起详情时同步关掉编辑器：保留一个看不见的 textarea 会在下次展开时把旧草稿带回来。
+  React.useEffect(() => {
+    if (!row.expanded) setEditingAcceptance(false)
+  }, [row.expanded])
+
+  function openAcceptanceEditor(): void {
+    setAcceptanceDraft(panel?.acceptance ?? '')
+    setEditingAcceptance(true)
+  }
+
+  function saveAcceptance(): void {
+    if (onTaskAction === undefined) return
+    const acceptance = acceptanceDraft.trim()
+    if (acceptance === '') return
+    onTaskAction(taskActionCommandOf('edit-acceptance', task.id, acceptance))
+    setEditingAcceptance(false)
+  }
   return (
     <li
       data-task-row
@@ -340,6 +362,76 @@ function TaskRow(props: {
               </>
             ) : null}
           </dl>
+
+          {/*
+           * r11 的三动作（取消 / 跳过 / 改验收）早已有允许矩阵、确认闸与宿主执行体，
+           * 但 TaskTable 一直只渲染了「暂停」——这一组按钮是它们唯一的可见出口。
+           * 只放在展开态：收起时任务行保持「标题 + 状态 + 用量」的紧凑形态。
+           */}
+          {onTaskAction === undefined ? null : (
+            <div data-task-actions data-task-actions-scope="detail">
+              {row.actions.map((action) => {
+                const actionName = action.action
+                // 暂停是行内独立按钮（见下方 data-task-action="pause"），这里不再重复渲染。
+                if (actionName === 'pause') return null
+                return (
+                  <button
+                    key={actionName}
+                    type="button"
+                    data-task-action={actionName}
+                    data-task-id={task.id}
+                    aria-label={action.ariaLabel}
+                    title={action.title ?? action.reason}
+                    disabled={action.disabled || taskActionBusy === true}
+                    onClick={() => {
+                      if (actionName === 'edit-acceptance') {
+                        openAcceptanceEditor()
+                        return
+                      }
+                      onTaskAction(taskActionCommandOf(actionName, task.id))
+                    }}
+                  >
+                    {action.label}
+                    {taskActionBusy === true ? <span data-task-action-spinner aria-hidden="true" /> : null}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+
+          {editingAcceptance && onTaskAction !== undefined ? (
+            <div data-acceptance-editor role="group" aria-label={`修改任务 ${task.id} 的验收命令`}>
+              <div data-acceptance-editor-head>
+                <span data-acceptance-editor-title>修改验收 · {task.id}</span>
+              </div>
+              <textarea
+                data-acceptance-input
+                aria-label="验收命令"
+                value={acceptanceDraft}
+                disabled={taskActionBusy === true}
+                onChange={(event) => setAcceptanceDraft(event.currentTarget.value)}
+              />
+              <p data-acceptance-hint>保存后由宿主决定是否重跑门禁（已完成的任务会先重新验证）。</p>
+              <div data-acceptance-actions>
+                <button
+                  type="button"
+                  data-acceptance-cancel
+                  disabled={taskActionBusy === true}
+                  onClick={() => setEditingAcceptance(false)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  data-acceptance-save
+                  disabled={taskActionBusy === true || acceptanceDraft.trim() === ''}
+                  onClick={saveAcceptance}
+                >
+                  保存并重跑
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </li>
@@ -356,7 +448,7 @@ export function TaskTable(props: TaskTableProps): React.ReactElement {
     onJump,
     closedRun,
     onTaskAction,
-    taskActionBusyId,
+    taskActionBusyIds,
   } = props
   if (tasks.length === 0) {
     return (
@@ -413,7 +505,7 @@ export function TaskTable(props: TaskTableProps): React.ReactElement {
                     )}
                     onJump={onJump}
                     onTaskAction={onTaskAction}
-                    taskActionBusy={taskActionBusyId === task.id}
+                    taskActionBusy={taskActionBusyIds?.has(task.id) === true}
                   />
                 )
               })}
@@ -451,7 +543,7 @@ export function TaskTable(props: TaskTableProps): React.ReactElement {
             )}
             onJump={onJump}
             onTaskAction={onTaskAction}
-            taskActionBusy={taskActionBusyId === task.id}
+            taskActionBusy={taskActionBusyIds?.has(task.id) === true}
           />
         ))}
       </ul>

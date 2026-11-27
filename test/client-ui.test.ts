@@ -31,6 +31,7 @@ import {
   TASK_PAUSE_TITLE,
   scopeLockRowsOf,
   statusBadge,
+  taskActionCommandOf,
   taskActionsOf,
   taskPauseCommandOf,
   taskPauseLabelOf,
@@ -493,6 +494,19 @@ test('单卡暂停：命令按状态分派 pauseTask / resumeTask，且行视图
   assert.equal(pausedRow.pauseAction.label, '继续此任务')
   assert.equal(pausedRow.pauseAction.disabled, false, 'paused 行必须能继续')
   assert.equal(taskRowView(taskOf('t3', 'done'), ROLES).pauseAction.disabled, true, '结束态不许再暂停')
+})
+
+test('任务级三动作：界面词表 → PanelAction 契约词表只有一处映射（r11 的可见出口）', () => {
+  assert.deepEqual(taskActionCommandOf('cancel', 't1'), { type: 'cancelTask', taskId: 't1' })
+  assert.deepEqual(taskActionCommandOf('skip', 't1'), { type: 'skipTask', taskId: 't1' })
+  assert.deepEqual(taskActionCommandOf('edit-acceptance', 't1', 'pnpm test'), {
+    type: 'updateAcceptance',
+    taskId: 't1',
+    acceptance: 'pnpm test',
+  })
+  // 行视图必须同时给出四个动作（暂停仍有行内独立按钮，但数组里不缺席）。
+  const row = taskRowView(taskOf('t1', 'running'), ROLES)
+  assert.deepEqual(row.actions.map((action) => action.action), ['cancel', 'skip', 'edit-acceptance', 'pause'])
 })
 
 /* ───────────────── ⑤c 等待原因：逐字取快照（AC-20，零拼装） ───────────────── */

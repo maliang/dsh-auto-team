@@ -283,3 +283,48 @@ test('revise：goal 追加「## 需求修订（时刻）」并保留原目标；
   assert.equal(stored.plan.revisions?.[1].changeSummary, '补一条验收')
   assert.equal(stored.plan.revisions?.[1].at, NOW)
 })
+
+
+test('revise：修订消息送达运行中的任务 → 清掉旧 silentFinish（不再卡「等队长提交门禁回执」）', async () => {
+  const h = createHarness()
+  const plan = planOf({
+    tasks: [
+      taskOf('t1', 'running', {
+        title: '旧目标一',
+        silentFinish: { at: NOW - 1000, memberId: 'member-t1' },
+      }),
+    ],
+  })
+  seed(h.store, runStateOf({ plan, bindings: [bindingOf('t1', '开发-1')] }))
+
+  const result = await h.bridge.revise(SESSION, RUN, {
+    goal: '新需求',
+    tasks: [{ id: 't1', title: '新目标一', roleId: 'dev', acceptance: 'exit 0' }],
+  })
+
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.notified, ['开发-1'])
+  const stored = h.store.load(RUN)
+  assert.ok(stored)
+  assert.equal(stored.plan.tasks[0]?.silentFinish, undefined, '成员会被新需求拉起，旧待回执事实必须失效')
+  assert.equal(stored.plan.tasks[0]?.status, 'running')
+})
+
+test('revise：修订消息发送失败 → 保留 silentFinish（不能假装有人被拉起）', async () => {
+  const h = createHarness({ send: async () => ({ ok: false, error: '成员不可达' }) })
+  const plan = planOf({
+    tasks: [
+      taskOf('t1', 'running', {
+        silentFinish: { at: NOW - 1000, memberId: 'member-t1' },
+      }),
+    ],
+  })
+  seed(h.store, runStateOf({ plan, bindings: [bindingOf('t1', '开发-1')] }))
+
+  const result = await h.bridge.revise(SESSION, RUN, { goal: '新需求' })
+  assert.equal(result.ok, true)
+  assert.deepEqual(result.notified, [])
+  const stored = h.store.load(RUN)
+  assert.ok(stored)
+  assert.deepEqual(stored.plan.tasks[0]?.silentFinish, { at: NOW - 1000, memberId: 'member-t1' })
+})

@@ -141,7 +141,7 @@ import {
 import type { DeviationRecorder } from './team/deviation.ts'
 import { isTerminalTaskStatus, needsReviewOf } from './team/dispatch.ts'
 import { normalizeHostStatus, type HostMember } from './team/watcher.ts'
-import { panelTaskViewOf } from './team/silent-finish.ts'
+import { panelTaskViewOf, withoutSilentFinish } from './team/silent-finish.ts'
 import { isIrreversibleAction, pendingFor, pendingViewOf } from './team/confirm.ts'
 import { applyProjectionUsage, runUsageOf, taskUsageOf, type ProjectionUsageEntry } from './team/usage.ts'
 import { releaseScopes } from './team/scope-locks.ts'
@@ -1010,6 +1010,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // 4) 直达消息：仍在跑的成员全部通知（修订点 + 自己的任务是否变化）。
     //    已经停止的成员不再发（发送会把它重新拉起来），停止失败的成员发「立即停止」。
     const notified: string[] = []
+    /** 消息已成功送达的任务：成员会被拉起继续干，旧「待回执」事实必须立刻失效。 */
+    const notifiedTaskIds = new Set<string>()
     const notifyFailed: Array<{ name: string; error: string }> = []
     const messages: MessageRecord[] = []
     const taskById = new Map(revised.plan.tasks.map((task) => [task.id, task]))
@@ -1026,6 +1028,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
       const sent = await deps.sendMessage(binding.memberId, text, state.plan.sessionId)
       if (sent.ok) {
         notified.push(binding.name)
+        notifiedTaskIds.add(task.id)
         messages.push(
           recordOf({
             from: 'captain',
@@ -1058,6 +1061,14 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // 5) 退役已停止的 binding（清掉 stopping），记录队长告知，最后落盘一次。
     let finalState: RunState = {
       ...next,
+      // 修订消息送达 = 成员会被拉起继续执行；旧验收下的「待回执」观察事实已失效。
+      // 不清掉会让面板一直显示「等队长提交门禁回执」，而成员其实已经在按新需求干活。
+      plan: {
+        ...next.plan,
+        tasks: next.plan.tasks.map((task) =>
+          notifiedTaskIds.has(task.id) ? withoutSilentFinish(task) : task,
+        ),
+      },
       bindings: next.bindings.map((binding) => {
         if (!retired.has(binding.memberId)) return binding
         const { stopping: _stopping, ...rest } = binding
@@ -2056,6 +2067,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
         ? { degradeReason: health.reason ?? '事件源不可用，推进退回轮询兜底' }
         : {}),
       triggers: state?.triggers ?? [],
+      // 正常收口（全部任务结束）也落 `terminated`；只有带 termination 的才是人为/异常终止。
+      ...(state?.termination?.reason ? { terminationReason: state.termination.reason } : {}),
       // r11 AC-16/AC-19：写域占用**不落盘**，每次快照按 `status + writeScopes` 现算 ——
       // 重启/换 store/读回旧 run 之后等待关系自动重建，不存在「锁表与任务状态不一致」。
       scopeLocks: deriveScopeLocks(state?.plan.tasks ?? [], state?.bindings ?? []),
@@ -3038,17 +3051,31 @@ export function createBridge(deps: BridgeDeps): Bridge {
           if (!sent.ok) {
             return reject(sent.code ?? 'NOT_FOUND', sent.error ?? '直达消息发送失败', sessionId, undefined, runId)
           }
-          const next = withMessage(
+          const targetTaskId = binding?.taskId ?? action.taskId
+          let next = withMessage(
             state,
             recordOf({
               from: 'captain',
               to: binding?.name ?? memberId,
               toMemberId: memberId,
-              taskId: binding?.taskId ?? action.taskId,
+              taskId: targetTaskId,
               body: text,
               at: now(),
             }),
           )
+          // 消息成功送达 = 成员可能被重新拉起：旧「成员已停、没人干活」的事实不再成立。
+          // 不清掉会让面板一直显示「待回执」，而成员其实正在响应消息。
+          if (targetTaskId !== undefined) {
+            next = {
+              ...next,
+              plan: {
+                ...next.plan,
+                tasks: next.plan.tasks.map((task) =>
+                  task.id === targetTaskId ? withoutSilentFinish(task) : task,
+                ),
+              },
+            }
+          }
           saveState(next)
           return accept(sessionId, [`已发送给 ${binding?.name ?? memberId}`], runId)
         }

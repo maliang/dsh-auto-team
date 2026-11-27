@@ -36,6 +36,7 @@ import { RunCloseAction } from '../views/RunCloseAction.tsx'
 import { RoleGrid } from '../views/RoleCard.tsx'
 import { TaskOverview } from '../views/TaskOverview.tsx'
 import { FlowCanvas } from '../views/FlowCanvas.tsx'
+import { RunDetails } from '../views/RunDetails.tsx'
 import { EmptyState } from '../views/EmptyState.tsx'
 import { scrollToTaskRow, useExpandedTask, useTabScroll } from './rows.ts'
 
@@ -132,7 +133,9 @@ export function TasksTab(props: TabProps): React.ReactElement {
   const [jumpNotice, setJumpNotice] = React.useState<string | null>(null)
   // t2：单卡暂停/继续的在飞态与结局。按钮固定渲染（disabled 由矩阵给），
   // 失败/成功都往 live region 写一句人话 —— 不许「点了没反应」。
-  const [taskActionBusyId, setTaskActionBusyId] = React.useState<string | null>(null)
+  /** 逐任务在飞集合：一张卡的动作在飞时**只禁用那张卡**，不能静默吞掉别的卡片的点击。 */
+  const [taskActionBusyIds, setTaskActionBusyIds] = React.useState<ReadonlySet<string>>(new Set())
+  const taskActionBusyRef = React.useRef(new Set<string>())
   const [taskActionNotice, setTaskActionNotice] = React.useState<string | null>(null)
 
   /**
@@ -152,12 +155,17 @@ export function TasksTab(props: TabProps): React.ReactElement {
    * 解包走 `actFeedback` + `hintOf` —— `rejected` 也要有一句可读文案。
    */
   const runTaskAction = (action: Extract<PanelAction, { taskId: string }>): void => {
-    if (taskActionBusyId !== null) return
-    setTaskActionBusyId(action.taskId)
-    void actFeedback(props.act, action).then((feedback) => {
-      setTaskActionBusyId(null)
-      setTaskActionNotice(hintOf(feedback) ?? null)
-    })
+    // 同步守卫（ref）防止同一张卡在同一帧里被连点两次；不同卡片可以并行操作。
+    if (taskActionBusyRef.current.has(action.taskId)) return
+    taskActionBusyRef.current.add(action.taskId)
+    setTaskActionBusyIds(new Set(taskActionBusyRef.current))
+    setTaskActionNotice(null)
+    void actFeedback(props.act, action)
+      .then((feedback) => setTaskActionNotice(hintOf(feedback) ?? null))
+      .finally(() => {
+        taskActionBusyRef.current.delete(action.taskId)
+        setTaskActionBusyIds(new Set(taskActionBusyRef.current))
+      })
   }
   // 历史 run 是只读快照：不提供单卡暂停入口（与 onJump 同一纪律）。
   const onTaskAction = historicalRunId === null ? runTaskAction : undefined
@@ -211,9 +219,12 @@ export function TasksTab(props: TabProps): React.ReactElement {
       {runRowsBar}
       <RunHeader
         detail={detail}
-        paused={props.paused}
+        paused={historicalRunId === null ? props.paused : false}
+        pauseBusy={historicalRunId === null ? props.pauseBusy : undefined}
         inflight={inflight}
-        onTogglePause={props.onTogglePause}
+        // 历史 run 是只读快照：团队级暂停属于「当前 run」的写操作，绝不能挂在历史详情上
+        // （旧实现把 onTogglePause 一并传下去：用户在历史 run 上点「暂停团队」会真的冻结当前团队）。
+        onTogglePause={historicalRunId === null ? props.onTogglePause : undefined}
         plan={planGoal}
         stage={stage}
       />
@@ -256,7 +267,7 @@ export function TasksTab(props: TabProps): React.ReactElement {
         onJump={onJump}
         closedRun={closedRun}
         onTaskAction={onTaskAction}
-        taskActionBusyId={taskActionBusyId}
+        taskActionBusyIds={taskActionBusyIds}
       />
       <FlowCanvas
         flow={detail.flow}
@@ -273,6 +284,8 @@ export function TasksTab(props: TabProps): React.ReactElement {
           }
         }}
       />
+      {/* r11 的写域占用 / 执行痕迹数据一直随快照下发，但这些信息此前没有任何可见出口。 */}
+      {historicalRunId === null ? <RunDetails snapshot={snapshot} /> : null}
     </div>
   )
 }

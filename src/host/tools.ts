@@ -86,6 +86,14 @@ export interface ToolsDeps {
    * 可选注入：缺省时该段为空数组（不是「没失败」，而是「本进程没有记录」）。
    */
   dispatchReports?: (sessionId: string) => AutoDispatchReport[]
+  /**
+   * 新计划的默认并发上限（设置页 `concurrencyLimit`）。
+   *
+   * 为什么不是写死 3：设置页是用户可见的「并发上限」，但旧实现只在 buildPlan 里用常量 3
+   * 做默认 —— 用户把设置调到 6，新计划仍然只并行 3，界面上两个数字互相矛盾。
+   * 显式 `maxConcurrent` 仍优先；宿主/设置的实际生效值由 `dispatchReady` 再夹一次。
+   */
+  defaultConcurrency?: () => number
 }
 
 const NOT_ENABLED = '自动团队未启用：请在输入框内的「自动团队」选项处启用后再试。'
@@ -553,7 +561,7 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         type: 'object',
         properties: {
           goal: { type: 'string', description: '要达成的目标（revise=true 时是「本次修订的新要求」，会作为「需求修订」段落追加，不覆盖原目标）' },
-          maxConcurrent: { type: 'integer', description: '并发上限，默认 3，硬上限 8' },
+          maxConcurrent: { type: 'integer', description: '并发上限，缺省使用设置页的并发上限（再受宿主上限约束），硬上限 8' },
           tasks: {
             type: 'array',
             description: '任务列表（依赖必须指向同一列表里的 id；1 条也合法）。revise=true 时：id 命中既有任务=更新其目标/验收，无 id 或新 id=追加任务',
@@ -585,7 +593,9 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
 
         const at = deps.now()
         const goal = typeof args.goal === 'string' ? args.goal : ''
-        const maxConcurrent = typeof args.maxConcurrent === 'number' ? args.maxConcurrent : undefined
+        const explicitMax = typeof args.maxConcurrent === 'number' ? args.maxConcurrent : undefined
+        // 新计划缺省跟随设置页；修订只认显式值（不能把用户在旧计划上的 2 悄悄抬成设置值）。
+        const newPlanMax = explicitMax ?? deps.defaultConcurrency?.()
         const revise = args.revise === true
         const requestedRunId = typeof args.runId === 'string' ? args.runId.trim() : ''
 
@@ -635,7 +645,7 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
                 : undefined,
               cancelReason: typeof args.cancelReason === 'string' ? args.cancelReason : undefined,
               tasks: scoped.tasks,
-              maxConcurrent,
+              maxConcurrent: explicitMax,
             })
             if (!outcome.ok) return { ok: false, code: outcome.code, error: outcome.reason }
             // 追加出来的 pending 任务走同一条自动派发；更新/作废的任务不动它们的成员（停止由桥负责）。
@@ -676,7 +686,7 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
           {
             sessionId,
             goal,
-            maxConcurrent,
+            maxConcurrent: newPlanMax,
             tasks: scoped.tasks,
           },
           uniqueRunId(deps.store, sessionId, at),

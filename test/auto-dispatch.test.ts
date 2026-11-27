@@ -157,6 +157,14 @@ test('shouldAutoDispatch：只有 dispatching/draft + 未暂停 + 有未被派�
   assert.equal(shouldAutoDispatch(paused).ok, false)
   assert.match(shouldAutoDispatch(paused).reason ?? '', /暂停/)
 
+  // 任务级暂停只冻结那一张卡：别的就绪任务仍必须自动派发（r37/r43 两级暂停语义）。
+  const onePaused = makeState([makeTask('t1', { status: 'paused' }), makeTask('t2')])
+  assert.equal(shouldAutoDispatch(onePaused).ok, true, '单卡暂停不得冻结整个 run 的自动派发')
+  const onlyPaused = makeState([makeTask('t1', { status: 'paused' })])
+  const onlyPausedVerdict = shouldAutoDispatch(onlyPaused)
+  assert.equal(onlyPausedVerdict.ok, false, '只剩暂停卡时没有就绪任务，不空跑')
+  assert.match(onlyPausedVerdict.reason ?? '', /没有就绪任务/)
+
   // 没有就绪任务（全部终态或者依赖未满足）。
   const blockedOnly = makeState([makeTask('t1', { status: 'blocked', dependsOn: ['t0'] })])
   assert.equal(shouldAutoDispatch(blockedOnly).ok, false)
@@ -226,6 +234,34 @@ test('kick：runId 缺省时按会话解析最近一次 run，未知会话/未�
     dispatcher.kick('session-1', 'run-missing', 'tick')
     await flush()
     assert.deepEqual(calls, ['run-1'])
+    dispatcher.dispose()
+  } finally {
+    cleanup()
+  }
+})
+
+test('退避冷却：到点自动放行一次重试（永久停手会让后续 pending 卡永远不动）', async () => {
+  const { store, cleanup } = makeStore()
+  try {
+    store.save(makeState([makeTask('t1')]))
+    let calls = 0
+    const dispatcher = createAutoDispatcher({
+      store,
+      cooldownMs: 20,
+      dispatch: async () => {
+        calls += 1
+        throw new Error('spawn 端口炸了')
+      },
+    })
+    for (let index = 0; index < AUTO_DISPATCH_RETRY_LIMIT; index += 1) {
+      dispatcher.kick('session-1', 'run-1', 'tick')
+      await flush()
+    }
+    assert.equal(calls, AUTO_DISPATCH_RETRY_LIMIT)
+    await delay(30)
+    dispatcher.kick('session-1', 'run-1', 'tick')
+    await flush()
+    assert.equal(calls, AUTO_DISPATCH_RETRY_LIMIT + 1, '冷却结束后必须自动重试，不要求用户点一下才恢复')
     dispatcher.dispose()
   } finally {
     cleanup()
@@ -391,6 +427,31 @@ test('AC-9 并发闸：maxConcurrent=1 且 3 个就绪 → 自动派发只起 1 
     assert.deepEqual(reports[0]!.started, ['t1'])
     assert.equal(reports[0]!.skipped, 2)
     assert.equal(store.load('run-1')!.plan.tasks.filter((task) => task.status === 'running').length, 1)
+    dispatcher.dispose()
+  } finally {
+    cleanup()
+  }
+})
+
+test('AC-9/r37：单卡暂停时其它任务仍自动派发（暂停不得冻结整个 run）', async () => {
+  const { store, cleanup } = makeStore()
+  try {
+    const tasks = [makeTask('t1', { status: 'paused' }), makeTask('t2')]
+    store.save(
+      makeState(tasks, {
+        plan: makePlan(tasks, { maxConcurrent: 2 }),
+        taskPauses: { t1: { at: now, from: 'pending' } },
+      }),
+    )
+    const { deps, spawned } = makeDeps(store)
+    const dispatcher = createAutoDispatcher({ store, dispatch: (state) => dispatchReady(state, deps) })
+    const reports = await dispatcher.tick()
+
+    assert.deepEqual(spawned.map((item) => item.task.id), ['t2'], 't1 暂停不影响 t2 被自动派发')
+    assert.deepEqual(reports[0]?.started, ['t2'])
+    const after = store.load('run-1')!
+    assert.equal(after.plan.tasks.find((task) => task.id === 't1')?.status, 'paused', '暂停卡保持暂停')
+    assert.equal(after.plan.tasks.find((task) => task.id === 't2')?.status, 'running')
     dispatcher.dispose()
   } finally {
     cleanup()

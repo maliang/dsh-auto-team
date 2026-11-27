@@ -136,6 +136,11 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
   const [errors, setErrors] = React.useState<Record<string, string>>({})
   const [hint, setHint] = React.useState<string | undefined>(undefined)
   const sequence = React.useRef(0)
+  /** 角色在宿主快照里的出厂顺序（内置卡的展示顺序以此为准）。 */
+  const roleOrderOf = (id: string): number => {
+    const index = roles.findIndex((role) => role.id === id)
+    return index < 0 ? Number.MAX_SAFE_INTEGER : index
+  }
 
   /* ── 技能库本地状态 ─────────────────────────────────────────────────────── */
   const [library, setLibrary] = React.useState<SkillInfo[]>(skills)
@@ -345,9 +350,11 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
 
   const ordered = Object.keys(drafts)
     .map((id) => drafts[id])
-    // 内置在前（与 host BUILTIN_ROLES 顺序一致），自建在后按 id 稳定排序
+    // 内置在前（保持宿主 BUILTIN_ROLES 的出厂顺序，不按 id 重排），自建在后按 id 稳定排序。
+    // 旧实现把内置也丢进 `localeCompare`，界面顺序与宿主顺序不一致（注释与行为矛盾）。
     .sort((left, right) => {
       if (left.builtin !== right.builtin) return left.builtin ? -1 : 1
+      if (left.builtin) return roleOrderOf(left.id) - roleOrderOf(right.id)
       return left.id.localeCompare(right.id)
     })
 

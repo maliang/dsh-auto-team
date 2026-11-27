@@ -51,7 +51,7 @@ export function HistoryTab(props: TabProps): React.ReactElement {
         <DetailPane breadcrumb={['历史', openRunId]} onBack={props.closeRun}>
           {detailView !== null ? (
             <>
-              <RunHeader detail={detailView} paused={props.paused} inflight="idle" />
+              <RunHeader detail={detailView} inflight="idle" />
               <RoleStrip roles={detailView.roles} />
               <TaskTable
                 tasks={detailView.tasks}

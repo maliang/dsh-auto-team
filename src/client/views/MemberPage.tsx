@@ -15,10 +15,15 @@ export interface MemberPageProps {
   onBack: () => void
   /** `panel` = 右栏内联降级面；`main` = 主区页面。 */
   surface?: 'main' | 'panel'
+  /** 可续聊时渲染「继续成员」（宿主 `resume` 动作）；缺省 = 纯展示（历史 / 无写权限入口）。 */
+  onResume?: () => void
+  resumeBusy?: boolean
+  /** 上一次「继续」的结局（成功或拒绝原因）；`null` = 无提示。 */
+  resumeNotice?: string | null
 }
 
 export function MemberPage(props: MemberPageProps): React.ReactElement {
-  const { view, memberId, onBack, surface = 'main' } = props
+  const { view, memberId, onBack, surface = 'main', onResume, resumeBusy, resumeNotice } = props
   return (
     <div
       data-member-page
@@ -82,8 +87,32 @@ export function MemberPage(props: MemberPageProps): React.ReactElement {
               {view.stalled ? view.stalledText : view.stallNote === '' ? '未停滞' : view.stallNote}
             </dd>
             <dt>续聊</dt>
-            <dd data-member-resume>{view.resumeText}</dd>
+            <dd data-member-resume>
+              {view.canResume && onResume !== undefined ? (
+                <>
+                  <button
+                    type="button"
+                    data-member-resume-action
+                    disabled={resumeBusy === true}
+                    aria-busy={resumeBusy === true}
+                    title={view.resumeText}
+                    onClick={onResume}
+                  >
+                    {resumeBusy === true ? '继续中…' : '继续成员'}
+                  </button>
+                  <span data-member-resume-hint>{view.resumeText}</span>
+                </>
+              ) : (
+                view.resumeText
+              )}
+            </dd>
           </dl>
+
+          {resumeNotice === undefined || resumeNotice === null || resumeNotice === '' ? null : (
+            <p data-member-resume-notice role="status" aria-live="polite">
+              {resumeNotice}
+            </p>
+          )}
 
           {view.routeAudit !== undefined ? (
             <p

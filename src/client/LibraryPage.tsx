@@ -29,10 +29,12 @@ import {
   LIB_LIST_DEFAULT,
   LIB_LIST_MAX,
   LIB_LIST_MIN,
+  actFeedback,
   buildRunDetail,
   clampListWidth,
   formatStamp,
   goalTitleOf,
+  hintOf,
   isClosedRun,
   nextListWidth,
   tokenTextOf,
@@ -109,7 +111,13 @@ function LibraryContent(props: LibraryPageProps & { root: 'library' | 'panellist
   const [memoryBody, setMemoryBody] = React.useState<string | undefined>(undefined)
   const [memoryError, setMemoryError] = React.useState<string | undefined>(undefined)
   const [memoryLoading, setMemoryLoading] = React.useState(false)
+  /** 读取序号：快速连点两个记忆时，只认最后一次请求（旧响应不许覆盖新展开项）。 */
+  const memorySeq = React.useRef(0)
   const [expanded, toggleTask, expandTask] = useExpandedTask('library')
+  /** 成员页「继续成员」（宿主 `resume` 动作）：在飞态与结局都留在页内。 */
+  const [resumeBusy, setResumeBusy] = React.useState(false)
+  /** 结局绑定到具体成员：切到别的成员页时不把上一个人的成功/失败带过去。 */
+  const [resumeNotice, setResumeNotice] = React.useState<{ memberId: string; text: string } | null>(null)
 
   // r14 AC-13：分栏宽度；handle 拖动只改这个 state 与 CSS 变量。
   const [listWidth, setListWidth] = React.useState<number>(LIB_LIST_DEFAULT)
@@ -164,7 +172,9 @@ function LibraryContent(props: LibraryPageProps & { root: 'library' | 'panellist
     openSummary !== undefined
       ? [
           openSummary.runId.slice(-6),
-          openSummary.planStatus,
+          // 状态文案与下面 run 行同一投影（`projectRunRowOf`）：正常收口显示「已完成」，
+          // 人为终止显示「已终止」，抽屉与列表不会各说一套。
+          projectRunRowOf(openSummary).statusText,
           tokenTextOf(openSummary.usage),
           openSummary.duration.text,
         ].join(' · ')
@@ -224,21 +234,44 @@ function LibraryContent(props: LibraryPageProps & { root: 'library' | 'panellist
 
   async function openMemoryItem(track: MemoryTrack, item: MemoryItemView, workspace?: string): Promise<void> {
     if (openMemory !== undefined && openMemory.name === item.name && openMemory.track === track) {
+      memorySeq.current += 1
       setOpenMemory(undefined)
       setMemoryBody(undefined)
       setMemoryError(undefined)
+      setMemoryLoading(false)
       return
     }
+    const seq = (memorySeq.current += 1)
     setOpenMemory({ track, name: item.name, workspace })
     setMemoryBody(undefined)
     setMemoryError(undefined)
     setMemoryLoading(true)
     try {
       const result = await readMemory(track, item.name, workspace)
+      if (seq !== memorySeq.current) return
       if (result.error !== undefined) setMemoryError(result.error)
       else setMemoryBody(result.data?.body ?? '')
+    } catch (error) {
+      if (seq !== memorySeq.current) return
+      setMemoryError(error instanceof Error ? error.message : String(error))
     } finally {
-      setMemoryLoading(false)
+      if (seq === memorySeq.current) setMemoryLoading(false)
+    }
+  }
+
+  /** 「继续成员」：宿主 `resume` 动作的唯一可见入口（文案已承诺能力，不能只是文字）。 */
+  async function resumeMember(memberId: string): Promise<void> {
+    if (resumeBusy) return
+    setResumeBusy(true)
+    setResumeNotice(null)
+    try {
+      const feedback = await actFeedback(view.act, { type: 'resume', memberId })
+      setResumeNotice({
+        memberId,
+        text: hintOf(feedback) ?? (feedback.ok ? '已请求继续该成员的会话' : '继续未生效'),
+      })
+    } finally {
+      setResumeBusy(false)
     }
   }
 
@@ -246,9 +279,12 @@ function LibraryContent(props: LibraryPageProps & { root: 'library' | 'panellist
   function pickProject(id: string): void {
     if (openRunId !== null) closeDrawer()
     setPicked(id)
+    // 切项目时让在飞的记忆读取全部作废（否则上一项目的正文会落到新项目里）。
+    memorySeq.current += 1
     setOpenMemory(undefined)
     setMemoryBody(undefined)
     setMemoryError(undefined)
+    setMemoryLoading(false)
   }
 
   /* ───────────── 分栏拖拽：pointer capture + 键盘 + 双击复位（AC-13） ───────────── */
@@ -378,6 +414,9 @@ function LibraryContent(props: LibraryPageProps & { root: 'library' | 'panellist
             memberId={memberId}
             onBack={openLibraryNav}
             surface={props.inline === true ? 'panel' : 'main'}
+            onResume={() => void resumeMember(memberId)}
+            resumeBusy={resumeBusy}
+            resumeNotice={resumeNotice !== null && resumeNotice.memberId === memberId ? resumeNotice.text : null}
           />
         </div>
       ) : (
@@ -512,14 +551,6 @@ function LibraryContent(props: LibraryPageProps & { root: 'library' | 'panellist
               {libraryError}
             </p>
           ) : null}
-
-          <p
-            data-library-foot
-            data-library-project-meta
-            style={{ margin: '12px 0 0', color: 'var(--dsw-alias-label-tertiary, inherit)' }}
-          >
-            宿主未暴露左栏宽度接口，外框宽度固定
-          </p>
         </div>
       </div>
 
@@ -531,11 +562,19 @@ function LibraryContent(props: LibraryPageProps & { root: 'library' | 'panellist
         onClose={closeDrawer}
       >
         {detailView === null ? (
-          <EmptyState
-            title="正在读取运行详情…"
-            hint="宿主会从运行记录里装配任务、角色与流转"
-            next={openRunId !== null ? `runId：${openRunId}` : undefined}
-          />
+          view.libraryError !== null ? (
+            <EmptyState
+              title="读不到这次运行的详情"
+              hint={view.libraryError}
+              next="关闭抽屉后换一条运行试试"
+            />
+          ) : (
+            <EmptyState
+              title="正在读取运行详情…"
+              hint="宿主会从运行记录里装配任务、角色与流转"
+              next={openRunId !== null ? `runId：${openRunId}` : undefined}
+            />
+          )
         ) : (
           <>
             <RunHeader detail={detailView} inflight="idle" />

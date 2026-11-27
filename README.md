@@ -4,7 +4,7 @@
 
 把当前 DeepSeek Harness 会话变成队长：目标拆成**带依赖的任务图**，按角色**并行**派出可续聊的子 Agent，完成必须过**质量门禁**，全过程在输入框左侧开关与右栏面板里可见可改。
 
-当前版本 `dsh-auto-team@0.2.17`（`package.json`），兼容 Node `>=22.18` 与 DSH `>=0.2.1-alpha.2 <0.3.0`，本机真机验证宿主 `0.2.2-rc.2`。
+当前版本 `dsh-auto-team@0.2.23`（`package.json`），兼容 Node `>=22.18` 与 DSH `>=0.2.1-alpha.2 <0.3.0`，本机真机验证宿主 `0.2.2-rc.2`。
 
 ## 特色
 
@@ -51,7 +51,7 @@ grep -c '"dsh-auto-team"' package.json
 
 | 步骤 | 发生什么 | 你能看到 / 能改的 |
 | --- | --- | --- |
-| 拆解 | 队长 `auto_team_plan` 拆成带 `dependsOn` 的任务，每条带 `roleId` + `acceptance`；空验收、依赖不存在或成环整批拒绝 | 面板「计划」页可改角色、取消任务；取消后成员数为 0 |
+| 拆解 | 队长 `auto_team_plan` 拆成带 `dependsOn` 的任务，每条带 `roleId` + `acceptance`；空验收、依赖不存在或成环整批拒绝 | 任务页点开任务可取消 / 跳过 / 改验收（不可逆动作走二次确认）；取消后成员数为 0 |
 | 派发 | 按依赖取就绪任务，最多 `maxConcurrent` 条；写域冲突进 `waiting` 排队；`auto_team_dispatch` 只做幂等确认（缺 `runId` 直接拒绝） | 任务行状态：`pending` / `waiting` / `running` / `gate` / `rework` / `done`；暂停、中断、失败、取消、跳过分别是 `paused` / `interrupted` / `failed` / `cancelled` / `skipped` |
 | 干活 | 成员是可续聊子 Agent，队长用 `auto_team_message` 直达；idle 成员可复用，路由不一致就新建 | 成员卡、流程图节点点一下直达该成员会话 |
 | 交回执 | 成员或队长 `auto_team_receipt` → 真跑 acceptance，记退出码与输出尾部；失败转 `rework`、证据回发同一成员、下游保持 `blocked`，单任务返工上限默认 3（可配 1..10） | 门禁结论与命令、全量日志在 artifacts；「返工」徽标 + 失败证据，超限不再自动重试 |
@@ -62,9 +62,9 @@ grep -c '"dsh-auto-team"' package.json
 | 能力 | 入口 | 说明 |
 | --- | --- | --- |
 | 启用 / 停用（按会话，默认关） | 输入框左侧胶囊 | `conversation.input.left`；关掉时所有工具回「未启用」 |
-| 右栏面板（任务 / 历史 / 记忆） | 右栏「自动团队」页签 | keyed slot：`sidebar.right.pane.tab` + `.title`，还必须注册进 `sidebarRightTabs` |
+| 右栏面板（任务 / 历史 / 记忆） | 右栏「自动团队」页签 | keyed slot：`sidebar.right.pane.tab` + `.title`，还必须注册进 `sidebarRightTabs`；任务页底部列出写域占用与队长执行痕迹 |
 | 项目库 / 记忆 | 左栏「自动团队」栏目 + 主区整页；面板「记忆」页（项目轨）、左栏「全局」（公共轨） | 主区注册失败自动降级为面板内联库；双轨 md，也可用 `auto_team_memory` |
-| 参数 / 角色 / 技能 | 设置页「自动团队」 | 6 个参数；内置 11 个角色 + 12 个技能，可改不可删（技能可恢复出厂） |
+| 参数 / 角色 / 技能 | 设置页「自动团队」 | 6 个基础参数 + 步数提醒阈值；内置 11 个角色 + 12 个技能，可改不可删（技能可恢复出厂） |
 | 队长工具（8 个） | 开关打开的会话内直接调用 | `plan` → `dispatch` 是骨架；`add_tasks` / `status` / `message` / `receipt`（唯一完成入口）/ `memory` / `role` 配套；未启用时全部回同一句「自动团队未启用…」 |
 
 ## 界面
@@ -107,7 +107,7 @@ node -e "const p=require('./package.json');console.log(p.version,p.engines.node,
 | 路径 | 内容 |
 | --- | --- |
 | `~/.dsh/auto-team/runs/` | 运行状态：计划、任务、成员绑定、门禁证据、`termination` |
-| `~/.dsh/auto-team/sessions.json`、`settings.json` | 各会话的开关；6 个可配参数（并发、记忆预算、停滞阈值、返工上限、门禁超时、队长模型） |
+| `~/.dsh/auto-team/sessions.json`、`settings.json` | 各会话的开关；6 个基础参数（并发、记忆预算、停滞阈值、返工上限、门禁超时、队长模型）+ 步数提醒阈值（0 = 关闭） |
 | `~/.dsh/auto-team/roles/<id>.json`、`skills/<id>.md` | 角色与技能（内置首次启动 seed，可改不可删） |
 | `~/.dsh/auto-team/memory/public/`、`<workspace>/.auto-team/memory/` | 公共记忆（跨项目）与项目记忆；项目 `workspace` 按 run 的真实项目解析，解析不到时返回 `degraded/degradeReason` |
 | `<会话工作区>/.auto-team/artifacts/<taskId>.log` | 门禁全量日志（验收里的相对路径可直接用） |
@@ -165,7 +165,7 @@ npm pack --dry-run --cache /tmp/npm-pack-cache
 export REPO="$(git rev-parse --show-toplevel)" && cd "$REPO" && pnpm typecheck && pnpm test && pnpm build && node --input-type=module -e "await import('./lib/index.js')" && node --input-type=module -e "await import('./lib/client.js')" && npm pack --dry-run --cache /tmp/npm-pack-cache
 ```
 
-- 基线（2026-11-20 实测）：`pnpm test` **1487 通过 / 0 失败 / 0 skipped**；`npm pack --dry-run` 9 个文件（`package.json`、`LICENSE`、中英两份 README、`cordis.patch.yml`、两份 `lib/`、`locale/en.json`、`locale/zh.json`），`LICENSE` 由 npm 自动收录。
+- 基线（2026-11-26 实测）：`pnpm test` **1517 通过 / 0 失败 / 0 skipped**；`npm pack --dry-run` 9 个文件（`package.json`、`LICENSE`、中英两份 README、`cordis.patch.yml`、两份 `lib/`、`locale/en.json`、`locale/zh.json`），`LICENSE` 由 npm 自动收录。
 - 不要绕过：`lib/` 必须入库（`pnpm add file:` 的安装源）；本地 import 带 `.ts` 扩展名；host 与 client 零直接 import，只走 `GET/POST /api/auto-team`；宿主服务读取集中在 `src/host/adapters.ts`。
 
 ## 文档索引

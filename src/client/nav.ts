@@ -621,7 +621,7 @@ export function memberPageOf(source: MemberPageSource): MemberPageView {
     stalledText: stalled ? `⏳ ${member.stalledSecondsText || '—'} 无实质产出` : '',
     stallNote: stalled ? '' : typeof member.stallNote === 'string' ? member.stallNote.trim() : '',
     canResume: member.canResume === true,
-    resumeText: member.canResume === true ? '可从面板「继续」恢复该成员' : '不可续聊',
+    resumeText: member.canResume === true ? '继续可恢复该成员的会话（保留上下文）' : '不可续聊',
     taskText,
     headlineText,
     headlineTitle: headlineText,

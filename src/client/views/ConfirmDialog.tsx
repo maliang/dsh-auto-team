@@ -19,12 +19,14 @@ import { confirmDialogOf } from '../viewmodel.ts'
 export interface ConfirmDialogProps {
   pending: PendingConfirmationView
   busy?: boolean
+  /** 确认/取消被宿主拒绝时的原因（显示在弹窗内，避免被遮罩档住）。 */
+  error?: string
   onConfirm: () => void
   onReject: () => void
 }
 
 export function ConfirmDialog(props: ConfirmDialogProps): React.ReactElement {
-  const { pending, busy, onConfirm, onReject } = props
+  const { pending, busy, error, onConfirm, onReject } = props
   const view = confirmDialogOf(pending)
   const dialogRef = React.useRef<HTMLDivElement>(null)
   const rejectRef = React.useRef<HTMLButtonElement>(null)
@@ -105,6 +107,11 @@ export function ConfirmDialog(props: ConfirmDialogProps): React.ReactElement {
           <dt>已等待</dt>
           <dd data-dialog-waited>{view.waitedText}</dd>
         </dl>
+        {error === undefined || error === '' ? null : (
+          <p data-dialog-error role="alert">
+            {error}
+          </p>
+        )}
         <div data-dialog-actions>
           <button
             ref={rejectRef}

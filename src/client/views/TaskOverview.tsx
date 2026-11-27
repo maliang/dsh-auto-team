@@ -31,8 +31,8 @@ export interface TaskOverviewProps {
   closedRun?: boolean
   /** t2：单卡暂停/继续（历史 run 不传）；动作由行组件按状态派生。 */
   onTaskAction?: (action: Extract<PanelAction, { taskId: string }>) => void
-  /** 在飞的任务 id：只禁用那一行，不锁整张表。 */
-  taskActionBusyId?: string | null
+  /** 逐任务在飞集合：只禁用对应行，不锁整张表（旧字段 `taskActionBusyId` 由 TasksTab 升级）。 */
+  taskActionBusyIds?: ReadonlySet<string>
 }
 
 export function TaskOverview(props: TaskOverviewProps): React.ReactElement {
@@ -44,7 +44,7 @@ export function TaskOverview(props: TaskOverviewProps): React.ReactElement {
     onJump,
     closedRun,
     onTaskAction,
-    taskActionBusyId,
+    taskActionBusyIds,
   } = props
   const overview = taskOverviewOf(tasks, expandedTaskId)
   return (
@@ -66,7 +66,7 @@ export function TaskOverview(props: TaskOverviewProps): React.ReactElement {
           onJump={onJump}
           closedRun={closedRun}
           onTaskAction={onTaskAction}
-          taskActionBusyId={taskActionBusyId}
+          taskActionBusyIds={taskActionBusyIds}
           grouped
         />
       </div>

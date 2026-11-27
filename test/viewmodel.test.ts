@@ -149,6 +149,19 @@ test('胶囊：取消/终止/暂停都要说出来，不能显示成"运行中"'
   assert.equal(capsuleOf(true, snapshotOf({ tasks, members, planStatus: 'paused' })).text, '已暂停')
 })
 
+test('胶囊：宿主把正常收口也落成 terminated —— 全部 done 且无终止原因时说「已完成」', () => {
+  const tasks = [taskOf('t1', 'done'), taskOf('t2', 'done')]
+  const completed = capsuleOf(true, snapshotOf({ tasks, planStatus: 'terminated' }))
+  assert.equal(completed.text, '已完成 · 2 任务')
+  assert.equal(completed.tone, 'done')
+
+  const terminated = capsuleOf(
+    true,
+    snapshotOf({ tasks, planStatus: 'terminated', terminationReason: '队长取消了本次运行' }),
+  )
+  assert.equal(terminated.text, '已终止')
+})
+
 test('胶囊 5 种 tone 全覆盖且文案互不重复（DESIGN 只允许 5 种）', () => {
   const cases = [
     capsuleOf(false, null),

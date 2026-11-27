@@ -14,11 +14,15 @@ import type { HostMember } from '../src/host/team/watcher.ts'
 import { createMemberWatcher, normalizeHostStatus, reconcileMembers } from '../src/host/team/watcher.ts'
 import type { RoutePort } from '../src/host/team/route.ts'
 import {
+  NAME_COLLISION_RETRY_MAX,
   NAME_SUFFIX_MAX,
   allocateMemberNames,
   applyReceipt,
   dispatchReady,
+  isHostConcurrencyError,
+  isMemberNameCollisionError,
   memberNameFor,
+  nextCollisionName,
   resumeRun,
   routeReusable,
   runningCount,
@@ -140,8 +144,8 @@ test('dispatch：并发位切片——maxConcurrent=2 时只派前两个，其�
     )
     assert.equal(runningCount(result.state.plan.tasks), 2)
     assert.equal(result.state.bindings.length, 2)
-    // 成员名确定性：spawn 用的名字必须等于 memberNameFor
-    assert.equal(spawned[0]?.name, memberNameFor(result.state.plan.tasks[0]!))
+    // 成员名确定性：spawn 用的名字必须等于 memberNameFor(task, runId)
+    assert.equal(spawned[0]?.name, memberNameFor(result.state.plan.tasks[0]!, result.state.plan.runId))
   } finally {
     cleanup()
   }
@@ -813,6 +817,29 @@ test('reconcileMembers：成员活着且任务曾被标中断 → 恢复 running
 
   assert.equal(result.changed, 1)
   assert.equal(result.state.plan.tasks[0]?.status, 'running')
+})
+
+test('reconcileMembers：成员活着时，只有真的产生新推进才清 silentFinish（仅 alive 不清，避免假绿）', () => {
+  const base = makeTask('t1', {
+    status: 'running',
+    memberId: 'm-dev-t1',
+    silentFinish: { at: now - 1000, memberId: 'm-dev-t1' },
+  })
+  const idleAlive = reconcileMembers(
+    makeState([base], { bindings: [bindingOf('t1', 'dev-t1')], progress: { 'm-dev-t1': { at: now - 2000, calls: 3 } } }),
+    [{ id: 'm-dev-t1', name: 'dev-t1', status: 'running' }],
+    now,
+  )
+  assert.equal(idleAlive.changed, 0, '宿主仍报 alive 但无新推进：不能把「待回执」抹掉')
+  assert.deepEqual(idleAlive.state.plan.tasks[0]?.silentFinish, { at: now - 1000, memberId: 'm-dev-t1' })
+
+  const worked = reconcileMembers(
+    makeState([base], { bindings: [bindingOf('t1', 'dev-t1')], progress: { 'm-dev-t1': { at: now - 500, calls: 4 } } }),
+    [{ id: 'm-dev-t1', name: 'dev-t1', status: 'running' }],
+    now,
+  )
+  assert.equal(worked.changed, 1)
+  assert.equal(worked.state.plan.tasks[0]?.silentFinish, undefined, '有新推进 = 人又干活了，待回执失效')
 })
 
 test('reconcileMembers：状态未知（宿主给了没见过的值）→ 一律不动，不误杀', () => {
@@ -1688,4 +1715,157 @@ test('t5：routeReusable / taskCardText 的口径（纯函数直测）', () => {
   assert.match(card, /## 验收判定（必须实际执行并回报退出码）[\s\S]*`pnpm test`/)
   assert.match(card, /taskId = t9/)
   assert.doesNotMatch(card, /## 技能/, '任务卡不重复角色/技能：成员上下文里已经有了')
+})
+
+
+/* ───────────── 派发期成员名冲突：run 作用域 + spawn 失败换名重试 ───────────── */
+
+test('memberNameFor：runId 参与身份哈希（同 run 恒定、跨 run 不同），不传 runId 保持旧形态', () => {
+  const task = makeTask('t1', { roleId: 'dev' })
+  const inRun = memberNameFor(task, 'run-1')
+  assert.equal(memberNameFor(task, 'run-1'), inRun, '同一 run 内必须恒定（恢复/重试不换名）')
+  assert.notEqual(memberNameFor(task, 'run-2'), inRun, '不同 run 的同名 task 不得再算出同一个成员名')
+  assert.notEqual(memberNameFor(task), inRun, '旧形态（不传 runId）保持原样，供历史/单测使用')
+  assert.equal(inRun.slice(-6), shortIdentityHash(`${task.roleId}\u0000${task.id}\u0000run-1`), 'run 作用域哈希必须可复算')
+  assert.match(inRun, HOST_MEMBER_NAME)
+  assert.equal(inRun.length <= HOST_MEMBER_NAME_MAX, true)
+})
+
+test('isMemberNameCollisionError：中文/英文占名文案可识别，非占名错误不误判', () => {
+  for (const text of [
+    '创建成员失败：dev-t3-xog3bd 已被占用',
+    '创建成员失败：成员名 dev-t1 已被使用',
+    '创建成员失败：member name "dev" already exists',
+    '创建成员失败：name "dev" is already in use',
+    '创建成员失败：duplicate member name',
+  ]) {
+    assert.equal(isMemberNameCollisionError(text), true, `应识别为占名：${text}`)
+  }
+  for (const text of [
+    '创建成员失败：Team member limit 8 reached',
+    '创建成员失败：active child limit reached',
+    '创建成员失败：no subagent provider registered for "spawn"',
+    '生成提示词失败：boom',
+  ]) {
+    assert.equal(isMemberNameCollisionError(text), false, `不得误判为占名：${text}`)
+  }
+})
+
+test('nextCollisionName：跳过已用名、其他任务本名与当前候选', () => {
+  const used = new Set(['dev-dup-2', 'dev-dup-3'])
+  assert.equal(nextCollisionName('dev-dup', 'dev-dup', used), 'dev-dup-4')
+  assert.equal(nextCollisionName('dev-dup', 'dev-dup', new Set(), new Set(['dev-dup-2'])), 'dev-dup-3')
+  assert.equal(nextCollisionName('dev-dup', 'dev-dup-2', new Set(), new Set(), 2), null, '序号空间可注入上限')
+})
+
+test('dispatch：宿主并发/活跃子成员上限 → 记为 CONCURRENCY_FULL skip，不写 errors、不累计退避', async () => {
+  const { store, cleanup } = makeStore()
+  try {
+    const { deps } = makeDeps(store)
+    const calls: string[] = []
+    deps.spawn = async (input) => {
+      calls.push(input.name)
+      return { ok: false, error: '创建成员失败：active child limit reached (3)' }
+    }
+    const result = await dispatchReady(makeState([makeTask('t1'), makeTask('t2')]), deps)
+
+    assert.deepEqual(result.errors, [], '名额不足不是任务错误（写 errors 会让自动派发 3 次后永久停手）')
+    assert.deepEqual(
+      result.skipped.map((item) => [item.taskId, item.reason]),
+      [['t1', 'CONCURRENCY_FULL'], ['t2', 'CONCURRENCY_FULL']],
+    )
+    assert.equal(calls.length, 1, '第一个撞到上限后本批不再继续 spawn')
+    assert.equal(isHostConcurrencyError('创建成员失败：active child limit reached'), true)
+    assert.equal(isHostConcurrencyError('创建成员失败：Team member limit 8 reached'), false)
+  } finally {
+    cleanup()
+  }
+})
+
+test('dispatch：allocator 看不见的占名（别的会话）→ spawn 失败后同轮换 -2 继续派发', async () => {
+  const { store, cleanup } = makeStore()
+  try {
+    const { deps } = makeDeps(store)
+    deps.memberNameFor = () => 'dev-dup'
+    const calls: string[] = []
+    deps.spawn = async (input) => {
+      calls.push(input.name)
+      if (input.name === 'dev-dup') return { ok: false, error: `创建成员失败：${input.name} 已被占用` }
+      return { ok: true, memberId: `m-${input.name}` }
+    }
+    const result = await dispatchReady(makeState([makeTask('t1')]), deps)
+
+    assert.deepEqual(result.started, ['t1'], '换名后必须真的派出去（旧实现留 pending）')
+    assert.deepEqual(calls, ['dev-dup', 'dev-dup-2'], '本名被占后按确定性序号重试')
+    assert.equal(result.state.bindings[0]?.name, 'dev-dup-2')
+    assert.deepEqual(result.renamed, [{ taskId: 't1', base: 'dev-dup', final: 'dev-dup-2' }])
+    assert.deepEqual(result.errors, [], '重试成功不是错误')
+    assert.equal(result.state.plan.tasks[0]?.status, 'running')
+  } finally {
+    cleanup()
+  }
+})
+
+test('dispatch：占名重试不抢别的任务已分配的本名/序号', async () => {
+  const { store, cleanup } = makeStore()
+  try {
+    const { deps } = makeDeps(store)
+    deps.memberNameFor = () => 'dev-dup'
+    const calls: string[] = []
+    deps.spawn = async (input) => {
+      calls.push(input.name)
+      // 只让「本名」失败：t2 已经预分配 dev-dup-2，t1 重试必须绕开它。
+      if (input.name === 'dev-dup') return { ok: false, error: '创建成员失败：dev-dup 已被占用' }
+      return { ok: true, memberId: `m-${input.name}` }
+    }
+    const result = await dispatchReady(makeState([makeTask('t1'), makeTask('t2')]), deps)
+
+    assert.deepEqual(result.started, ['t1', 't2'])
+    const names = result.state.bindings.map((binding) => binding.name)
+    assert.deepEqual(names, ['dev-dup-3', 'dev-dup-2'], 't1 跳过 t2 的本名 -2，改用 -3')
+    assert.equal(new Set(names).size, names.length, '同一轮成员名必须两两唯一')
+    assert.deepEqual(calls, ['dev-dup', 'dev-dup-3', 'dev-dup-2'])
+  } finally {
+    cleanup()
+  }
+})
+
+test('dispatch：占名候选穷尽 → 一条 MEMBER_NAME_COLLISION，不写 binding、不静默留 pending', async () => {
+  const { store, cleanup } = makeStore()
+  try {
+    const { deps } = makeDeps(store)
+    deps.memberNameFor = () => 'dev-dup'
+    let calls = 0
+    deps.spawn = async () => {
+      calls += 1
+      return { ok: false, error: '创建成员失败：dev-dup 已被占用' }
+    }
+    const result = await dispatchReady(makeState([makeTask('t1')]), deps)
+
+    assert.equal(result.started.length, 0)
+    assert.equal(result.state.bindings.length, 0)
+    assert.equal(result.errors[0]?.code, 'MEMBER_NAME_COLLISION')
+    assert.match(result.errors[0]?.error ?? '', /已尝试 \d+ 个序号候选/)
+    assert.equal(calls, 1 + NAME_COLLISION_RETRY_MAX, '本名 + 上限个后缀候选后停止重试')
+  } finally {
+    cleanup()
+  }
+})
+
+test('dispatch：非占名的 spawn 失败不重试（避免把真实故障拖成 25 次调用）', async () => {
+  const { store, cleanup } = makeStore()
+  try {
+    const { deps } = makeDeps(store)
+    let calls = 0
+    deps.spawn = async () => {
+      calls += 1
+      return { ok: false, error: '创建成员失败：宿主内部错误' }
+    }
+    const result = await dispatchReady(makeState([makeTask('t1')]), deps)
+    assert.equal(calls, 1)
+    assert.equal(result.errors[0]?.code, undefined)
+    assert.match(result.errors[0]?.error ?? '', /宿主内部错误/)
+  } finally {
+    cleanup()
+  }
 })

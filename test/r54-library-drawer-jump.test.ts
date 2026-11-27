@@ -147,6 +147,8 @@ function byHook(nodes: HostNode[], hook: string): HostNode | undefined {
 
 const TaskTable = loadView('src/client/views/TaskTable.tsx', {
   './EmptyState.tsx': { EmptyState: () => null },
+  // r11 动作区补齐后 TaskRow 自带 useState/useEffect（改验收编辑器）—— 用既有 hooks 桩。
+  react: reactWithHooks(),
 }).TaskTable as (props: TaskTableProps) => unknown
 const RoleGrid = loadView('src/client/views/RoleCard.tsx').RoleGrid as (
   props: RoleGridProps,
@@ -547,4 +549,36 @@ test('r54 ⑤ 成员列表与已结束判定都来自抽屉事实，不是写死
   assert.match(source, /const drawerMembers = detailView === null \? \[\] : \(detailView\.members \?\? \[\]\)/, '成员列表必须取 detailView.members')
   assert.match(source, /const drawerClosedRun = detailView !== null && isClosedRun\(\{ status: detailView\.planStatus \}\)/, '已结束判定必须复用 isClosedRun')
   assert.equal(source.includes('memberForRole('), false, '页面不得二次查成员，判定只在下游一次')
+})
+
+/* ───────────── ⑥ r11 任务级动作（取消 / 跳过 / 改验收）的唯一可见出口 ───────────── */
+
+test('r54 ⑥ 展开详情：渲染取消/跳过/改验收三个动作；没有写回调时一个都不渲染', () => {
+  const withActions = elementsOf(
+    TaskTable({
+      tasks: [taskOf()],
+      expandedTaskId: 't1',
+      onToggleTask: () => {},
+      onTaskAction: () => {},
+    }),
+  )
+  const actionNames = withActions
+    .filter((node) => node.props['data-task-action'] !== undefined)
+    .map((node) => node.props['data-task-action'])
+  for (const name of ['cancel', 'skip', 'edit-acceptance', 'pause']) {
+    assert.equal(actionNames.includes(name), true, `展开态缺动作按钮：${name}`)
+  }
+
+  const readOnly = elementsOf(
+    TaskTable({
+      tasks: [taskOf()],
+      expandedTaskId: 't1',
+      onToggleTask: () => {},
+    }),
+  )
+  assert.equal(
+    readOnly.some((node) => node.props['data-task-action'] !== undefined),
+    false,
+    '历史 run / 只读快照不得出现任何写操作按钮',
+  )
 })

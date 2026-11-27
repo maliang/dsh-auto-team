@@ -1075,6 +1075,13 @@ export interface PanelSnapshot {
   enabled: boolean
   runId?: string
   planStatus?: PlanStatus
+  /**
+   * 本次 run 的终止原因（宿主 `state.termination.reason`）。
+   *
+   * 宿主把「全部任务结束」也落成 `planStatus='terminated'`，所以**没有原因**才是正常收口；
+   * 面板/胶囊据此区分「已完成」与「已终止」，不再把成功的 run 一律说成终止。
+   */
+  terminationReason?: string
   /** 计划条目写入时间（AC-30 证据）：必须早于首个成员的 spawnedAt。 */
   plannedAt?: number
   tasks: PanelTaskView[]

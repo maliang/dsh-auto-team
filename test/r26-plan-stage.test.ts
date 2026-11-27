@@ -27,6 +27,7 @@ import { RUN_STATE_VERSION, RunsStore, advancePlanToDispatching, type RunState }
 import { createAutoDispatcher } from '../src/host/team/auto-dispatch.ts'
 import {
   currentRunStageInputOf,
+  runStageBadge,
   runStageOf,
   type RunStageInput,
   type RunStageKey,
@@ -158,6 +159,22 @@ test('runStageOf：11 条分支逐条命中（文案/键/tone 全表）', () => 
   // total 缺席时 running/dispatching 用不带进度的措辞（不编 0/0）
   assert.equal(runStageOf({ planStatus: 'dispatching', running: 1 }).label, '执行中')
   assert.equal(runStageOf({ planStatus: 'dispatching' }).label, '派发中')
+})
+
+test('runStageOf：正常收口（terminated + 全部 done + 无终止原因）= 已完成，不是「已终止」', () => {
+  const completed = runStageOf({ planStatus: 'terminated', total: 3, done: 3 })
+  assert.equal(completed.key, 'completed')
+  assert.equal(completed.label, '已完成 · 3/3')
+  assert.equal(completed.tone, 'ok')
+  assert.equal(runStageBadge(completed).icon, '✓', '完成态的图标不能还是「■ 终止」')
+
+  // 有终止原因（用户取消 / stale / 需求修订）即便任务都结束了也仍是「已终止」。
+  assert.equal(
+    runStageOf({ planStatus: 'terminated', total: 3, done: 3, terminationReason: '队长取消了本次运行' }).key,
+    'terminated',
+  )
+  // 还有任务没完成：终止就是终止。
+  assert.equal(runStageOf({ planStatus: 'terminated', total: 3, done: 2 }).key, 'terminated')
 })
 
 /* ───────────────── ② 判定表：优先级顺序 ───────────────── */

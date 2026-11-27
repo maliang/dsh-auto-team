@@ -614,7 +614,8 @@ test('r11 样式层：五块新区域的选择器都在，且只用语义 token 
   }
   // 既有面板字号铁律（本文件全局断言过；这里再保证新块没有偷偷写 font-size: var(--dsw-font-*)）
   const start = css.indexOf('r11：写域占用')
-  const end = css.indexOf('成员页', start)
+  // r11 段的下一个区块注释即边界（旧版用「成员页」；那条旧成员列表样式已随 r13 删除）。
+  const end = css.indexOf('状态徽标', start)
   assert.ok(start > 0 && end > start, 'r11 段必须是一块可界定的样式块')
   const block = css.slice(start, end)
   assert.equal(/font-size:\s*var\(--dsw-font/.test(block), false, 'r11 新样式必须写 font 简写')

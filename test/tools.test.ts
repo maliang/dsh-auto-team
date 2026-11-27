@@ -40,6 +40,7 @@ function setup(
     enabled?: boolean
     workspace?: string
     workspaceOf?: (sessionId: string) => string | undefined
+    defaultConcurrency?: number
   } = {},
 ): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'auto-team-t3-'))
@@ -54,6 +55,9 @@ function setup(
     // 缺省不传 workspace：旧装配/旧夹具必须保持「不写 project」的行为（r14 AC-18 的可选字段）。
     ...(options.workspace === undefined ? {} : { workspace: options.workspace }),
     ...(options.workspaceOf === undefined ? {} : { workspaceOf: options.workspaceOf }),
+    ...(options.defaultConcurrency === undefined
+      ? {}
+      : { defaultConcurrency: () => options.defaultConcurrency as number }),
   })
   return { dir, store, specs, tools: new Map(specs.map((spec) => [spec.name, spec])) }
 }
@@ -432,4 +436,15 @@ test('未启用时 plan / add_tasks 都返回统一文案', async () => {
     assert.match(String(result.error), /自动团队未启用/)
     assert.deepEqual(dirSnapshot(h.dir), {}, '未启用时一条都不能落盘')
   }
+})
+
+
+test('auto_team_plan：缺省并发跟随设置页；显式 maxConcurrent 仍优先', async () => {
+  const h = setup({ defaultConcurrency: 6 })
+  const task = { title: '任务', roleId: 'dev', acceptance: 'exit 0' }
+  const fallback = await call(h, 'auto_team_plan', { goal: '目标', tasks: [task] })
+  assert.equal(fallback.maxConcurrent, 6, '未显式给 maxConcurrent 时必须使用设置页的并发上限')
+
+  const explicit = await call(h, 'auto_team_plan', { goal: '目标', tasks: [task], maxConcurrent: 2 })
+  assert.equal(explicit.maxConcurrent, 2, '显式值优先于设置默认值')
 })

@@ -6,10 +6,11 @@
  *  - 用户自建角色可改可删；
  *  - 每角色可指定模型（provider/model/reasoningEffort），未指定时走会话默认路由。
  */
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import type { Role, RoleModelRoute } from '../../shared/types.ts'
 import { ROLE_PROMPT_MAX } from '../config.ts'
-import { BUILTIN_ROLES } from './builtin.ts'
+import { BUILTIN_ROLES, isLegacyBuiltinRoleField } from './builtin.ts'
 
 const ROLE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
 
@@ -17,12 +18,14 @@ const ROLE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
  * 角色落盘模式版本（只服务于 seed() 的**一次性补齐**）：
  *  - 1 = r6 及以前：角色文件没有 `prompt` 字段；
  *  - 2 = r7：内置角色带 `prompt`；
- *  - 3 = r10：内置角色从 6 个扩到 11 个（多出来的 5 个由 seed 直接落地，老文件不动）。
+ *  - 3 = r10：内置角色从 6 个扩到 11 个（多出来的 5 个由 seed 直接落地，老文件不动）；
+ *  - 4 = 2026-11-23：内置角色 prompt/duty 内容优化，未改过的旧出厂字段升级为新版本。
  *
- * 版本号只升不降：`seed()` 在 `schemaOf() < ROLES_SCHEMA_VERSION` 时才走 backfill，
- * 升到 3 就是为了让既有安装也补一次新字段/新角色，而不是只对全新安装生效。
+ * 版本号只升不降：`seed()` 在 `schemaOf() < ROLES_SCHEMA_VERSION` 时才走迁移。
+ * 升到 3 补齐新字段/新角色；升到 4 **只升级内容**，不再 backfill —— 否则会把你
+ * 主动清空的 prompt 当成「缺字段」复活。
  */
-const ROLES_SCHEMA_VERSION = 3
+const ROLES_SCHEMA_VERSION = 4
 
 /** 补齐标记文件名：**不带 .json**，避免被 list()/restoreDefaults() 的 `*.json` 扫描当成角色。 */
 const SEED_MARKER = '.seeded'
@@ -126,6 +129,50 @@ export function createRoleRepo(deps: RoleRepoDeps): RoleRepo {
       added = true
     }
     if (added) writeFileSync(path, `${JSON.stringify(merged, null, 2)}\n`, 'utf8')
+    return true
+  }
+
+  /** 与 `builtin.ts` 的 legacy 哈希同口径：`sha256(trim(text))`。 */
+  const fieldDigest = (text: string): string =>
+    createHash('sha256').update(String(text ?? '').trim(), 'utf8').digest('hex')
+
+  /**
+   * 内置角色内容升级（schema 4）：只替换**仍是旧出厂值**的字段。
+   *
+   * 为什么逐字段哈希而不是整份覆盖：用户可能只改 prompt、保留 duty，或反之；
+   * 整份比对会因一个字段被改而放弃全部升级。清空/手写过的字段哈希不命中 legacy，
+   * 因此逐字保留；文件损坏时返回 false，让下一轮启动继续尝试。
+   */
+  function upgradeBuiltinContent(path: string, role: Role): boolean {
+    let raw: Record<string, unknown>
+    try {
+      raw = JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>
+    } catch {
+      return false
+    }
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return false
+    const rawDuty = typeof raw.duty === 'string' ? raw.duty : ''
+    const rawPrompt = typeof raw.prompt === 'string' ? raw.prompt : ''
+    let changed = false
+    if (isLegacyBuiltinRoleField(role.id, 'duty', fieldDigest(rawDuty)) && role.duty !== '') {
+      raw.duty = role.duty
+      changed = true
+    }
+    if (
+      role.prompt !== undefined &&
+      isLegacyBuiltinRoleField(role.id, 'prompt', fieldDigest(rawPrompt))
+    ) {
+      raw.prompt = role.prompt
+      changed = true
+    }
+    if (changed) {
+      raw.updatedAt = now()
+      try {
+        writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`, 'utf8')
+      } catch {
+        return false
+      }
+    }
     return true
   }
 
@@ -235,7 +282,10 @@ export function createRoleRepo(deps: RoleRepoDeps): RoleRepo {
      */
     seed(): void {
       mkdirSync(dir, { recursive: true })
-      const migrate = schemaOf() < ROLES_SCHEMA_VERSION
+      const previous = schemaOf()
+      const migrate = previous < ROLES_SCHEMA_VERSION
+      // schema<3 才补「缺席字段」；schema=3 → 4 只升级内容，避免把用户主动清空的 prompt 复活。
+      const needsBackfill = previous < 3
       let migrated = true
       for (const role of BUILTIN_ROLES) {
         const path = pathOf(role.id)
@@ -243,7 +293,12 @@ export function createRoleRepo(deps: RoleRepoDeps): RoleRepo {
           write({ ...role, updatedAt: now() })
           continue
         }
-        if (migrate && !backfill(path, role)) migrated = false
+        if (!migrate) continue
+        if (needsBackfill && !backfill(path, role)) {
+          migrated = false
+          continue
+        }
+        if (!upgradeBuiltinContent(path, role)) migrated = false
       }
       // 有文件损坏时不落标记：下一轮启动重试，别把「没补上」记成「已补齐」。
       if (migrate && migrated) markSchema()

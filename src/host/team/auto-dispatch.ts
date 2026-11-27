@@ -50,6 +50,9 @@ export interface AutoDispatchOutcome {
   errors?: ReadonlyArray<{ taskId: string; error: string; code?: string }>
 }
 
+/** 连续失败达到上限后的冷却时间：到点自动放行一次重试，而不是永久停手。 */
+export const AUTO_DISPATCH_COOLDOWN_MS = 30_000
+
 export interface AutoDispatchDeps {
   store: RunsStore
   /** 与 `bridge.act('dispatch')` 完全相同的那个闭包（四道闸的唯一实现处）。 */
@@ -66,6 +69,8 @@ export interface AutoDispatchDeps {
   onError?: (runId: string, text: string) => void
   /** 有成员真的起来后清掉上一次失败文案（避免面板一直挂着旧红字）。 */
   onClear?: (runId: string) => void
+  /** 连续失败后的冷却（毫秒）；缺省 `AUTO_DISPATCH_COOLDOWN_MS`，测试可调小。 */
+  cooldownMs?: number
 }
 
 export interface AutoDispatchReport {
@@ -110,9 +115,12 @@ export function shouldAutoDispatch(state: RunState): { ok: boolean; reason?: str
   if (status !== 'draft' && status !== 'dispatching') {
     return { ok: false, reason: `计划状态为 ${status}，不自动派发` }
   }
-  // 双闸：`dispatchReady` 内部也判一次。这里判是为了让 tick 不白跑、且面板能拿到原因。
-  if (state.pause !== undefined || state.plan.tasks.some((task) => task.status === 'paused')) {
-    return { ok: false, reason: '已暂停，恢复后再自动补齐' }
+  // 双闸只拦**团队级**暂停：`state.pause` 是「整个 run 冻结」的唯一记账。
+  // 任务级暂停（`task.status==='paused'`）只冻结那一张卡 —— 它天然不在 `readyTasks` 口径里，
+  // 在这里再拦一次会把「别的卡暂停着」误当成「整个 run 暂停」，导致恢复后的任务也拿不到
+  // 自动派发（r37 两级暂停语义：resumeTask 不得影响其它任务）。
+  if (state.pause !== undefined) {
+    return { ok: false, reason: '团队已暂停，恢复后再自动补齐' }
   }
   // 写域闸挡下的 waiting 任务不在 readyTasks 口径里（graph.ts:122 只认 pending/ready/rework），
   // 所以先做一次**纯投影**，把「最后一个持锁者已释放 / 写域已被清空」的 waiting 视作 pending：
@@ -166,6 +174,9 @@ export function createAutoDispatcher(deps: AutoDispatchDeps): AutoDispatcher {
   const inflightRuns = new Map<string, Inflight>()
   /** 连续失败计数；有进展（started 非空）即清零。 */
   const failures = new Map<string, number>()
+  /** runId → 冷却截止时刻：到点自动清零并允许重试（永久停手会让后续 pending 卡永远不动）。 */
+  const stalledUntil = new Map<string, number>()
+  const cooldownMs = deps.cooldownMs ?? AUTO_DISPATCH_COOLDOWN_MS
   /** key = sessionId：最近几条报告（只读给 `auto_team_status`，不参与任何判定）。 */
   const reports = new Map<string, AutoDispatchReport[]>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
@@ -178,15 +189,23 @@ export function createAutoDispatcher(deps: AutoDispatchDeps): AutoDispatcher {
   }
 
   function stalled(runId: string): boolean {
-    return (failures.get(runId) ?? 0) >= AUTO_DISPATCH_RETRY_LIMIT
+    if ((failures.get(runId) ?? 0) < AUTO_DISPATCH_RETRY_LIMIT) return false
+    const until = stalledUntil.get(runId)
+    if (until === undefined) return true
+    if (now() < until) return true
+    // 冷却结束：清零后重试一次。失败会重新累计，成功则由 run() 清空。
+    failures.delete(runId)
+    stalledUntil.delete(runId)
+    return false
   }
 
   function bumpFailure(runId: string): void {
     const count = (failures.get(runId) ?? 0) + 1
     failures.set(runId, count)
-    // 只在跨过上限那一刻播报一次：之后自动重试已停止，再喊就是噪音。
-    if (count >= AUTO_DISPATCH_RETRY_LIMIT) {
-      deps.onStatus?.(runId, `${AUTO_DISPATCH_STALLED_TEXT}（连续 ${count} 次）`)
+    // 只在跨过上限那一刻播报一次：之后进入冷却，再喊就是噪音。
+    if (count >= AUTO_DISPATCH_RETRY_LIMIT && !stalledUntil.has(runId)) {
+      stalledUntil.set(runId, now() + cooldownMs)
+      deps.onStatus?.(runId, `${AUTO_DISPATCH_STALLED_TEXT}（连续 ${count} 次，${Math.round(cooldownMs / 1000)} 秒后自动重试）`)
     }
   }
 
@@ -339,6 +358,7 @@ export function createAutoDispatcher(deps: AutoDispatchDeps): AutoDispatcher {
 
   function reset(runId: string): void {
     failures.delete(runId)
+    stalledUntil.delete(runId)
   }
 
   function reportsOf(sessionId: string): AutoDispatchReport[] {

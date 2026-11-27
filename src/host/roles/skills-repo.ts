@@ -17,7 +17,13 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { SKILL_BODY_MAX, SKILL_DESCRIPTION_MAX, SKILL_LIST_LIMIT, SKILL_TITLE_MAX } from '../../shared/const.ts'
 import type { Result, SkillDraft, SkillInfo, SkillSource } from '../../shared/types.ts'
-import { BUILTIN_SKILLS, builtinSkillBody, isBuiltinSkill, type BuiltinSkill } from './builtin.ts'
+import {
+  BUILTIN_SKILLS,
+  builtinSkillBody,
+  isBuiltinSkill,
+  isLegacyBuiltinHash,
+  type BuiltinSkill,
+} from './builtin.ts'
 
 /** 技能 id 形态（与角色 id 同构：小写字母/数字/连字符，≤32 字）。 */
 const SKILL_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
@@ -286,9 +292,18 @@ export function createSkillRepo(deps: SkillRepoDeps): SkillRepo {
           warn(`技能文件读取失败（${path}）：${messageOf(error)}`)
           continue
         }
+        // 先解析正文：无论文件有没有 frontmatter，都要判断它是「旧出厂副本」还是「用户版本」。
+        const parsed = parseSkillFile(`${skill.id}.md`, text)
+        const bodyHash = digest(parsed.body)
+        // 出厂正文升级（2026-11-23）：盘上正文命中历史出厂哈希 = 用户没改过，直接换成新出厂全文。
+        // 不在名单里的一律视为用户版本，正文逐字保留；这里只补 frontmatter。
+        if (isLegacyBuiltinHash(skill.id, bodyHash)) {
+          const upgraded = write(factoryRecord(skill))
+          if (upgraded.error !== undefined) warn(upgraded.error)
+          continue
+        }
         if (hasFrontmatter(text)) continue
         // 只前置 frontmatter：`text` 原样跟在后面，用户改过的正文因此保持逐字不变。
-        const parsed = parseSkillFile(`${skill.id}.md`, text)
         const header = renderFrontmatter({
           id: skill.id,
           title: parsed.title,

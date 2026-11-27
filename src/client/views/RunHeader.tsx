@@ -19,6 +19,8 @@ import { pauseButtonView } from '../ui.ts'
 export interface RunHeaderProps {
   detail: RunDetailView
   paused?: boolean
+  /** 暂停/继续请求在飞：只置 disabled，不改文案（非乐观）。 */
+  pauseBusy?: boolean
   inflight: InflightState
   onTogglePause?: () => void
   /**
@@ -34,11 +36,11 @@ export interface RunHeaderProps {
 }
 
 export function RunHeader(props: RunHeaderProps): React.ReactElement {
-  const { detail, paused, inflight, onTogglePause, plan, stage } = props
+  const { detail, paused, pauseBusy, inflight, onTogglePause, plan, stage } = props
   const head = runHeadOf(detail, inflight, stage)
   // 团队级暂停的文案/作用域说明走描述层单点（`暂停团队` / `继续团队`），
   // 组件里不再写「暂停/继续」两个字 —— 否则会和任务行的单卡按钮串味。
-  const pause = pauseButtonView({ paused: paused === true, busy: false })
+  const pause = pauseButtonView({ paused: paused === true, busy: pauseBusy === true })
   return (
     <header data-region="run-head" data-paused={paused === true ? 'true' : 'false'}>
       <div data-run-line="identity">
@@ -55,6 +57,8 @@ export function RunHeader(props: RunHeaderProps): React.ReactElement {
             data-paused={paused === true ? 'true' : 'false'}
             aria-pressed={paused === true}
             title={pause.title}
+            disabled={pause.disabled}
+            aria-busy={pause.disabled ? 'true' : undefined}
             onClick={onTogglePause}
           >
             {pause.label}

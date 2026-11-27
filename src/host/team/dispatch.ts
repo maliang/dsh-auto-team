@@ -47,7 +47,7 @@ export interface SpawnInput {
   plan: Plan
   task: PlanTask
   role: Role | undefined
-  /** 成员名（= memberNameFor(task)，同一任务反复重试也是同一个名字）。 */
+  /** 成员名（= memberNameFor(task, plan.runId)，同一 run 内重试/恢复也是同一个名字）。 */
   name: string
   prompt: string
   /**
@@ -182,8 +182,13 @@ export function shortIdentityHash(raw: string, len: number = HASH_LEN): string {
 /**
  * 成员名 = `<可读 role>-<可读 task>-<身份短哈希>`（可读段为空时用 `member` 兜底）。
  *
- * 确定性是 AC-17 的地基——同一 `(roleId, taskId)` 无论第几次派发、在哪个进程里都得到同一个名字，
- * 宿主重启后能靠它把任务重新绑回成员；签名与原实现一致，调用方零改动。
+ * 确定性是 AC-17 的地基——同一 `(roleId, taskId, runId)` 无论第几次派发、在哪个进程里都得到
+ * 同一个名字，宿主重启后能靠它把任务重新绑回成员。
+ *
+ * `runId` 参与身份哈希（2026-11-23）：宿主对成员名是**全局登记**，而 `t1` 这类 taskId 每个 run
+ * 都会重复；只哈希 `roleId+taskId` 会让不同 run/session 的同一对 (role, task) 算出同名，
+ * 落到别人已占用的名字上（真机事故 `dev-t3-xog3bd 已被占用` 反复起不了人）。不传 `runId`
+ * 时保留旧形态，供历史数据与单测使用。
  *
  * 为什么**先编码身份段再归一化**（而不是旧实现的「整体归一化」）：`dev/登录流程` 与
  * `dev/注册接口` 归一后都是 `dev`，第二个就绪任务被宿主当成重名拒绝、永久 pending。
@@ -192,8 +197,13 @@ export function shortIdentityHash(raw: string, len: number = HASH_LEN): string {
  * 代价（如实记录）：纯中文 id 的可读段必然为空，名字形如 `dev-4k2m9a`，肉眼认不出是哪个任务；
  * 可读性由面板/消息里始终携带的 `taskId` + 标题承担，不靠名字自解释。
  */
-export function memberNameFor(task: PlanTask): string {
-  const hash = shortIdentityHash(`${task.roleId}\u0000${task.id}`)
+export function memberNameFor(task: PlanTask, runId?: string): string {
+  // runId 参与哈希：宿主对成员名是**全局唯一**登记，而 `t1` 这类 taskId 每个 run 都会重复。
+  // 只哈希 roleId+taskId 会让不同 run 的同一对 (role, task) 算出同名，落在别的 run/session
+  // 已占用的名字上（真机事故：dev-t3-xog3bd 已被占用，反复起不了人）。
+  // 同一 run 内 runId 恒定，所以「同一任务重试/重启后名字不变」仍然成立。
+  const scope = typeof runId === 'string' && runId !== '' ? `${task.roleId}\u0000${task.id}\u0000${runId}` : `${task.roleId}\u0000${task.id}`
+  const hash = shortIdentityHash(scope)
   const head = [slugify(task.roleId), slugify(task.id)].filter((part) => part !== '').join('-')
   const base = head === '' ? 'member' : head
   // 截断后可能落在分隔符上（`dev-t1-xxxxx-`），结尾的 `-` 同样违约，二次归一。
@@ -268,6 +278,60 @@ export function withNameSuffix(base: string, suffix: number): string {
   // 可读段被压空时用 `member` 兜底，避免出现 `-abc123-2` 这种以分隔符开头的名字。
   const word = trimmed === '' ? 'member'.slice(0, budget) : trimmed
   return `${word}-${hash}${tail}`
+}
+
+/** 序号空间耗尽前，spawn 因「名字已被占用」最多重试多少个候选（防宿主异常时无限重试）。 */
+export const NAME_COLLISION_RETRY_MAX = 24
+
+/**
+ * 宿主 spawn 失败文案是否属于「成员名已被占用」。
+ *
+ * 为什么必须识别它：`allocateMemberNames` 只能看见**当前 run 的 binding + 当前会话的成员树**，
+ * 而宿主对成员名的登记是**全局**的——别的会话里同名的成员不会出现在 `listMembers(root)` 里，
+ * 第一轮仍会挑到已被占用的本名（真机事故：`dev-t3-xog3bd 已被占用` 反复起不了人）。
+ * 只对 spawn 失败文案做判断，误判只会多试几个后缀，不会改变任务语义。
+ */
+export function isMemberNameCollisionError(message: string): boolean {
+  const text = typeof message === 'string' ? message : ''
+  // 中文宿主原文（真机）：`创建成员失败：dev-t3-xog3bd 已被占用`
+  if (/已被占用|已被使用|已存在同名|重名|同名成员|成员名.*(?:冲突|占用)/.test(text)) return true
+  // 英文宿主原文：`name "x" already exists` / `duplicate member name`
+  return /(?:member\s+)?name.{0,40}(?:already\s+(?:exists?|in\s+use|taken)|duplicate|conflict|occupied)|duplicate\s+(?:member\s+)?name/i.test(text)
+}
+
+/**
+ * 宿主「并发/活跃子成员上限」类失败：这是**名额暂时不够**，不是任务错误。
+ *
+ * 旧实现把它记进 `errors`，自动派发据此累计「连续失败」→ 3 次后永久停手，于是第一张卡
+ * 在跑、后续 pending 卡再也不动。这里降级为 `CONCURRENCY_FULL` skip：不写错误、不累计退避，
+ * 等正在跑的成员结束后下一轮自然补位。
+ */
+export function isHostConcurrencyError(message: string): boolean {
+  const text = typeof message === 'string' ? message : ''
+  return /active\s+child\s+limit|too\s+many\s+(?:children|concurrent)|并发.*(?:上限|已满)|活跃子.*上限/i.test(text)
+}
+
+/**
+ * 找下一个可用候选：跳过 `used`（本轮已分配/已占用）与 `plannedBases`（别的任务的本名）。
+ *
+ * 从 `-2` 开始（本名已试过），不重复当前候选；序号空间与分配器共用 `withNameSuffix`，
+ * 因此 48 字符上限与身份哈希保留规则完全一致。
+ */
+export function nextCollisionName(
+  base: string,
+  current: string,
+  used: ReadonlySet<string>,
+  plannedBases: ReadonlySet<string> = new Set(),
+  maxSuffix: number = NAME_SUFFIX_MAX,
+): string | null {
+  for (let suffix = 2; suffix <= maxSuffix; suffix += 1) {
+    const candidate = withNameSuffix(base, suffix)
+    if (candidate === current) continue
+    if (used.has(candidate)) continue
+    if (plannedBases.has(candidate)) continue
+    return candidate
+  }
+  return null
 }
 
 /**
@@ -688,12 +752,25 @@ async function dispatchReadyLocked(state: RunState, deps: DispatchDeps): Promise
   // 预留会让重试拿到新序号，破坏 AC-3 的名字恒定与恢复幂等；真撞名交给宿主 spawn 失败、以
   // `errors` 显式暴露（可观测，不会静默卡在 pending）。注意这与上方成员 liveness 的保守策略
   // 方向**相反**，是刻意取舍：那边宁可少派一个，这边宁可先按「没人占名」算。
-  const nameOf = deps.memberNameFor ?? memberNameFor
+  const injectedNameOf = deps.memberNameFor
+  const nameOf = injectedNameOf ?? ((task: PlanTask) => memberNameFor(task, next.plan.runId))
   const reserved = next.bindings
     .filter((binding) => binding.retired !== true)
     .map((binding) => ({ taskId: binding.taskId, name: binding.name }))
   const hostNames = members === null ? [] : members.map((member) => member.name)
   const names = allocateMemberNames(next.plan.tasks, { nameOf, reserved, hostNames })
+  /**
+   * 本轮所有「已占用 / 已分配」的名字 + 全部任务的本名。
+   *
+   * 消歧重试用：宿主可能拒绝一个 allocator 看不见的名字（别的会话占用），此时在同一轮里
+   * 继续试 `-2/-3…`；每试一个就写进这里，后续任务不会抢同一个候选。
+   */
+  const nameUniverse = new Set<string>([
+    ...reserved.map((item) => item.name),
+    ...hostNames,
+    ...[...names.values()].map((item) => item.final),
+  ])
+  const plannedBases = new Set([...names.values()].map((item) => item.base))
 
   // t5：可复用成员候选（同角色优先复用，见上方「按角色复用成员」）。名单不可得 → 不复用。
   const reuseCandidates = members === null ? [] : collectReuseCandidates(next, deps.store)
@@ -918,13 +995,20 @@ async function dispatchReadyLocked(state: RunState, deps: DispatchDeps): Promise
     const reusedName = next.bindings.some((item) => item.taskId === taskId && item.name === name)
 
     // 步 e：创建成员。
-    let prompt = ''
+    //
+    // 宿主对成员名的登记是**全局**的：`allocateMemberNames` 只看得到当前会话的成员树，
+    // 别的会话里同名成员它看不见。此时第一轮会挑到已被占用的本名 —— 旧实现只把宿主的
+    // 「已被占用」写进 errors，任务停在 pending，下一次 dispatch 又挑同一个名字，永久失败
+    // （真机事故 `dev-t3-xog3bd` 反复起不了人）。这里在同一轮里继续试 `-2/-3…`，
+    // 成功才写 binding；序号空间耗尽才以 MEMBER_NAME_COLLISION 可观测地失败。
+    let spawnName = name
+    let prompt: string
     try {
       prompt = deps.buildPrompt({
         plan: next.plan,
         task,
         role,
-        name,
+        name: spawnName,
         // AC-4(b)：上游直投的正文在这里（唯一注入点）进成员首条提示词。只读账本、不重新拼装，
         // 所以成员看到的与面板里逐字相同。resumeRun 不注入（续跑成员已经有上下文了）。
         handoffs: handoffBodiesFor(next.messages, taskId),
@@ -934,18 +1018,74 @@ async function dispatchReadyLocked(state: RunState, deps: DispatchDeps): Promise
       continue
     }
 
+    let spawned: Awaited<ReturnType<SpawnPort>>
     try {
-      const spawned = await deps.spawn({ plan: next.plan, task, role, name, prompt })
-      if (!spawned.ok) {
-        errors.push({ taskId, error: spawned.error })
-        continue
+      spawned = await deps.spawn({ plan: next.plan, task, role, name: spawnName, prompt })
+    } catch (error) {
+      // spawn 端口抛错也按普通失败归一：若文案是占名，下面的重试循环仍会继续换名。
+      spawned = { ok: false, error: messageOf(error) }
+    }
+
+    // 沿用自己的老 binding 时，重试必须围绕**老名字**（保留它的哈希），不能改用新 run 的 base。
+    const retryBase = reusedName ? spawnName : assignment.base
+    let collisions = 0
+    let retryPromptError: string | undefined
+    while (
+      spawned.ok === false &&
+      collisions < NAME_COLLISION_RETRY_MAX &&
+      isMemberNameCollisionError(spawned.error)
+    ) {
+      const candidate = nextCollisionName(retryBase, spawnName, nameUniverse, plannedBases)
+      if (candidate === null) break
+      try {
+        prompt = deps.buildPrompt({
+          plan: next.plan,
+          task,
+          role,
+          name: candidate,
+          handoffs: handoffBodiesFor(next.messages, taskId),
+        })
+      } catch (error) {
+        retryPromptError = `生成提示词失败：${messageOf(error)}`
+        break
       }
+      // 先占位再 spawn：同一轮后续任务不会选中刚试过的候选。
+      nameUniverse.add(candidate)
+      spawnName = candidate
+      collisions += 1
+      try {
+        spawned = await deps.spawn({ plan: next.plan, task, role, name: spawnName, prompt })
+      } catch (error) {
+        spawned = { ok: false, error: messageOf(error) }
+      }
+    }
+
+    if (spawned.ok === false) {
+      if (retryPromptError !== undefined) {
+        errors.push({ taskId, error: retryPromptError })
+      } else if (isHostConcurrencyError(spawned.error)) {
+        // 名额问题：本批不再继续 spawn，避免每个任务各撞一次；下一轮 tick 再补。
+        skipped.push({ taskId, reason: 'CONCURRENCY_FULL' })
+        slots = 0
+      } else if (isMemberNameCollisionError(spawned.error)) {
+        errors.push({
+          taskId,
+          code: 'MEMBER_NAME_COLLISION',
+          error: `成员名冲突：${spawned.error}（本轮已尝试 ${collisions} 个序号候选仍未成功；请稍后重试，或修改任务 id / 角色）`,
+        })
+      } else {
+        errors.push({ taskId, error: spawned.error })
+      }
+      continue
+    }
+
+    try {
       const at = now()
       next = {
         ...next,
         bindings: [
           ...next.bindings,
-          { taskId, roleId: task.roleId, memberId: spawned.memberId, name, spawnedAt: at },
+          { taskId, roleId: task.roleId, memberId: spawned.memberId, name: spawnName, spawnedAt: at },
         ],
       }
       next = patchTask(next, taskId, {
@@ -980,7 +1120,7 @@ async function dispatchReadyLocked(state: RunState, deps: DispatchDeps): Promise
         next,
         makeMessage({
           from: 'captain',
-          to: name,
+          to: spawnName,
           toMemberId: spawned.memberId,
           taskId,
           at,
@@ -990,10 +1130,10 @@ async function dispatchReadyLocked(state: RunState, deps: DispatchDeps): Promise
       // r29/r31：任务卡行号指针的软提示（与复用路径共用 appendMissingPointerHint）。
       next = appendMissingPointerHint(next, snapshot, task, at)
       started.push(taskId)
-      // 只在 spawn 成功后记录消歧（失败侧不产生 notice），且只记录**真消歧**：
-      // 本名不算（suffix=0）、沿用自己老 binding 的同名也不算（重试/重建不重复提示）。
-      if (assignment.suffix > 0 && !reusedName) {
-        renamed.push({ taskId, base: assignment.base, final: name })
+      // 只在 spawn 成功后记录消歧（失败侧不产生 notice）。两种消歧都要说：
+      // ① allocator 预判序号（suffix>0）；② allocator 看不见、spawn 才发现占名后换号。
+      if (spawnName !== assignment.base && (spawnName !== name || !reusedName)) {
+        renamed.push({ taskId, base: retryBase, final: spawnName })
       }
       changed = true
       slots -= 1

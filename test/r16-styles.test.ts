@@ -323,10 +323,7 @@ test('r16 左栏 glyph 与右栏内联库：32 条 / 28 返回键 / 11-500 提�
   expectMatch(hint, /text-overflow: ellipsis/)
   expectMatch(hint, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
 
-  for (const selector of [
-    '[data-auto-team-panel] [data-panel-library-warn]',
-    '[data-auto-team-panel] [data-library-notice]:empty',
-  ]) {
+  for (const selector of ['[data-auto-team-panel] [data-panel-library-warn]']) {
     expectDecl(selector, 'width: 6px')
     expectDecl(selector, 'height: 6px')
     expectDecl(selector, 'border-radius: 50%')

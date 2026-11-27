@@ -93,6 +93,7 @@ function loadTab(): Record<string, unknown> {
     '../views/TaskOverview.tsx': { TaskOverview: stub('task-overview') },
     '../views/FlowCanvas.tsx': { FlowCanvas: stub('flow-canvas') },
     '../views/EmptyState.tsx': { EmptyState: stub('empty-state') },
+    '../views/RunDetails.tsx': { RunDetails: stub('run-details') },
   }
   const localRequire = (id: string): unknown => {
     if (Object.hasOwn(shims, id)) return shims[id]
@@ -370,4 +371,22 @@ test('切到旧 run 时，run 行同时列出当前 run 与旧 run，并选中�
     '两条进行中的 run 都应出现在 run 行里',
   )
   assert.equal(view.selectedRunId, OLD)
+})
+
+/* ───────────── ④ 历史 run 只读：团队级暂停不能挂到历史详情上 ───────────── */
+
+test('历史 run 是只读快照：不渲染团队暂停按钮，也不继承当前团队的暂停态', () => {
+  const current = propsByName(tabProps({ paused: true, pauseBusy: true }))
+  assert.ok(current.RunHeader, '当前 run 必须渲染 RunHeader')
+  assert.equal(typeof current.RunHeader.onTogglePause, 'function', '当前 run 的页头要有团队暂停入口')
+  assert.equal(current.RunHeader.paused, true, '当前 run 如实显示团队暂停态')
+  assert.equal(current.RunHeader.pauseBusy, true, '暂停在飞时把 busy 透传下去（按钮要禁用）')
+
+  const historical = propsByName(
+    tabProps({ paused: true, pauseBusy: true, detail: oldDetailOf(), detailRunId: OLD }),
+  )
+  assert.ok(historical.RunHeader, '历史 run 也要渲染 RunHeader（只是只读）')
+  assert.equal(historical.RunHeader.onTogglePause, undefined, '历史 run 不得出现团队暂停按钮')
+  assert.equal(historical.RunHeader.paused, false, '历史 run 不得继承当前团队的暂停态')
+  assert.equal(historical.RunHeader.pauseBusy, undefined, '只读页头不需要 busy 态')
 })

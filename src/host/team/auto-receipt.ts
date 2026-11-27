@@ -46,6 +46,24 @@ export function shouldAutoReceipt(facts: AutoReceiptFacts): boolean {
 }
 
 /**
+ * 自动回执幂等键的**唯一实现**：「这一轮」由四件事共同定义。
+ *
+ * - `attempts`：返工后是新的一轮；
+ * - `revisedAt`：需求修订改了验收/目标，旧验收下的代跑结论不再代表新验收；
+ * - `calls`：成员又产生了新的工具调用（被消息/修订拉起继续干活），自检对象已经变了；
+ * - `runId/taskId`：跨 run 不串。
+ *
+ * 只按 attempts 去重是「修订 3 轮后永远不再代跑、面板一直等队长回执」的根因。
+ */
+export function autoReceiptKeyOf(input: {
+  runId: string
+  task: { id: string; attempts?: number; revisedAt?: number }
+  calls?: number
+}): string {
+  return `${input.runId}|${input.task.id}|${input.task.attempts ?? 0}|${input.task.revisedAt ?? 0}|${input.calls ?? 0}`
+}
+
+/**
  * 代跑结果的投影（只取落盘需要的两件事：被拒原因、门禁退出码）。
  *
  * `rejected` 有值 = 门禁**没跑**（任务已暂停 / 已完成 / NOT_FOUND / 计划暂停…），
