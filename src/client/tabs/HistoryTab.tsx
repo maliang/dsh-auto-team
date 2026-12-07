@@ -125,7 +125,7 @@ export function HistoryTab(props: TabProps): React.ReactElement {
                     </span>
                   </span>
                   <span data-history-line="meta">
-                    <span data-history-time>{row.metaText}</span>
+                    <span data-history-time title={row.metaTitle ?? row.metaText}>{row.metaText}</span>
                     <span
                       data-history-duration
                       data-duration-state={row.durationState}

@@ -34,7 +34,7 @@ import {
   MAX_CONCURRENT_LIMIT,
   RESUME_DEBOUNCE_MS,
 } from '../config.ts'
-import { depSatisfied, readyTasks } from '../plan/graph.ts'
+import { depSatisfied, readyTasks, settleUnreachable } from '../plan/graph.ts'
 import { waitReasonOf } from '../plan/scope.ts'
 import { handoffBodiesFor, handoffMessages } from './handoff.ts'
 import { appendMessage, makeMessage } from './messages.ts'
@@ -1334,6 +1334,29 @@ export function needsReviewOf(task: PlanTask, policy: AutoTeamSettings['reviewPo
   })
 }
 
+/**
+ * r65：**门禁悬空的纯判定** —— 任务停在 `gate`，但证据已经落盘、却没有任何人会再来推进它。
+ *
+ * 真实事故（r65 t3）：回执已记「门禁通过」（`evidence.exitCode = 0`）并落了上游交接，
+ * 但 `plan.tasks[t3].status` 留在 `gate`（`review = null`）；下游 t6 因前置未终态永远等不到
+ * 派发，计划永远 `dispatching`。本判定只回答「这份证据意味着该收尾成什么」，不写状态：
+ * 状态仍由 {@link applyReceipt} 落定（唯一写点）。
+ *
+ * - `exitCode === 0` → `'complete'`（收尾为 done / review，按 `needsReviewOf`）；
+ * - `exitCode` 是**非 0 数字** → `'fail'`（收尾为 rework / failed，走返工链路）；
+ * - `null`（超时 / 被信号杀掉）或没有证据 → `undefined`：与「命令返回非 0」不是一回事，
+ *   宁可留给人工也不自动判死。
+ */
+export type StuckGateVerdict = 'complete' | 'fail'
+
+export function stuckGateOf(task: PlanTask): StuckGateVerdict | undefined {
+  if (task.status !== 'gate') return undefined
+  const exitCode = task.evidence?.exitCode
+  if (exitCode === 0) return 'complete'
+  if (typeof exitCode === 'number' && Number.isFinite(exitCode) && exitCode !== 0) return 'fail'
+  return undefined
+}
+
 /** 回执应用：`done` 是任务完成的**唯一**写点（AC-19 的机械保证）。 */
 export function applyReceipt(
   state: RunState,
@@ -1492,6 +1515,14 @@ export function applyReceipt(
     })) {
       next = appendMessage(next, message)
     }
+  }
+
+  // r65：级联终结必须在收口判定**之前** —— 上游落成 cancelled/skipped 后，下游若所有未满足
+  // 依赖都已是这种「永远不会满足」的状态，它就该一并作废；否则 blocked 不在
+  // SETTLED_PLAN_STATUSES 里，计划永远等不到「全部结清」。
+  const unreachable = settleUnreachable(next.plan.tasks, at)
+  if (unreachable.changed > 0) {
+    next = { ...next, plan: { ...next.plan, tasks: unreachable.tasks } }
   }
 
   // 全部终态 → 计划终止（面板胶囊才会从「运行中」翻到「已完成/有失败」）。

@@ -41,7 +41,7 @@ export function RunRow(props: RunRowProps): React.ReactElement {
         <span data-run-title data-title-source={row.titleSource} title={row.titleTitle ?? row.title}>
           {row.title}
         </span>
-        <span data-run-meta title={row.metaText}>
+        <span data-run-meta title={row.metaTitle ?? row.metaText}>
           <span data-run-short>{shortRunId(row.runId)}</span>
           <span data-run-sep aria-hidden="true">
             {' · '}

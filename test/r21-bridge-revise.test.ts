@@ -209,7 +209,7 @@ test('revise：最后一批任务全作废 → terminated + finishedAt + termina
   assert.equal(summary?.active, false)
 })
 
-test('revise：被作废任务的下游转 blocked 并写明等待上游（只改直接下游）', async () => {
+test('revise：被作废任务的下游级联作废（r65：不再转 blocked，也不再永久等待）', async () => {
   const h = createHarness()
   const plan = planOf({
     tasks: [
@@ -224,13 +224,28 @@ test('revise：被作废任务的下游转 blocked 并写明等待上游（只�
   const stored = h.store.load(RUN)
   assert.ok(stored)
   const t2 = stored.plan.tasks.find((item) => item.id === 't2')
-  assert.equal(t2?.status, 'blocked')
-  assert.deepEqual(t2?.waitingOn, ['t1'])
-  assert.equal(t2?.waitReason, '上游 t1 已在需求修订中作废')
-  // 只转直接下游：t3 挂的是 t2，不是 t1。
+  // r65：取消是「永远不会满足」的依赖，直接下游必须一并级联取消 —— blocked 不在结清集合里，
+  // 留在 blocked 就是永久阻塞（真机 t6–t9 的形状）。
+  assert.equal(t2?.status, 'cancelled')
+  assert.equal(t2?.cancelledBy, 'upstream')
+  assert.equal(t2?.cancelReason, '上游 t1 已取消，依赖无法满足')
+  assert.equal(t2?.waitingOn, undefined)
+  assert.equal(t2?.waitReason, undefined)
+  // D1（已由 t5 修复）：t3 修订前是 pending，旧候选集只有 blocked 时它会永久停在 pending
+  // （依赖已 cancelled、readyTasks 不派、allSettled 不收）。t5 把候选扩到 blocked|pending|ready
+  // （src/host/plan/graph.ts:167/204），于是链式下游一并级联；`waiting` 例外与完整矩阵由 t6 补。
+  // 口径钉死：**修订前是 pending 的任务也会被级联**，A→B→C 必须全链 cancelled，
+  // 且 C 的死因必须指向 B（不是跳级指 A，否则追责链断）。
+  const t1 = stored.plan.tasks.find((item) => item.id === 't1')
   const t3 = stored.plan.tasks.find((item) => item.id === 't3')
-  assert.equal(t3?.status, 'pending')
-  assert.equal(t3?.waitingOn, undefined)
+  assert.equal(t1?.status, 'cancelled', 'A（本次直接作废）必须是 cancelled')
+  assert.equal(t2?.status, 'cancelled', '修订前是 pending 的任务也会被级联（B）')
+  assert.equal(t3?.status, 'cancelled', '修订前是 pending 的任务也会被级联（C，链尾）')
+  assert.equal(t3?.cancelledBy, 'upstream')
+  assert.equal(t3?.cancelReason, '上游 t2 已取消，依赖无法满足', 'C 的原因必须指向 B')
+  // 全部结清 → 计划收口（否则面板永远显示运行中）。
+  assert.equal(stored.plan.status, 'terminated')
+  assert.equal(stored.finishedAt, NOW)
 })
 
 test('revise：已完成/已跳过/已取消的任务不能再作废；拒绝时零写入', async () => {

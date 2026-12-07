@@ -31,6 +31,7 @@ import {
   AWAITING_RECEIPT_MEMBER_TEXT,
   awaitingReceiptOf,
   awaitingReceiptTitleOf,
+  completedTotalOf,
   durationTextOf,
   durationTitleOf,
   formatClock,
@@ -249,7 +250,11 @@ function ongoingCountOf(run: RunSummary): number {
   if (isClosedRun(run)) return 0
   const explicit = (run as RunSummary & { ongoing?: number }).ongoing
   if (typeof explicit === 'number' && Number.isFinite(explicit) && explicit >= 0) return explicit
-  if (run.active === true && run.done < run.tasks) return run.tasks - run.done
+  // r65：兜底也不能把已取消任务算成「还在跑」—— 分母用排除取消后的总数（与宿主
+  // `progressOf` 同口径），否则 39 done / 46 条（7 条取消）的 run 会永远显示「还剩 7 个」。
+  const total = completedTotalOf(countOf(run.tasks), run.cancelled)
+  const done = countOf(run.done)
+  if (run.active === true && done < total) return total - done
   return 0
 }
 
@@ -283,7 +288,8 @@ function countOf(value: unknown): number {
 function cardMetaTextOf(run: RunSummary): string {
   const start = formatClock(run.plannedAt ?? run.createdAt)
   const done = countOf(run.done)
-  const tasks = countOf(run.tasks)
+  // r65：分母排除已取消任务（与宿主 `progressOf` 同口径）；旧数据缺省时退回原始任务数。
+  const tasks = completedTotalOf(countOf(run.tasks), run.cancelled)
   const finishedAt = run.finishedAt
   if (typeof finishedAt === 'number' && Number.isFinite(finishedAt) && finishedAt > 0) {
     return `${start} → ${formatClock(finishedAt)} · 任务 ${done}/${tasks}`
@@ -293,10 +299,11 @@ function cardMetaTextOf(run: RunSummary): string {
   // 否则 paused、全部完成未收口的 run 都会被误写成「进行中」。
   const stage = runStageOf({
     planStatus: run.status,
-    total: run.tasks,
+    total: tasks,
     done: run.done,
     ...(run.running !== undefined ? { running: run.running } : {}),
     ...(run.failed !== undefined ? { failed: run.failed } : {}),
+    ...(run.cancelled !== undefined ? { cancelled: run.cancelled } : {}),
     ...(run.interrupted !== undefined ? { interrupted: run.interrupted } : {}),
     ...(run.members !== undefined ? { members: run.members } : {}),
     ...(run.terminationReason !== undefined ? { terminationReason: run.terminationReason } : {}),

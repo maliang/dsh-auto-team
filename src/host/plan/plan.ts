@@ -86,12 +86,24 @@ export function planFingerprint(plan: Pick<Plan, 'tasks'>): string {
     .join(';')
 }
 
-/** 进度口径：done / 全部任务。0 任务返回 0，避免除零显示 NaN。 */
-export function progressOf(tasks: PlanTask[]): { done: number; total: number; ratio: number } {
-  const total = tasks.length
-  if (total === 0) return { done: 0, total: 0, ratio: 0 }
+/**
+ * 进度口径：`done` / 要完成的任务数。
+ *
+ * r65：**取消与跳过的不算要完成的总数** —— 用户取消一条任务，就是承认它不需要完成；
+ * 把它留在分母里会让「只剩取消的活」的 run 永远显示 3/5 这类永远到不了的进度。
+ * 因此 `total` 排除 `cancelled` 与 `skipped`，`done` 仍只数 `done`；被排除的取消数量用
+ * `cancelled` 单独返回（只统计 `cancelled`，跳过的数量不在契约里）。
+ *
+ * `total === 0` 时 `ratio = 1`（没有要完成的事就是「已达成」；也避免除零 NaN）。
+ * 注意：空计划同样是 `ratio = 1`，与「0/0 当成未开始」的旧口径不同（r65 明确改口径）。
+ */
+export function progressOf(
+  tasks: PlanTask[],
+): { done: number; total: number; ratio: number; cancelled: number } {
+  const cancelled = tasks.filter((task) => task.status === 'cancelled').length
+  const total = tasks.filter((task) => task.status !== 'cancelled' && task.status !== 'skipped').length
   const done = tasks.filter((task) => task.status === 'done').length
-  return { done, total, ratio: done / total }
+  return { done, total, ratio: total === 0 ? 1 : done / total, cancelled }
 }
 
 /** 指纹入参：PlanTask 与 PlanDraftTask 都能直接传（可选字段缺省按空处理）。 */

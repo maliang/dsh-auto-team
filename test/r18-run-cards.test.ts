@@ -601,6 +601,6 @@ test('RunSwitcher.tsx 不做数字/时间格式化（只贴投影）', () => {
   }
   // 卡内文案只来自投影字段：组件不许自己拼 meta / 标题。
   // （t11：正文贴紧凑全文 `cardMetaText`，`title` 放历史列表的完整 `metaText`）
-  assert.match(code, /<span data-active-run-meta[^>]*title=\{row\.metaText\}>\{row\.cardMetaText\}<\/span>/)
+  assert.match(code, /<span data-active-run-meta[^>]*title=\{row\.metaTitle \?\? row\.metaText\}>\{row\.cardMetaText\}<\/span>/)
   assert.match(code, /data-active-run-title data-title-source=\{row\.titleSource\}/)
 })

@@ -31,6 +31,7 @@ import type {
 } from '../shared/types.ts'
 import { TASK_STATUS_LABELS } from '../shared/task-actions.ts'
 import { DEFAULT_MAX_CONCURRENT, MAX_CONCURRENT_LIMIT, TRIGGER_KINDS, TRIGGER_LOG_LIMIT } from './config.ts'
+import { settleUnreachable } from './plan/graph.ts'
 
 /**
  * 运行列表的一行：定义单点在 `shared/types.ts`（`LibraryView.runs` 也是它）。
@@ -359,20 +360,37 @@ export function reconcileStalePlans(
   for (const summary of store.list()) {
     const state = store.load(summary.runId)
     if (state === null) continue
-    if (!STALE_CANDIDATE_STATUSES.has(state.plan.status)) continue
+    const lastActivityAt = lastActivityAtOf(state)
+    // r65：先做级联终结 —— 「上游已取消/跳过、下游永久 blocked」是历史脏 run 的形态，
+    // 自愈必须在判定之前（否则这些任务既不是残留候选的形态、也没人能再派发它们）。
+    const settled = settleUnreachable(state.plan.tasks, lastActivityAt)
+    const healed = settled.changed === 0 ? state : { ...state, plan: { ...state.plan, tasks: settled.tasks } }
+    const live = options.hasLiveMembers?.(state.plan.runId) === true
     // r37：**用户显式暂停的计划不许被自动收口推翻** —— 有 `pause` 记录的 paused 是「等用户继续」，
     // 不是残留。只有「状态是 paused 但没有 pause 记录」的遗留账才仍可被收口（旧文件兼容）。
-    if (state.plan.status === 'paused' && state.pause !== undefined) continue
-    if (state.finishedAt !== undefined) continue
-    if (state.termination !== undefined) continue
-    if (options.hasLiveMembers?.(state.plan.runId) === true) continue
-    const lastActivityAt = lastActivityAtOf(state)
-    if (lastActivityAt >= now - staleMs) continue
-    const cancelled = cancelResidualTasks(state, lastActivityAt, STALE_PLAN_REASON)
+    const staleCandidate =
+      STALE_CANDIDATE_STATUSES.has(state.plan.status) &&
+      !(state.plan.status === 'paused' && state.pause !== undefined) &&
+      state.finishedAt === undefined &&
+      state.termination === undefined &&
+      !live
+    if (!staleCandidate || lastActivityAt >= now - staleMs) {
+      // 非残留：只落自愈结果，其余字节不动（`changed === 0` 时连 save 都不调 → 幂等）。
+      // 有存活成员时不写：那次写盘会覆盖成员正在推进的状态（启动期本不该有成员，保守兜住）。
+      if (settled.changed > 0 && !live) {
+        try {
+          store.save(healed)
+        } catch {
+          // 自愈是尽力而为：写失败留给下一次启动，绝不阻断其余 run 的对账。
+        }
+      }
+      continue
+    }
+    const cancelled = cancelResidualTasks(healed, lastActivityAt, STALE_PLAN_REASON)
     try {
       store.save({
-        ...state,
-        plan: { ...state.plan, status: 'terminated', tasks: cancelled.tasks },
+        ...healed,
+        plan: { ...healed.plan, status: 'terminated', tasks: cancelled.tasks },
         finishedAt: lastActivityAt,
         termination: { kind: 'stale', reason: STALE_PLAN_REASON },
       })
@@ -407,9 +425,14 @@ export function repairClosedRuns(
       if (!PLAN_TERMINAL_STATUSES.has(state.plan.status)) continue
       const finishedAt = finishedAtOf(state) ?? lastActivityAtOf(state)
       const reason = state.termination?.reason ?? CLOSED_RUN_FALLBACK_REASON
-      const cancelled = cancelResidualTasks(state, finishedAt, reason)
-      if (cancelled.changed === 0) continue
-      store.save({ ...state, plan: { ...state.plan, tasks: cancelled.tasks } })
+      // r65：判定前先级联终结 —— 已收口 run 里「上游已取消 → 下游永久 blocked」的任务
+      // 记成 cancelledBy='upstream'（原因可追溯），其余残留任务照旧按收口口径记 'stale'。
+      // 两者都幂等：无变化时不写盘。
+      const settled = settleUnreachable(state.plan.tasks, finishedAt)
+      const healed = settled.changed === 0 ? state : { ...state, plan: { ...state.plan, tasks: settled.tasks } }
+      const cancelled = cancelResidualTasks(healed, finishedAt, reason)
+      if (cancelled.changed === 0 && settled.changed === 0) continue
+      store.save({ ...healed, plan: { ...healed.plan, tasks: cancelled.tasks } })
       repaired.push(state.plan.runId)
     } catch (error) {
       options.onWarn?.(
@@ -1489,7 +1512,10 @@ function normalizeTask(raw: unknown): PlanTask | null {
   if (cancelReason !== '') task.cancelReason = cancelReason
   else delete task.cancelReason
   const cancelledBy =
-    raw.cancelledBy === 'revision' || raw.cancelledBy === 'user' || raw.cancelledBy === 'stale'
+    raw.cancelledBy === 'revision' ||
+    raw.cancelledBy === 'user' ||
+    raw.cancelledBy === 'stale' ||
+    raw.cancelledBy === 'upstream'
       ? raw.cancelledBy
       : undefined
   if (cancelledBy !== undefined) task.cancelledBy = cancelledBy

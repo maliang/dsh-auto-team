@@ -24,6 +24,8 @@ import type {
   UsageMetric,
 } from '../../shared/types.ts'
 import {
+  cancelledNoteOf,
+  completedTotalOf,
   durationTextOf,
   durationTitleOf,
   formatStamp,
@@ -55,6 +57,11 @@ export interface RunRowView {
   titleTitle?: string
   /** 次行：开始 / 结束时间戳与任务数。 */
   metaText: string
+  /**
+   * r65：次行的悬停全文。`metaText` 放不下「另有 N 个任务已取消，不计入总数」这句解释
+   * （196px 宽度预算），所以解释只进 title；缺席时调用方回退到 `metaText`。
+   */
+  metaTitle?: string
   statusText: string
   statusTone: BadgeTone
   statusIcon: string
@@ -84,6 +91,7 @@ function rowOf(input: {
   titleSource?: 'goal' | 'fallback'
   titleTitle?: string
   metaText: string
+  metaTitle?: string
   status: string
   /** r18b t7：计划行传 `runStageBadge()`；不传则沿用任务/成员态映射（既有调用方零变化）。 */
   badge?: Badge
@@ -121,6 +129,7 @@ function rowOf(input: {
     active: input.active,
   }
   if (input.titleTitle !== undefined) view.titleTitle = input.titleTitle
+  if (input.metaTitle !== undefined) view.metaTitle = input.metaTitle
   if (input.statusTitle !== undefined) view.statusTitle = input.statusTitle
   // r21：终止原因只透传宿主字段（历史 / 当前 run 同口径），空串不落成占位。
   if (input.terminationText !== undefined && input.terminationText.trim() !== '') {
@@ -235,13 +244,19 @@ export function runSummaryRowOf(
   const end = live ? '进行中' : formatStamp(run.finishedAt)
   // r61：宿主真源优先（逐字透传 text/state/reason）；只有旧快照缺 `duration` 才回落派生。
   const duration = run.duration ?? historyDurationOf(run, now)
+  const cancelled = run.cancelled
+  // r65：分母排除已取消任务（用户口径：取消的不算要完成的总数）；旧数据缺省时退回原始任务数。
+  const progressTotal = completedTotalOf(run.tasks, cancelled)
+  const progressText = `任务 ${run.done}/${progressTotal}`
+  const progressNote = cancelledNoteOf(cancelled)
   // r26：历史行 / 顶部 run 卡共用同一个阶段判定（计数由宿主补齐，旧数据缺省时保持 undefined）。
   const stage = runStageOf({
     planStatus: run.status,
-    total: run.tasks,
+    total: progressTotal,
     done: run.done,
     ...(run.running !== undefined ? { running: run.running } : {}),
     ...(run.failed !== undefined ? { failed: run.failed } : {}),
+    ...(cancelled !== undefined ? { cancelled } : {}),
     ...(run.interrupted !== undefined ? { interrupted: run.interrupted } : {}),
     ...(run.members !== undefined ? { members: run.members } : {}),
     ...(run.terminationReason !== undefined ? { terminationReason: run.terminationReason } : {}),
@@ -250,12 +265,15 @@ export function runSummaryRowOf(
   // 用户 2026-11-13：残留判定再收一道 —— 宿主存活成员数优先，宿主没给（旧快照 /
   // 读失败）才用该 run 的成员快照兜底；两路都拿不到就是「无法确认」，不提示。
   const liveMembers = run.liveMembers ?? liveMembersOfSnapshot(members)
+  const metaText = `开始 ${start} · 结束 ${end} · ${progressText}`
   return rowOf({
     runId: run.runId,
     title: goal.text,
     titleSource: goal.source,
     titleTitle: goal.title,
-    metaText: `开始 ${start} · 结束 ${end} · 任务 ${run.done}/${run.tasks}`,
+    metaText,
+    // r65：「取消的不算总数」这句解释放不下次行，进 title（否则用户会把 39/39 当成丢任务）。
+    ...(progressNote === '' ? {} : { metaTitle: `${metaText} · ${progressNote}` }),
     status: run.status,
     badge: runStageBadge(stage),
     ...(stage.detail !== undefined ? { statusTitle: stage.detail } : {}),
@@ -292,6 +310,8 @@ export function projectRunRowOf(run: ProjectRunSummaryView): RunRowView {
     title: goal.text,
     titleSource: goal.source,
     titleTitle: goal.title,
+    // r65：`ProjectRunSummaryView` 还没投影 cancelled → 分母只能是原始任务数（旧口径），
+    // 不在这里猜「应该减掉几个」。
     metaText: `开始 ${start} · 结束 ${end} · 任务 ${run.done}/${run.tasks}`,
     status: run.planStatus,
     badge: runStageBadge(stage),

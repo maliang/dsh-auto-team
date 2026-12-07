@@ -55,6 +55,9 @@ export function TaskOverview(props: TaskOverviewProps): React.ReactElement {
           total={overview.total}
           size={PROGRESS_RING_SIZE}
           dashOffset={overview.dashOffset}
+          text={overview.text}
+          ariaLabel={overview.ariaLabel}
+          {...(overview.title === undefined ? {} : { title: overview.title })}
         />
       </div>
       <div data-overview-list>

@@ -126,7 +126,7 @@ function cardOf(
       {/* ② meta 行：卡内贴**紧凑全文**（`cardMetaText`：`13:35:00 起 · 进行中 · 任务 0/1`），
           完整的历史文案（`开始 … · 结束 … · 任务 d/t`）仍放 `title`，悬停可看原始全文。
           t11：历史长文案在 196px 内容宽里会被省略号截断，任务数直接看不到。 */}
-      <span data-active-run-meta title={row.metaText}>{row.cardMetaText}</span>
+      <span data-active-run-meta title={row.metaTitle ?? row.metaText}>{row.cardMetaText}</span>
       {row.usageMetrics.length > 0 ? (
         // ③ token 六项：3 列 × 2 行，每格 label 在上、value 在下（t10：不省略、不截断）。
         //    标签与数值都来自宿主下发的 `UsageMetric`（顺序即数组顺序），

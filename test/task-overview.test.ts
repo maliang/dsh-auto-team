@@ -116,7 +116,9 @@ test('taskOverviewOf：13 种 TaskStatus 的分子与分组（只有 done 进已
     assert.equal(overview.done, completed ? 1 : 0, `${status} 的分子口径错误`)
     assert.equal(overview.groups.done.length, completed ? 1 : 0, `${status} 落错分组`)
     assert.equal(overview.groups.open.length, completed ? 0 : 1, `${status} 落错分组`)
-    assert.equal(overview.text, completed ? '1/1' : '0/1')
+    const expectedText =
+      status === 'done' ? '1/1' : status === 'cancelled' ? '取消 1' : status === 'skipped' ? '0/0' : '0/1'
+    assert.equal(overview.text, expectedText, `${status} 的圆心文本口径错误`)
   }
   // cancelled / skipped 是终态但不是完成：按 r18b 全量口径留在未完成组
   const both = taskOverviewOf([overviewTask('t1', 'cancelled'), overviewTask('t2', 'skipped')])

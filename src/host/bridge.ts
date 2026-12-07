@@ -119,7 +119,7 @@ import {
 import type { MemoryRoots } from './memory/repo.ts'
 import { normalizeWorkspace, projectArtifactsDir, projectMemoryDir } from './paths.ts'
 import { emptyAcceptanceError } from './plan/acceptance.ts'
-import { blockedTasks, depSatisfied, readyTasks } from './plan/graph.ts'
+import { blockedTasks, depSatisfied, readyTasks, settleUnreachable } from './plan/graph.ts'
 import { progressOf, revisePlan, type RevisionInput, type RevisionResult } from './plan/plan.ts'
 import { deriveScopeLocks } from './plan/scope.ts'
 import { BUILTIN_SKILLS } from './roles/builtin.ts'
@@ -967,9 +967,14 @@ export function createBridge(deps: BridgeDeps): Bridge {
       ),
     }
     for (const task of revised.cancelled) {
-      for (const child of downstreamOf(state, task.id)) {
+      // r65：判据必须读**修订后**的 `next.plan.tasks` —— 旧实现读修订前的 `state`，
+      // 于是「刚被本次修订取消」的下游在旧快照里还是 blocked，被这个循环改回 blocked，
+      // 把 cancelledBy='revision' 覆盖掉（真机 run-mxcqnyyi-mqz.json 的 t6–t9 就是这样丢的）。
+      // 已决任务一律跳过：绝不把 done/failed/cancelled/skipped/interrupted 降级成 blocked。
+      const children = next.plan.tasks.filter((item) => item.dependsOn.includes(task.id))
+      for (const child of children) {
+        if (isTerminalTaskStatus(child.status)) continue
         if (child.status === 'running' || child.status === 'gate') continue
-        if (child.status === 'done' || child.status === 'cancelled' || child.status === 'skipped') continue
         next = withTask(next, child.id, (item) => ({
           ...item,
           status: 'blocked' as const,
@@ -1091,6 +1096,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
     // 修订把最后一批任务也作废时，run 必须收口：否则面板会永远显示一个「在跑」的空 plan。
     // 结束时刻与终止原因同一次落盘（r20 口径：finishedAt 是唯一结束时刻，终态不允许缺）。
+    // r65：先做级联终结 —— 上游被作废后「已无路可走」的 blocked 下游必须一并作废，
+    // 否则它们既不会被派发、也不在下面的结清集合里，run 永远收不了口。
+    const unreachable = settleUnreachable(finalState.plan.tasks, at)
+    if (unreachable.changed > 0) {
+      finalState = { ...finalState, plan: { ...finalState.plan, tasks: unreachable.tasks } }
+    }
     const settled = new Set(['done', 'failed', 'cancelled', 'skipped'])
     const allSettled =
       finalState.plan.tasks.length > 0 && finalState.plan.tasks.every((task) => settled.has(task.status))
@@ -1587,23 +1598,38 @@ export function createBridge(deps: BridgeDeps): Bridge {
    *
    * - `running` = running + gate 任务数（与并发视图同一口径，见 `concurrencyOf`）；
    * - `failed` / `interrupted` = 对应终态任务数（每个 interrupted 任务对应一个可续聊成员）；
+   * - `cancelled` = 已取消任务数（含被级联终结的），与 `progressOf` 的进度口径同义：
+   *   取消/跳过不计入要完成的总数，所以这部分数量单独投影，供面板解释「为什么 5 条只算 3 条」；
    * - `members` = 非 retired 的绑定数（成员已退出但绑定保留，不算在跑）。
    *
-   * 返回 `undefined` 只表示「还没有 run」，不表示这些数字不可得；有 state 时四个数
+   * 返回 `undefined` 只表示「还没有 run」，不表示这些数字不可得；有 state 时基础四项
    * 都是从真实任务/绑定数出来的（0 是合法事实）。不落盘，每次读取现算。
+   *
+   * `cancelled` 的「缺即无」：只在 >0 时写，不与 running/failed/interrupted/members 一样补 0。
+   * 理由：前四项是阶段判定的必需输入（缺席会被读成「不可得」），`cancelled` 只用于解释进度
+   * 分母，没有取消任务时缺省就等价于 0；历史行 `RunSummary` 共用同一派生点，两边不会分叉。
    */
   function runStageCountsOf(state: RunState | null): RunStageCounts | undefined {
     if (state === null) return undefined
     let running = 0
     let failed = 0
     let interrupted = 0
+    let cancelled = 0
+    // 单次遍历顺手计 cancelled：不为它多跑一遍任务数组。
     for (const task of state.plan.tasks) {
       if (task.status === 'running' || task.status === 'gate') running += 1
       else if (task.status === 'failed') failed += 1
       else if (task.status === 'interrupted') interrupted += 1
+      else if (task.status === 'cancelled') cancelled += 1
     }
     const members = state.bindings.filter((binding) => binding.retired !== true).length
-    return { running, failed, interrupted, members }
+    return {
+      running,
+      failed,
+      interrupted,
+      members,
+      ...(cancelled > 0 ? { cancelled } : {}),
+    }
   }
 
   function concurrencyOf(state: RunState | null): PanelSnapshot['concurrency'] {
@@ -1865,7 +1891,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         .slice(0, HISTORY_PAGE_SIZE)
         .map((run) => {
           // r26：阶段判定计数从 RunState 现算（落盘只保留原始事实，不新增字段）。
-          // 读盘失败时四项计数与 bindings 一起缺席 —— 宁可显示「不可得」，
+          // 读盘失败时阶段计数与 bindings 一起缺席 —— 宁可显示「不可得」，
           // 也不拿 0 冒充「没有失败/没有成员」。
           let counts: RunStageCounts | undefined
           let bindings: RunState['bindings'] | null = null
@@ -1891,6 +1917,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
             bindings,
             run: {
               ...run,
+              // 与快照 `runCounts` 共用 `runStageCountsOf`：cancelled 随 counts 一起投影，
+              // 仅在 >0 时出现（历史字段保持「缺即无」，客户端不得把缺席补成 0 去解释进度）。
               ...(counts === undefined ? {} : counts),
               usage: usageCellOf(run.usageTotals, HISTORY_USAGE_REASON),
               ...(duration === undefined ? {} : { duration }),

@@ -138,7 +138,7 @@ test('胶囊：失败与中断优先冒头（坏消息在前）', () => {
 test('胶囊：全部通过是 done', () => {
   const cap = capsuleOf(true, snapshotOf({ tasks: [taskOf('t1', 'done'), taskOf('t2', 'done')], members: [memberOf('m1', 'done')] }))
   assert.equal(cap.tone, 'done')
-  assert.equal(cap.text, '已完成 · 2 任务')
+  assert.equal(cap.text, '已完成 · 2/2')
 })
 
 test('胶囊：取消/终止/暂停都要说出来，不能显示成"运行中"', () => {
@@ -152,7 +152,7 @@ test('胶囊：取消/终止/暂停都要说出来，不能显示成"运行中"'
 test('胶囊：宿主把正常收口也落成 terminated —— 全部 done 且无终止原因时说「已完成」', () => {
   const tasks = [taskOf('t1', 'done'), taskOf('t2', 'done')]
   const completed = capsuleOf(true, snapshotOf({ tasks, planStatus: 'terminated' }))
-  assert.equal(completed.text, '已完成 · 2 任务')
+  assert.equal(completed.text, '已完成 · 2/2')
   assert.equal(completed.tone, 'done')
 
   const terminated = capsuleOf(
@@ -460,7 +460,7 @@ test('端到端：计划→派发→门禁→失败→返工→重跑→全绿�
     tasks: [taskOf('t1', 'done'), taskOf('t2', 'done')],
     members: [memberOf('m1', 'done'), memberOf('m2', 'done')],
   })
-  assert.equal(done.cap.text, '已完成 · 2 任务')
+  assert.equal(done.cap.text, '已完成 · 2/2')
   assert.equal(done.cap.tone, 'done')
 
   // 整个流程的胶囊文案互不相同（没有两态混成一句话）

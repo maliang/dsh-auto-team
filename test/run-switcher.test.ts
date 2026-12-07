@@ -380,7 +380,7 @@ test('RunSwitcher.tsx：run 行钩子齐全，旧卡片/返回按钮/切换器�
   assert.match(source, /onClick=\{\(\) => pick\(row\.runId\)\}/)
   assert.match(source, /view\.rows\.map\(/)
   // t11：卡内贴紧凑全文，完整历史文案只放 title（组件零格式化，不自己拼）。
-  assert.match(source, /title=\{row\.metaText\}>\{row\.cardMetaText\}/)
+  assert.match(source, /title=\{row\.metaTitle \?\? row\.metaText\}>\{row\.cardMetaText\}/)
   // 组件零格式化：数字/时间文本只能来自投影。
   assert.doesNotMatch(source, /toLocaleString|Intl\.NumberFormat|toFixed|padStart/)
   assert.doesNotMatch(source, /小时|分钟/)

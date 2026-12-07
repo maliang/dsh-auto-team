@@ -519,7 +519,13 @@ export function capsuleOf(enabled: boolean, snapshot: PanelSnapshot | null | und
   const failed = tasks.filter((task) => task.status === 'failed').length
   const interrupted = members.filter((member) => member.status === 'interrupted').length
   const running = countRunning(tasks)
-  const done = tasks.filter((task) => task.status === 'done').length
+  // r65：胶囊的 `x/N` 与阶段判定共用客户端唯一聚合口径（取消/跳过不进分母）。
+  const progress = runProgressOf(tasks)
+  const done = progress.done
+  const total = progress.total
+  const cancelled = snapshot.runCounts?.cancelled ?? progress.cancelled
+  const doneText = `已完成 · ${done}/${total}${cancelled > 0 ? ` · 取消 ${cancelled}` : ''}`
+  const doneTitle = cancelled > 0 ? `另有 ${cancelled} 个任务已取消，不计入总数` : undefined
   const limit = extras.concurrency.limit
   // r26：胶囊也读同一个阶段判定 —— 但只有「计划就绪」这条规则并入本函数
   // （其余分支与判定表 5/6/7/9 条同文案，且胶囊额外带并发上限，保持现状不另造一套）。
@@ -527,10 +533,11 @@ export function capsuleOf(enabled: boolean, snapshot: PanelSnapshot | null | und
     // 快照没有计划态字段时，只要已经有任务就说明计划存在（旧宿主快照），按 draft 参与判定；
     // 零任务则保持 undefined → 规则 1「未启用」不会误伤「待派发」的既有文案。
     planStatus: snapshot.planStatus ?? (tasks.length > 0 ? 'draft' : undefined),
-    total: tasks.length,
+    total,
     done,
     running,
     failed,
+    cancelled,
     interrupted,
     members: members.length,
     ...(snapshot.terminationReason !== undefined && snapshot.terminationReason.trim() !== ''
@@ -538,15 +545,21 @@ export function capsuleOf(enabled: boolean, snapshot: PanelSnapshot | null | und
       : {}),
   })
 
-  if (stage.key === 'completed') return { tone: 'done', text: `已完成 · ${tasks.length} 任务` }
+  if (stage.key === 'completed') {
+    return { tone: 'done', text: doneText, ...(doneTitle === undefined ? {} : { title: doneTitle }) }
+  }
+  // r65：全部取消的 run 有自己的一支（「已结清 · 全部取消（N）」），不再是 0/0。
+  if (stage.key === 'abandoned') {
+    return { tone: 'idle', text: stage.label, ...(stage.detail === undefined ? {} : { title: stage.detail }) }
+  }
   if (snapshot.planStatus === 'cancelled') return { tone: 'idle', text: '已取消' }
   if (snapshot.planStatus === 'terminated') return { tone: 'idle', text: '已终止' }
   if (snapshot.planStatus === 'paused') return { tone: 'idle', text: '已暂停' }
   if (failed > 0) return { tone: 'fail', text: `有失败 · ${failed}` }
   if (interrupted > 0) return { tone: 'fail', text: `已中断 · ${interrupted}` }
   if (running > 0) return { tone: 'run', text: `运行中 ${running}/${limit}` }
-  if (tasks.length > 0 && done === tasks.length) {
-    return { tone: 'done', text: `已完成 · ${tasks.length} 任务` }
+  if (total > 0 && done === total) {
+    return { tone: 'done', text: doneText, ...(doneTitle === undefined ? {} : { title: doneTitle }) }
   }
   // AC-30：计划已生成但**一个成员都还没创建** —— 这是「先计划、后派发」的可视证据。
   // r26：必须同时满足判定表第 10 条（零成员 **且** 一个都没完成），draft + 部分完成
@@ -558,7 +571,7 @@ export function capsuleOf(enabled: boolean, snapshot: PanelSnapshot | null | und
   if (snapshot.planStatus === 'dispatching') {
     return { tone: 'run', text: `派发中 · ${members.length}/${limit}` }
   }
-  return { tone: 'idle', text: `进行中 · ${done}/${tasks.length}` }
+  return { tone: 'idle', text: `进行中 · ${done}/${total}` }
 }
 
 /* ────────────────────────── 动作与回执 ────────────────────────── */
@@ -763,12 +776,71 @@ const TASK_PROGRESS: Record<TaskStatus, { tone: ProgressTone; percent: number }>
   interrupted: { tone: 'bad', percent: 0 },
 }
 
-/** 单条任务的展示态：状态 / 中文标签 / 颜色 / 进度百分比（缺状态一律按 pending 兜底）。 */
+/**
+ * 单条任务的展示态：状态 / 中文标签 / 颜色 / 进度百分比（缺状态一律按 pending 兜底）。
+ *
+ * **不负责 run 级计数** —— 「这个 run 完成了几条」走 {@link runProgressOf}（同文件、同一口径），
+ * 两个名字刻意分开：本函数只回答「这一行长什么样」，聚合口径只有一处实现。
+ */
 export function progressOf(task: { status?: unknown }): TaskProgress {
   const raw = (task as { status?: unknown } | null | undefined)?.status
   const status = typeof raw === 'string' && raw in TASK_PROGRESS ? (raw as TaskStatus) : 'pending'
   const row = TASK_PROGRESS[status]
   return { status, label: statusBadge(status).text, tone: row.tone, percent: row.percent }
+}
+
+/**
+ * r65：run 级进度（客户端**唯一一份**聚合口径）。
+ *
+ * 与宿主 `src/host/plan/plan.ts#progressOf` 逐字对齐：`total` 排除 `cancelled`/`skipped`
+ * （取消/跳过 = 承认这件事不需要做，留在分母里会让「只剩取消的活」的 run 永远到不了 100%），
+ * `done` 仍只数 `done`，`cancelled` 单独返回供界面解释「为什么 46 条只算 39 条」，
+ * `ratio = total === 0 ? 1 : done / total`（没有要做的事就是已达成，也避免除零）。
+ *
+ * 宿主算出的 `snapshot.runCounts` / `RunSummary` 是权威值；本函数只在旧数据没有这层投影时
+ * **精确派生**（数真实任务状态，不拿 0 猜）。两份口径一旦分叉，页头进度条就会永远停在 39/46。
+ */
+export interface RunProgress {
+  done: number
+  total: number
+  ratio: number
+  cancelled: number
+}
+
+export function runProgressOf(tasks: readonly { status?: unknown }[] | undefined): RunProgress {
+  const list: readonly { status?: unknown }[] = Array.isArray(tasks) ? tasks : []
+  let done = 0
+  let cancelled = 0
+  let total = 0
+  for (const task of list) {
+    const status = (task as { status?: unknown } | null | undefined)?.status
+    if (status === 'cancelled') cancelled += 1
+    // 取消与跳过不计入要完成的总数（宿主同口径）。
+    if (status === 'cancelled' || status === 'skipped') continue
+    total += 1
+    if (status === 'done') done += 1
+  }
+  return { done, total, ratio: total === 0 ? 1 : done / total, cancelled }
+}
+
+/**
+ * 口径一致性断言（纯函数、不吞错）：逐字段比对客户端与宿主算出的
+ * `{done,total,ratio,cancelled}`，返回不一致的字段说明；空数组 = 完全一致。
+ *
+ * 存在的理由：client 与 host 之间零 import，源码里无法互调；这是在不越界的前提下把
+ * 「两份口径不许再分叉」写成**可执行断言**的唯一形状。测试侧用法：
+ * `assert.deepEqual(progressParityGaps(runProgressOf(tasks), progressOf(tasks)), [])`。
+ */
+export function progressParityGaps(
+  client: RunProgress,
+  host: { done: number; total: number; ratio: number; cancelled: number },
+): string[] {
+  const gaps: string[] = []
+  const keys = ['done', 'total', 'ratio', 'cancelled'] as const
+  for (const key of keys) {
+    if (client[key] !== host[key]) gaps.push(`${key}：客户端 ${client[key]} ≠ 宿主 ${host[key]}`)
+  }
+  return gaps
 }
 
 /* ─────────────────────── 计划状态中文（AC-14 页头 chip） ─────────────────────── */
@@ -824,6 +896,8 @@ export type RunStageKey =
   | 'cancelled'
   /** 正常收口：计划终止且全部任务已完成、没有终止原因（不是人为中止）。 */
   | 'completed'
+  /** r65：计划已结清但**全部任务都被取消**（没有要完成的事，不能显示成「已完成 0/0」）。 */
+  | 'abandoned'
   | 'terminated'
   | 'paused'
   | 'failed'
@@ -841,6 +915,7 @@ export type RunStageKey =
  */
 export interface RunStageInput {
   planStatus?: PlanStatus
+  /** 要完成的任务数（取消/跳过**已排除**，宿主口径；旧数据可能仍是全量）。 */
   total?: number
   done?: number
   running?: number
@@ -854,6 +929,13 @@ export interface RunStageInput {
   failed?: number
   interrupted?: number
   members?: number
+  /**
+   * r65：已取消任务数（宿主 `RunStageCounts.cancelled` / `RunSummary.cancelled`）。
+   *
+   * 缺省 = 旧数据没有这层投影 → **不当 0 用**：标签不追加「取消 N」、detail 也不写
+   * 「另有 N 个已取消」，绝不把「不知道」说成「没有取消」。
+   */
+  cancelled?: number
   terminationReason?: string
   finishedAt?: number
 }
@@ -871,6 +953,7 @@ const RUN_STAGE_ICON: Record<RunStageKey, string> = {
   disabled: '·',
   cancelled: '⊘',
   completed: '✓',
+  abandoned: '⊘',
   terminated: '■',
   paused: '⏸',
   failed: '✕',
@@ -891,13 +974,42 @@ function stageCountOf(value: unknown): number | undefined {
 }
 
 /**
+ * r65：被取消任务的补充说明（`cancelled` 缺省 = 旧数据不可得 → 不写这句话）。
+ *
+ * 拼进阶段 detail / title，回答「为什么分母比任务条数少」—— 这是用户最容易误读的一处。
+ * 导出给历史行 / 左栏卡片 / 页头胶囊的 `title` 复用（同一句话只有这一处出处）。
+ */
+export function cancelledNoteOf(cancelled: number | undefined): string {
+  return cancelled !== undefined && cancelled > 0
+    ? `另有 ${cancelled} 个任务已取消，不计入总数`
+    : ''
+}
+
+/** r65：`done/total` 的新分母（排除已取消任务；缺省 = 旧数据，退回原始任务数）。 */
+export function completedTotalOf(tasks: number, cancelled: number | undefined): number {
+  const excluded = cancelled !== undefined && cancelled > 0 ? cancelled : 0
+  return Math.max(0, tasks - excluded)
+}
+
+/** 把补充说明接到一句人话后面：空说明就原样返回，不留下多余标点。 */
+function withCancelledNote(detail: string, cancelled: number | undefined): string {
+  const note = cancelledNoteOf(cancelled)
+  return note === '' ? detail : `${detail}；${note}`
+}
+
+/**
  * 计划 goal 里的阶段判定表（r26）：**唯一**的阶段判定实现。
  *
  * 优先级从高到低，先命中先返回：
- *  1 无计划 → 未启用；2 已取消；3 已完成（terminated + 全部 done + 无原因）；
+ *  1 无计划 → 未启用；2 已取消；3 已结清且全部取消 → 全部取消（r65）；
+ *  3 已完成（terminated + 全部 done + 无失败 + 无原因）；
  *  3b 已终止（detail 取终止原因）；4 已暂停；
  *  5 有失败；6 已中断；7 执行中；8 有待验收（r42）；9 任务全部结束但计划未收口 → 待收口；
  *  10 派发中；11 计划就绪（total>0 && 零成员 && done===0）；12 待派发。
+ *
+ * r65：`total` 是**排除取消/跳过**之后要完成的任务数（宿主 `progressOf` 口径），
+ * 所以 39 done / 46 条任务的 run（7 条取消）现在正确判成「已完成 · 39/39 · 取消 7」，
+ * 而不是永远卡在「已终止」。`cancelled` 缺省 = 旧数据不可得，标签与 detail 都不提取消。
  *
  * 「计划就绪」只允许在规则 11 命中时出现 —— 这是 `draft` 不再直接当徽标的机械保证。
  *
@@ -914,6 +1026,7 @@ export function runStageOf(input: RunStageInput): RunStageView {
   const failed = stageCountOf(input.failed)
   const interrupted = stageCountOf(input.interrupted)
   const members = stageCountOf(input.members)
+  const cancelled = stageCountOf(input.cancelled)
   const reason =
     typeof input.terminationReason === 'string' ? input.terminationReason.trim() : ''
   const finishedAt = stageCountOf(input.finishedAt)
@@ -936,21 +1049,46 @@ export function runStageOf(input: RunStageInput): RunStageView {
       detail: reason !== '' ? reason : '计划已取消，不再派发新任务',
     }
   }
-  // 宿主在「全部任务结束」时会把计划落成 terminated（见 dispatch.allSettled），
-  // 于是**成功的 run 与人为终止的 run 是同一个 planStatus**。没有终止原因 + 全部 done
-  // 才叫「已完成」；带原因（stale / 用户取消 / 需求修订）仍是「已终止」。
+  // r65：计划已结清但**全部任务都被取消** —— 没有需要完成的事，不能显示成「已完成 0/0」。
+  // 有终止原因时仍走下面的「已终止」（原因比「全没了」更该先被用户看到）。
   if (
     planStatus === 'terminated' &&
     reason === '' &&
+    total === 0 &&
+    cancelled !== undefined &&
+    cancelled > 0
+  ) {
+    return {
+      key: 'abandoned',
+      label: `已结清 · 全部取消（${cancelled}）`,
+      tone: 'muted',
+      detail: `${cancelled} 个任务全部被取消，没有需要完成的任务（取消的任务不计入完成总数）`,
+    }
+  }
+  // 宿主在「全部任务结束」时会把计划落成 terminated（见 dispatch.allSettled），
+  // 于是**成功的 run 与人为终止的 run 是同一个 planStatus**。没有终止原因 + 全部 done
+  // 才叫「已完成」；带原因（stale / 用户取消 / 需求修订）仍是「已终止」。
+  // r65：`total` 已排除取消/跳过，所以「有任务被取消、剩下的全做完」也能正常判成已完成；
+  // `failed` 缺省（旧数据没投影）不构成失败证据 —— 不拿 0 反推，但也绝不谎报失败。
+  const noFailure = failed === undefined || failed === 0
+  if (
+    planStatus === 'terminated' &&
+    reason === '' &&
+    noFailure &&
     total !== undefined &&
     total > 0 &&
     done === total
   ) {
+    const cancelledSuffix =
+      cancelled !== undefined && cancelled > 0 ? ` · 取消 ${cancelled}` : ''
     return {
       key: 'completed',
-      label: `已完成 · ${done}/${total}`,
+      label: `已完成 · ${done}/${total}${cancelledSuffix}`,
       tone: 'ok',
-      detail: '全部任务已完成，计划已收口',
+      detail:
+        cancelled !== undefined && cancelled > 0
+          ? `全部 ${total} 个需要完成的任务已完成；取消的任务不计入完成总数（${cancelled} 个已取消）`
+          : '全部任务已完成，计划已收口',
     }
   }
   if (planStatus === 'terminated') {
@@ -958,7 +1096,12 @@ export function runStageOf(input: RunStageInput): RunStageView {
       key: 'terminated',
       label: '已终止',
       tone: 'muted',
-      detail: reason !== '' ? reason : '计划已终止，不再派发新任务',
+      // r65：终止原因原样在前，取消数作为补充说明 —— 两者都要能看见（原因解释「为什么停」，
+      // 取消数解释「剩下的任务去哪了」）。
+      detail: withCancelledNote(
+        reason !== '' ? reason : '计划已终止，不再派发新任务',
+        cancelled,
+      ),
     }
   }
   if (planStatus === 'paused') {
@@ -974,7 +1117,7 @@ export function runStageOf(input: RunStageInput): RunStageView {
       key: 'failed',
       label: `有失败 · ${failed}`,
       tone: 'bad',
-      detail: `${failed} 个任务失败，需要返工或重跑`,
+      detail: withCancelledNote(`${failed} 个任务失败，需要返工或重跑`, cancelled),
     }
   }
   if (interrupted !== undefined && interrupted > 0) {
@@ -982,7 +1125,7 @@ export function runStageOf(input: RunStageInput): RunStageView {
       key: 'interrupted',
       label: `已中断 · ${interrupted}`,
       tone: 'bad',
-      detail: `${interrupted} 个成员已中断，可续聊恢复`,
+      detail: withCancelledNote(`${interrupted} 个成员已中断，可续聊恢复`, cancelled),
     }
   }
   if (running !== undefined && running > 0) {
@@ -990,10 +1133,12 @@ export function runStageOf(input: RunStageInput): RunStageView {
       key: 'running',
       label: total === undefined ? '执行中' : `执行中 · ${done ?? 0}/${total}`,
       tone: 'ok',
-      detail:
+      detail: withCancelledNote(
         total === undefined
           ? `${running} 个任务正在执行`
           : `${total} 个任务已完成 ${done ?? 0} 个，${running} 个正在执行`,
+        cancelled,
+      ),
     }
   }
   // r42 规则 8：门禁已过、等人点头。排在「执行中」之后（还有人在跑时先看进展），
@@ -1012,7 +1157,7 @@ export function runStageOf(input: RunStageInput): RunStageView {
       key: 'closing',
       label: '待收口',
       tone: 'warn',
-      detail: '任务已全部结束，计划尚未收口',
+      detail: withCancelledNote('任务已全部结束，计划尚未收口', cancelled),
     }
   }
   if (planStatus === 'dispatching' || (members !== undefined && members > 0)) {
@@ -1020,10 +1165,12 @@ export function runStageOf(input: RunStageInput): RunStageView {
       key: 'dispatching',
       label: total === undefined ? '派发中' : `派发中 · ${done ?? 0}/${total}`,
       tone: 'ok',
-      detail:
+      detail: withCancelledNote(
         total === undefined
           ? '计划正在把就绪任务派给成员'
           : `计划正在派发：${done ?? 0}/${total} 个任务已结束`,
+        cancelled,
+      ),
     }
   }
   // 规则 11：唯一合法的「计划就绪」。
@@ -1032,17 +1179,19 @@ export function runStageOf(input: RunStageInput): RunStageView {
       key: 'ready',
       label: `计划就绪 · ${total} 任务`,
       tone: 'ok',
-      detail: `${total} 个任务已就绪，还没有派发给成员`,
+      detail: withCancelledNote(`${total} 个任务已就绪，还没有派发给成员`, cancelled),
     }
   }
   return {
     key: 'pending',
     label: '待派发',
     tone: 'muted',
-    detail:
+    detail: withCancelledNote(
       total !== undefined && total > 0
         ? `计划尚未进入派发：${done ?? 0}/${total} 个任务已结束`
         : '计划还没有可派发的任务',
+      cancelled,
+    ),
   }
 }
 
@@ -1066,19 +1215,23 @@ export function stageOfDetail(
   counts: Partial<RunStageInput> = {},
 ): RunStageView {
   const tasks = detail.tasks ?? []
-  const done = tasks.filter((task) => task.status === 'done').length
+  // r65：分母与取消数走客户端唯一的聚合口径（与宿主 `progressOf` 逐字对齐），
+  // 不再用 `tasks.length` —— 那会把已取消任务算成「还没完成的活」。
+  const progress = runProgressOf(tasks)
   const running = tasks.filter((task) => task.status === 'running' || task.status === 'gate').length
   const reviewing = tasks.filter((task) => task.status === 'review').length
   const failed = tasks.filter((task) => task.status === 'failed').length
   return runStageOf({
     ...counts,
     planStatus: detail.planStatus,
-    total: counts.total ?? tasks.length,
-    done: counts.done ?? done,
+    total: counts.total ?? progress.total,
+    done: counts.done ?? progress.done,
     running: counts.running ?? running,
     // r42：宿主 `RunStageCounts` 还没投影这项，按任务态精确数（不是猜）。
     reviewing: counts.reviewing ?? reviewing,
     failed: counts.failed ?? failed,
+    // r65：宿主投影（当前 run 的 `runCounts`）优先；旧数据没有时按任务态精确数。
+    cancelled: counts.cancelled ?? progress.cancelled,
     ...(detail.terminationReason !== undefined
       ? { terminationReason: detail.terminationReason }
       : {}),
@@ -1097,16 +1250,19 @@ export function currentRunStageInputOf(snapshot: PanelSnapshot | null | undefine
   const tasks = snapshot?.tasks ?? []
   const members = snapshot?.members ?? []
   const counts = snapshot?.runCounts ?? {}
-  const done = tasks.filter((task) => task.status === 'done').length
+  // r65：分母走客户端唯一聚合口径（`runProgressOf`，与宿主 `progressOf` 逐字对齐）。
+  // `runCounts` 里**没有** total/done 投影，别去猜宿主给过：分母只能由任务列表精确算出。
+  const progress = runProgressOf(tasks)
   return {
     planStatus: snapshot?.planStatus,
-    total: tasks.length,
-    done,
+    total: progress.total,
+    done: progress.done,
     running:
       counts.running ?? tasks.filter((task) => task.status === 'running' || task.status === 'gate').length,
     // r42：宿主计数投影里还没有 reviewing，从真实任务态数（旧快照没有 review 任务 → 0）。
     reviewing: tasks.filter((task) => task.status === 'review').length,
     failed: counts.failed ?? tasks.filter((task) => task.status === 'failed').length,
+    cancelled: counts.cancelled ?? progress.cancelled,
     interrupted: counts.interrupted ?? members.filter((member) => member.status === 'interrupted').length,
     members: counts.members ?? members.length,
   }
@@ -1769,7 +1925,8 @@ export interface TaskRevisionFacts {
   cancelledAt?: number
   cancelReason?: string
   // r25：与 shared/types.ts 的 PlanTask/TaskDetailView 同步扩 'stale'（计划收口连带终结）。
-  cancelledBy?: 'revision' | 'user' | 'stale'
+  // r65：同步扩 'upstream'（上游已取消/跳过 → 下游依赖永远无法满足，级联作废）。
+  cancelledBy?: 'revision' | 'user' | 'stale' | 'upstream'
   /**
    * r33：宿主算好的「待回执」布尔（当前快照的 `PanelTaskView.awaitingReceipt`）。
    * 旧快照没有这个键时，`awaitingReceiptOf()` 会退回看 `silentFinish` 是否存在。
@@ -1798,6 +1955,13 @@ export interface TaskRevisionFacts {
    * 只有 `status='rework'` 时才会变成可见的「上次派发未送达」行（见 `reworkNoticeOf`）。
    */
   lastDispatchError?: string
+  /**
+   * r65：宿主写下的「这个 blocked 任务在等哪几个任务」（`PlanTask.waitingOn`）。
+   *
+   * 与 `waitReason` 互补：宿主只给了 id 列表时，客户端据此说「等待 t1、t3」而不是干瘪的「阻塞」。
+   * 历史 `TaskDetailView` 没有投影 → 缺席即「没记录」，不按 dependsOn 反推。
+   */
+  waitingOn?: string[]
 }
 
 /* ─────────────────── t46：宿主代跑门禁（与「待回执」互斥） ─────────────────── */
@@ -2118,6 +2282,19 @@ export interface TaskRowView {
    * 与 `awaitingReceipt` 同构：只是附加事实，不改写 badge；文案唯一出处是 `reworkNoticeOf`。
    */
   reworkNotice?: ReworkNoticeView
+  /**
+   * r65：`status='blocked'` 时「在等谁」的一句人话（`waitReason` / `waitingOn` 派生）。
+   *
+   * 只**追加**，不改写 badge 的「阻塞」文案（词表被单测钉死）：行内先看得懂「等谁」，
+   * 再看得懂「什么状态」。非 blocked 一律缺席。
+   */
+  blockedWait?: BlockedWaitView
+  /**
+   * r65：历史脏数据「状态是 blocked、身上却带着取消事实」时显示「曾被取消（原因）」。
+   *
+   * 只读宿主写下的 `cancelledBy`/`cancelledAt`/`cancelReason`，不按状态反推；cancelled 缺席。
+   */
+  cancelHistoryText?: string
 }
 
 /** 修订徽标文案（r21）：宿主只下发事实位，中文在客户端这一处。 */
@@ -2138,14 +2315,74 @@ export function taskRefOf(taskId: string | undefined | null): string {
  * 宿主正常会写 `cancelReason`（如「计划已收口：…」）；旧数据只有 `cancelledBy` 时
  * 卡片仍要能回答「为什么没了」，因此按来源翻成中文。新增来源必须先在这里补文案。
  */
-const CANCEL_BY_REASON: Record<'revision' | 'user' | 'stale', string> = {
+const CANCEL_BY_REASON: Record<'revision' | 'user' | 'stale' | 'upstream', string> = {
   revision: '被需求修订作废',
   user: '队长取消任务',
   stale: '计划已收口，任务随计划一起终结',
+  upstream: '上游已取消，依赖无法满足，任务随之作废',
 }
 
 /** 已取消但宿主既没给原因、也没给来源：如实说明，不伪造理由、不留空白。 */
 export const CANCEL_REASON_UNKNOWN_TEXT = '已取消，宿主未记录原因'
+
+/* ───────────────────── r65：阻塞要说人话（不只写「阻塞」） ───────────────────── */
+
+/** 行内「等待…」文案最多显示多少个字符（按 code point 计；全文进 `title`）。 */
+export const BLOCKED_WAIT_MAX = 24
+
+/** 宿主既没写 `waitReason` 也没写 `waitingOn` 时的兜底：说清「卡在哪」，不装作知道是谁。 */
+export const BLOCKED_WAIT_FALLBACK_TEXT = '等待前置任务（宿主未写明是哪几个）'
+
+/** 阻塞行/详情要展示的一句「在等谁」：`text` 截断上屏，`title` 始终是全文。 */
+export interface BlockedWaitView {
+  text: string
+  title: string
+}
+
+function waitingOnOf(task: TaskCardSource): string[] {
+  const raw = task.waitingOn
+  if (!Array.isArray(raw)) return []
+  return raw.filter((id): id is string => typeof id === 'string' && id.trim() !== '')
+}
+
+/**
+ * r65：`status === 'blocked'` 时必须说清「在等谁」，不允许只给一枚「阻塞」徽标。
+ *
+ * 取值优先级（宿主原文优先，客户端不编造）：
+ *  1. `waitReason`（宿主写明「等待 t2 释放 src/host/bridge.ts」这类完整原因）—— 原样上屏；
+ *  2. `waitingOn`（宿主只给了 id 列表时）→ `等待 t1、t3`；
+ *  3. 两者都缺席 → `BLOCKED_WAIT_FALLBACK_TEXT`（诚实兜底，不留空、不猜）。
+ *
+ * `waitReason` 里已经提到过的 id 不重复追加，避免「等待 t2 … · 等待 t2」这种冗余。
+ * 只有 `blocked` 才产出本视图：其它状态的 `waitReason` 有自己的语义（写域锁等）。
+ */
+export function blockedWaitOf(task: TaskCardSource): BlockedWaitView | undefined {
+  if (task.status !== 'blocked') return undefined
+  const reason = (task.waitReason ?? '').trim()
+  const waiting = waitingOnOf(task)
+  const missing = waiting.filter((id) => !reason.includes(id))
+  const idsText = missing.length > 0 ? `等待 ${missing.join('、')}` : ''
+  const full = reason !== '' ? (idsText === '' ? reason : `${reason} · ${idsText}`) : idsText
+  const title = full !== '' ? full : BLOCKED_WAIT_FALLBACK_TEXT
+  return { text: truncateCodePoints(title, BLOCKED_WAIT_MAX), title }
+}
+
+/**
+ * r65：历史脏数据里「已被取消但状态还写着 blocked」的任务要能看出「曾被取消」。
+ *
+ * 只在**非 cancelled** 状态下产出（cancelled 本身已经有取消原因行，不重复）；
+ * 依据是宿主写下的 `cancelledBy` / `cancelledAt` / `cancelReason` 事实位，不按状态反推。
+ */
+export function cancelHistoryOf(task: TaskCardSource): string | undefined {
+  if (task.status === 'cancelled') return undefined
+  const by = task.cancelledBy
+  const reason = (task.cancelReason ?? '').trim()
+  const hasWhen = typeof task.cancelledAt === 'number' && task.cancelledAt > 0
+  if (by === undefined && reason === '' && !hasWhen) return undefined
+  const why = reason !== '' ? reason : by !== undefined ? CANCEL_BY_REASON[by] : CANCEL_REASON_UNKNOWN_TEXT
+  return `曾被取消（${why}）`
+}
+
 
 export function taskRowOf(task: TaskCardSource, expanded: boolean): TaskRowView {
   const row: TaskRowView = {
@@ -2195,6 +2432,11 @@ export function taskRowOf(task: TaskCardSource, expanded: boolean): TaskRowView 
   // t5：返工为什么没接（与展开区同一份文案）。
   const rowRework = reworkNoticeOf(task)
   if (rowRework !== undefined) row.reworkNotice = rowRework
+  // r65：阻塞要说清「在等谁」；历史脏数据要能看出「曾被取消」。
+  const rowWait = blockedWaitOf(task)
+  if (rowWait !== undefined) row.blockedWait = rowWait
+  const rowCancelHistory = cancelHistoryOf(task)
+  if (rowCancelHistory !== undefined) row.cancelHistoryText = rowCancelHistory
   return row
 }
 
@@ -2214,6 +2456,10 @@ export interface TaskDetailPanelView {
   messageText: string
   attemptsText?: string
   waitReason?: string
+  /** r65：阻塞时 `waitReason` 的全文（行内已截断，详情给 `title` 悬停看全）。 */
+  waitReasonTitle?: string
+  /** r65：状态不是 cancelled 却带着取消事实（历史脏数据）→ 「曾被取消（原因）」。 */
+  cancelHistoryText?: string
   usageReason?: string
   /** provider 时的六项指标（宿主 `details` 透传）；缺失 = 旧数据，只显示合计。 */
   usageMetrics?: UsageMetric[]
@@ -2238,7 +2484,16 @@ export function taskDetailOf(task: TaskCardSource): TaskDetailPanelView {
     messageText: `${task.messageCount} 条直接消息`,
   }
   if (typeof task.attempts === 'number' && task.attempts > 1) panel.attemptsText = `第 ${task.attempts} 次尝试`
-  if (task.waitReason) panel.waitReason = task.waitReason
+  // r65：blocked 说人话 —— 等待面板用 `blockedWaitOf` 的全文（waitReason / waitingOn / 兜底三选一），
+  // 详情不截断（有空间），行内才截断。
+  const blockedWait = blockedWaitOf(task)
+  if (blockedWait !== undefined) {
+    panel.waitReason = blockedWait.title
+    panel.waitReasonTitle = blockedWait.title
+  } else if (task.waitReason) panel.waitReason = task.waitReason
+  // r65：历史脏数据（blocked 身上带 cancelledBy）也要能看出「曾被取消」。
+  const cancelHistory = cancelHistoryOf(task)
+  if (cancelHistory !== undefined) panel.cancelHistoryText = cancelHistory
   if (task.usage.source !== 'provider') panel.usageReason = task.usage.reason ?? '该任务没有可用用量事件'
   else {
     const metrics = usageMetricsOf(task.usage)
@@ -2288,6 +2543,11 @@ export const PROGRESS_RING_CIRCUMFERENCE = 2 * Math.PI * PROGRESS_RING_RADIUS
 export interface TaskOverviewView {
   done: number
   total: number
+  /**
+   * r65：被排除出分母的取消任务数（跳过任务同样不计入 `total`，但不在此列 ——
+   * 用户口径只要求解释「取消的不算总数」）。
+   */
+  cancelled: number
   /** 圆心文本，严格 `done/total`（0 任务 = `0/0`，不写 NaN、不写百分比）。 */
   text: string
   /** 环的无障碍名（`role="img"` 用，读屏不读两个数字拼起来的文本）。 */
@@ -2296,20 +2556,28 @@ export interface TaskOverviewView {
   ratio: number
   /** 传给 `stroke-dashoffset` 的像素值；由本函数算好，组件不做除法（避免两处舍入）。 */
   dashOffset: number
+  /**
+   * r65：`cancelled > 0` 时的悬停解释（「另有 N 个任务已取消，不计入总数」），
+   * 让「46 个任务只显示 39 个」这一现象在界面上有据可查；否则缺席。
+   */
+  title?: string
   groups: { open: TaskRowView[]; done: TaskRowView[] }
 }
 
 /**
- * 任务总览的**唯一**派生点（r14 AC-10 / AC-11；r18b 恢复全量列表）。
+ * 任务总览的**唯一**派生点（r14 AC-10 / AC-11；r18b 恢复全量列表；r65 换新计数口径）。
  *
  * 一次调用同时产出环的比例、圆心文本与两个分组 —— 组件不再自己做除法或二次过滤，
  * 所以「改一个任务 running→done」时环与两组必然同一帧一致（AC-11）。
  *
- * 口径（r18b 按用户要求回滚 r18 的过滤）：
- *  - **环**按**全量**任务算：分子只认 `status === 'done'`，分母是全部任务
- *    （`cancelled`/`skipped` 计入分母、不计入分子，AC-10）；
- *  - **列表也是全量**：`groups.open` = 所有非 done 任务（`cancelled`/`skipped` 同样
- *    留在未完成组，不再被剔除），`groups.done` = 所有 done 任务；两组都保持计划顺序。
+ * 口径（r65 用户要求，与宿主 `src/host/plan/plan.ts:100 progressOf` 逐字一致）：
+ *  - **分子**只认 `status === 'done'`；**分母排除** `cancelled` 与 `skipped`
+ *    （用户口径：取消的任务不算「要完成的总数」，否则「39 done / 46 total」永远到不了 100%）；
+ *  - `ratio = total === 0 ? 0 : done / total`（环的除零退化为空弧；注意宿主 run 级是 1，
+ *    两者语义不同：宿主判「结清」，环画「进度」）；
+ *  - 被排除的取消任务数单列 `cancelled`，`cancelled > 0` 时给 `title` 说明；
+ *  - **列表仍是全量**：`groups.open` = 所有非 done 任务（`cancelled`/`skipped` 留在未完成组，
+ *    用户要能看见并处理它们），`groups.done` = 所有 done 任务；两组都保持计划顺序。
  *
  * 空组的隐藏不在这里做：由 TaskTable 的 grouped 分支按 `rows.length === 0` 过滤
  * （全部完成或没有任务时 open 组为空，因此「全部完成时没有『未完成 · 0』组头」仍然成立）。
@@ -2325,15 +2593,27 @@ export function taskOverviewOf(
     if (task.status === 'done') done.push(row)
     else open.push(row)
   }
-  const total = tasks.length
-  const ratio = total === 0 ? 0 : done.length / total
+  const progress = runProgressOf(tasks)
+  const { done: doneCount, total, cancelled } = progress
+  // 环的除零退化：没有需要完成的任务时画空弧（不是整圈 —— 整圈会被读成 100%）。
+  const ratio = total === 0 ? 0 : doneCount / total
+  // r65：全被取消时圆心不许写「0/0」（会被读成「一个任务都没有」或「还没开始」）。
+  const text = total === 0 && cancelled > 0 ? `取消 ${cancelled}` : `${doneCount}/${total}`
+  const ariaLabel =
+    total === 0 && cancelled > 0
+      ? `已结清：${cancelled} 个任务全部被取消，没有需要完成的任务`
+      : cancelled > 0
+        ? `已完成 ${doneCount} / 共 ${total}，${cancelledNoteOf(cancelled)}`
+        : `已完成 ${doneCount} / 共 ${total}`
   return {
-    done: done.length,
+    done: doneCount,
     total,
-    text: `${done.length}/${total}`,
-    ariaLabel: `已完成 ${done.length} / 共 ${total}`,
+    cancelled,
+    text,
+    ariaLabel,
     ratio,
     dashOffset: PROGRESS_RING_CIRCUMFERENCE * (1 - ratio),
+    ...(cancelled > 0 ? { title: cancelledNoteOf(cancelled) } : {}),
     groups: { open, done },
   }
 }
@@ -3343,6 +3623,10 @@ export function buildTaskDetail(task: PlanTask, parts: TaskDetailContext): TaskC
   if (typeof task.attempts === 'number') detail.attempts = task.attempts
   const waitReason = waitReasonOf(task)
   if (waitReason) detail.waitReason = waitReason
+  // r65：blocked 的「在等哪几个任务」原样带入（`PlanTask.waitingOn`；缺席不按 dependsOn 猜）。
+  if (Array.isArray(task.waitingOn) && task.waitingOn.length > 0) {
+    detail.waitingOn = task.waitingOn.filter((id) => typeof id === 'string' && id.trim() !== '')
+  }
   // r21：快照任务直接把修订/作废事实位带进卡片视图（历史 `TaskDetailView` 没有这些字段）。
   if (typeof task.revisedAt === 'number') detail.revisedAt = task.revisedAt
   if (typeof task.revisionNote === 'string') detail.revisionNote = task.revisionNote

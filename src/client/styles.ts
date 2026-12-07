@@ -2107,6 +2107,12 @@ export const AUTO_TEAM_CSS = `
   overflow-wrap: anywhere;
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
 }
+/* r65：详情里的「取消史」——左侧琥珀虚线提示「这行有取消事实」，文案本身说明原因。 */
+[data-task-detail] [data-cancel-history] {
+  padding-left: 6px;
+  border-left: 2px dashed color-mix(in srgb, var(--dsw-alias-state-warn-primary, currentColor) 45%, transparent);
+  color: var(--dsw-alias-label-tertiary, inherit);
+}
 [data-task-detail] [data-detail-acceptance],
 [data-task-detail] [data-gate-command] {
   display: block;
@@ -5182,6 +5188,43 @@ export const AUTO_TEAM_CSS = `
   border: 1px solid color-mix(in srgb, var(--dsw-alias-state-warn-primary, currentColor) 55%, transparent);
   border-radius: 999px;
   color: var(--dsw-alias-state-warn-primary, currentColor);
+  white-space: nowrap;
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+}
+/* r65：blocked 的「在等谁」——与「等待写域」同为等待语义，但用虚线边区分来源（不是被锁，是依赖没满足）。
+   长文本必须截断（行内没有空间，全文在 title）：省略号 + 允许收缩，320px 下不撑破行。 */
+[data-region="task-list"] [data-task-blocked-wait] {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  height: 16px;
+  padding: 0 5px;
+  border: 1px dashed color-mix(in srgb, var(--dsw-alias-state-warn-primary, currentColor) 45%, transparent);
+  border-radius: 999px;
+  color: var(--dsw-alias-label-secondary, inherit);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+}
+/* r65：历史脏数据「曾被取消」——弱化但可读：不抢主标题，仍能在扫视时看出这行曾经被取消过。 */
+[data-region="task-list"] [data-task-cancel-history] {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  min-width: 0;
+  max-width: 100%;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: var(--dsw-alias-bg-layer-2, color-mix(in srgb, currentColor 6%, transparent));
+  color: var(--dsw-alias-label-tertiary, inherit);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }

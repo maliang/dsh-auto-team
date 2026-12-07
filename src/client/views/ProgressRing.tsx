@@ -31,6 +31,15 @@ export interface ProgressRingProps {
    * 缺省时按 `done/total` 现算 —— 只给独立使用（无总览上下文）的调用方兜底。
    */
   dashOffset?: number
+  /**
+   * r65：圆心文本的**权威来源**（`taskOverviewOf().text`）。缺省时才用 `done/total`：
+   * 全部任务被取消时圆心要写「取消 N」而不是「0/0」，那句话只能由 viewmodel 给。
+   */
+  text?: string
+  /** r65：环的悬停解释（如「另有 N 个任务已取消，不计入总数」）；缺省即无 title。 */
+  title?: string
+  /** r65：无障碍名（`taskOverviewOf().ariaLabel`）；缺省回退到 `已完成 x / 共 y`。 */
+  ariaLabel?: string
 }
 
 /** 圆心半径：viewBox 80 → 40；圆心与 viewBox 必须成对变化，否则弧形会偏离圆心。 */
@@ -42,7 +51,8 @@ export function ProgressRing(props: ProgressRingProps): React.ReactElement {
   const safeDone = Number.isFinite(done) ? done : 0
   const ratio = safeTotal === 0 ? 0 : Math.min(1, Math.max(0, safeDone / safeTotal))
   const dashOffset = props.dashOffset ?? PROGRESS_RING_CIRCUMFERENCE * (1 - ratio)
-  const text = `${safeDone}/${safeTotal}`
+  const text = props.text ?? `${safeDone}/${safeTotal}`
+  const ariaLabel = props.ariaLabel ?? `已完成 ${safeDone} / 共 ${safeTotal}`
   // 两档字号：用属性交给 CSS，避免在 JSX 里写内联 font-size（设计 token 只允许 font 简写）。
   const textTier = text.length <= 5 ? 'short' : 'long'
   return (
@@ -54,7 +64,8 @@ export function ProgressRing(props: ProgressRingProps): React.ReactElement {
       height={size}
       viewBox={`0 0 ${PROGRESS_RING_VIEWBOX} ${PROGRESS_RING_VIEWBOX}`}
       role="img"
-      aria-label={`已完成 ${safeDone} / 共 ${safeTotal}`}
+      aria-label={ariaLabel}
+      {...(props.title === undefined ? {} : { title: props.title })}
     >
       <circle
         data-ring-track

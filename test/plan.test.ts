@@ -66,8 +66,8 @@ test('planFingerprint 与任务顺序无关', () => {
   assert.equal(planFingerprint(a), planFingerprint(b))
 })
 
-test('progressOf 无任务时不产生 NaN', () => {
-  assert.deepEqual(progressOf([]), { done: 0, total: 0, ratio: 0 })
+test('progressOf 无任务时不产生 NaN（r65：空计划 total=0 → ratio=1）', () => {
+  assert.deepEqual(progressOf([]), { done: 0, total: 0, ratio: 1, cancelled: 0 })
 })
 
 test('落点：全局数据根与项目记忆目录', () => {

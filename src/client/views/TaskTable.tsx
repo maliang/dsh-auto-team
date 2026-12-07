@@ -159,6 +159,18 @@ function TaskRow(props: {
               {row.waitScopeText}
             </span>
           ) : null}
+          {row.blockedWait ? (
+            // r65：blocked 不许只显示「阻塞」—— 这里给出「在等谁」（全文进 title）。
+            <span data-task-blocked-wait title={row.blockedWait.title}>
+              {row.blockedWait.text}
+            </span>
+          ) : null}
+          {row.cancelHistoryText ? (
+            // r65：历史脏数据（状态 blocked、身上带取消事实）→ 让人看出「曾被取消」。
+            <span data-task-cancel-history title={row.cancelHistoryText}>
+              {row.cancelHistoryText}
+            </span>
+          ) : null}
         </span>
         <span data-task-line="meta">
           {/* t5：角色标记本身是第二个入口 —— 该行 roleId+taskId 能唯一定位成员。
@@ -285,8 +297,20 @@ function TaskRow(props: {
             ) : null}
             {panel.waitReason ? (
               <>
+                {/* r65：blocked 的等待说明在行内已截断，详情给全文悬停（无 title 时退回原文）。 */}
                 <dt>等待</dt>
-                <dd data-wait-reason>{panel.waitReason}</dd>
+                <dd data-wait-reason title={panel.waitReasonTitle ?? panel.waitReason}>
+                  {panel.waitReason}
+                </dd>
+              </>
+            ) : null}
+            {panel.cancelHistoryText ? (
+              // r65：历史脏数据「已被取消但状态还写着 blocked」—— 让人看出「曾被取消」。
+              <>
+                <dt>取消史</dt>
+                <dd data-cancel-history title={panel.cancelHistoryText}>
+                  {panel.cancelHistoryText}
+                </dd>
               </>
             ) : null}
             {panel.usageReason ? (

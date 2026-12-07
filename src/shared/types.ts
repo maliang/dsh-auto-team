@@ -181,8 +181,11 @@ export interface PlanTask {
   cancelledAt?: number
   /** r21 AC-3：作废原因（宿主生成或队长填写，面板原样展示，绝不写空话）。 */
   cancelReason?: string
-  /** r21 AC-3 / r25：作废来源 —— revision = 被需求修订作废；user = 用户手动取消；stale = 计划收口时连带终结。 */
-  cancelledBy?: 'revision' | 'user' | 'stale'
+  /**
+   * r21 AC-3 / r25 / r65：作废来源 —— revision = 被需求修订作废；user = 用户手动取消；
+   * stale = 计划收口时连带终结；upstream = 上游已取消/跳过导致依赖永远无法满足（级联终结）。
+   */
+  cancelledBy?: 'revision' | 'user' | 'stale' | 'upstream'
 }
 
 /**
@@ -834,8 +837,8 @@ export interface TaskDetailView {
   cancelledAt?: number
   /** 作废原因（用户修改需求时填写；缺省 = 旧快照没记录）。 */
   cancelReason?: string
-  /** 作废来源：需求修订连带 / 用户直接取消 / 计划收口连带（r25）。 */
-  cancelledBy?: 'revision' | 'user' | 'stale'
+  /** 作废来源：需求修订连带 / 用户直接取消 / 计划收口连带（r25）/ 上游取消级联（r65）。 */
+  cancelledBy?: 'revision' | 'user' | 'stale' | 'upstream'
   /**
    * r33：成员已结束本轮但未交回执（宿主算好的布尔，**客户端不要自己推**）。
    * 只在任务仍 `running` 且无门禁证据时可能为 true。
@@ -981,6 +984,15 @@ export interface RunStageCounts {
   interrupted?: number
   /** 非 retired 的成员绑定数。 */
   members?: number
+  /**
+   * r65：`cancelled` 任务数（含被级联终结的）。
+   *
+   * 取消/跳过的任务**不计入**要完成的总数（见 `progressOf`），所以进度分母与
+   * `RunSummary.tasks` 不再一一对应：这里单独给出被排除的数量，供面板解释「为什么 5 条只算 3 条」。
+   *
+   * 运行期「缺即无」：宿主只在 >0 时写，没有取消任务时缺席（读作 0），旧快照同样缺席。
+   */
+  cancelled?: number
 }
 
 /**
@@ -996,6 +1008,13 @@ export interface RunSummary extends RunStageCounts {
   status: PlanStatus
   tasks: number
   done: number
+  /**
+   * r65：`cancelled` 任务数（与 `RunStageCounts.cancelled` 同义，历史列表直接读）。
+   *
+   * 可选：旧 run 没有这项投影时**缺席**，客户端不得补 0（补 0 会把「取消的不算总数」
+   * 说成「没有任务被取消」）。
+   */
+  cancelled?: number
   /** r14 AC-15：run 级目标（缺省 = 旧 run 未记录，界面走 fallback）。 */
   goal?: string
   /** r13：项目（工作区路径的 basename）；旧 run 缺失 = 归入「历史运行（未记录工作区）」。 */

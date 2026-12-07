@@ -53,7 +53,7 @@
 **验证命令（提交前必须全绿）**
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # node --test test/*.test.ts（当前 1549 例）
+pnpm test        # node --test test/*.test.ts（当前 1579 例）
 pnpm build       # 双产物
 node --input-type=module -e "await import('./lib/index.js')"
 node --input-type=module -e "await import('./lib/client.js')"
@@ -81,7 +81,6 @@ npm pack --dry-run   # 必须含 lib/index.js / lib/client.js / cordis.patch.yml
 - **观测工具调用要订阅 `tools/result`，不要订阅 `tools/execute`**：`tools/result` 是 `emit`（签名 `(exec: Readonly<ToolExecution>, result)`，监听器异常会被隔离），`tools/execute` 是 `waterfall`（必须 `next()`，漏调就吞掉工具执行、改错信号会破坏取消链）。宿主文档原文：`tools/result` 的 scope 过滤 **keyed by `exec.agent`**——在 `agent.ctx` 上注册的监听器**只收到该 agent 的调用**，`src/host/adapters.ts` 的 `agentContextOf(agent)` 可直接复用，不必按 id 过滤、不必装全局监听。
 - `exec` 形状（宿主 `ToolExecutionInput` + `rootCallId` + `token`）：`callId` / `rootCallId?` / `name` / `schema?` / `arguments` / `agent?: Agent { readonly id: SessionId }` / `parent?: ToolExecutionToken` / `signal`。嵌套子调用 `parent` 非空、`agent` 仍指向所属成员。
 - **`webServer` 在插件 `apply` 时刻往往还没激活**（r6 真机实测）：`ctx.get('webServer')` 返回 `undefined`，此时「拿不到就 return」会让面板路由一条都不注册，前端所有请求 `HTTP 404 not found`，而宿主日志里**没有任何告警**（logger 早期也未接上）。正确姿势是两级：先试一次立即注册，拿不到就 `ctx.inject(['webServer'], cb)` 等它就绪再注册（`src/host/adapters.ts` 的 `registerHttpRoutes` 已是此实现，`readServiceQuietly` 是配套的静默读法）。**不要**把 `webServer` 硬写进 entry 的 `inject`——那会让非 web 宿主整条 entry 不激活（`cannot get property … without inject` 的另一面）。自检命令：起一个克隆 profile 的宿主后 `curl -b <cookie> 'http://127.0.0.1:<port>/api/auto-team/snapshot?sessionId=x'`，返回 200 且带 `roles` 才算过。
-
 <!-- teamflow:begin -->
 ## TeamFlow 托管区（本块由 TeamFlow 自动维护，团队请勿手改）
 
@@ -101,3 +100,4 @@ npm pack --dry-run   # 必须含 lib/index.js / lib/client.js / cordis.patch.yml
 - 2026-11-23：修「任务已自检完但等回执时，队长连续需求修订后永远等不到回执」（v0.2.22）。① `autoReceipt` 幂等键从 `(run,task,attempts)` 扩为含 `revisedAt` 与 `calls`：需求修订改验收、成员被消息/修订拉起继续干活、返工都会开启新一轮代跑；PAUSED 拒绝会清键，恢复后允许重试。② watcher 兜底：`onDispatchTick` 每 1.5s 扫已落盘 `silentFinish` 且成员已停的 running 任务，补走 `bridge.act("receipt")`（事件丢失/重启前就 idle 也能代跑）。③ `revise` 成功送达修订消息、`message` 成功送达直达消息后，清掉该任务的 `silentFinish`（成员会被拉起，旧「没人干了」事实失效）；发送失败保留。④ watcher 在成员产生新推进（`progress.at > silentFinish.at`）时清 `silentFinish`；仅 alive 不清，避免把真正的待回执抹掉。验证：typecheck / 1513 tests / 双产物 import / pack 全绿。
 - 2026-11-26：修「多个任务卡只有第一张在跑、其余不并行」（v0.2.23）。① 新计划未显式给 `maxConcurrent` 时跟随设置页并发上限（旧实现写死 3，用户设置 6 也不生效；显式值仍优先）；宿主未声明并发字段时按设置页生效（host 显式更小才夹）；`hostConcurrency` 的 `clamped` 改为「实际 < 用户设置」即 true，面板能解释 6→3。② 宿主 `active child limit` 类 spawn 失败降级为 `CONCURRENCY_FULL` skip，不再写 `errors`/累计退避（旧实现会因此 3 次后永久停手，第一张卡在跑、后续 pending 再也不动）；本批首个撞上限后停止继续 spawn，下一 tick 补位。③ 自动派发连续失败改为**30s 冷却后自动重试**（不再永久 stall 等人工 reset）。④ 成员名占用识别补 `already used` / `已使用` / `重复` 等真实宿主文案。验证：typecheck / 1517 tests / 双产物 import / pack 全绿。
 - 2026-11-27：返工流程化，杜绝「静默 rework」（v0.2.24）。① 返工派发改用专用卡：第 n/m 次、上次门禁命令与退出码、证据尾部前 1200 字符（超长写明原文长度）、人工打回理由逐条、验收命令原文、「只改失败的部分」；② 投递闸门：`sendMessage` 抛错与 `ok:false` 都算未送达 → 任务保持原状态、写 `lastDispatchError`、记一条幂等 captain→user、下轮重试，只有送达成功才翻 running；③ 返工用尽转 `failed` 时补幂等用户账本（含次数与建议）；④ `sweepOrphanRework` 兜底孤儿返工（成员已死/绑定退休 → 退役死绑定并交派发；计划已收口 → 一条幂等提示），并把 `rework` 纳入 watcher 的 active 判定（否则只剩 rework 的 run 连对账循环都进不去）；⑤ `auto_team_status` 新增 `reworkTasks`（无则缺席）；⑥ 派发侧返工上限跟随 `settings.maxAttempts`（缺省/非法回落常量），`skipText` 补 `DELIVERY_FAILED` 人话；⑦ 面板消费 `lastDispatchError` 与返工次数，三态（投递失败/返工第 n 次/已转人工）单一来源。验证：typecheck / 1549 tests / 双产物 import / pack 全绿。
+- 2026-12-07：blocked/cancelled 语义与完成态（v0.2.25）。① `blocked` 定义收紧为「等待具体上游」：修订作废上游后，下游不再被旧快照覆盖回 blocked（`src/host/bridge.ts` 下游循环改读修订后状态、已决任务一律跳过）；② 新增 `settleUnreachable`（`src/host/plan/graph.ts`）级联终结：未满足依赖全为 cancelled/failed 的任务（候选含 blocked/pending/ready，`waiting` 写域等待不在此列）改 cancelled + `cancelledBy='upstream'`，不动点迭代；③ `progressOf` 的 `total` 排除 cancelled/skipped、单列 `cancelled`（取消不再计入待完成总数）；④ `allSettled` 前先级联、`reconcileStalePlans`/`repairClosedRuns` 也级联（历史卡死的 run 启动即自愈，幂等零重写）；⑤ 面板按新口径显示（`已完成 · d/t · 取消 n`、全取消时 `已结清 · 全部取消（n）`，blocked 显示「等待 <上游>/等待原因」），客户端 `runProgressOf` 与宿主同口径并有 `progressParityGaps` 断言；⑥ 门禁悬空自愈：`gate` 状态且已有 exit 0/非 0 证据却无人推进时，watcher 对账复用 `applyReceipt` 幂等收尾（`messageId=stuck-gate:<taskId>:<attempts>` 作幂等表，终态/暂停 run 不推进）。验证：typecheck / 1579 tests / 双产物 import / pack 全绿。

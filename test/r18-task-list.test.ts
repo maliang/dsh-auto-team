@@ -112,14 +112,16 @@ test('13 种 TaskStatus 的归属：只有 done 进已完成组，其余一律�
     assert.equal(overview.groups.done.length, completed ? 1 : 0, `${status} 落错分组`)
     assert.equal(overview.groups.open.length, completed ? 0 : 1, `${status} 落错分组`)
     assert.equal(overview.done, completed ? 1 : 0, `${status} 的分子口径错误`)
-    assert.equal(overview.text, completed ? '1/1' : '0/1')
+    const expectedText =
+      status === 'done' ? '1/1' : status === 'cancelled' ? '取消 1' : status === 'skipped' ? '0/0' : '0/1'
+    assert.equal(overview.text, expectedText, `${status} 的圆心文本口径错误`)
   }
   // cancelled / skipped 是终态但既不是完成也不需要关注 —— 现在仍留在未完成组里可见
   const both = taskOverviewOf([detailOf('t1', 'cancelled'), detailOf('t2', 'skipped')])
   assert.deepEqual(both.groups.open.map((row) => row.id), ['t1', 't2'])
   assert.equal(both.groups.done.length, 0)
   assert.equal(both.done, 0)
-  assert.equal(both.text, '0/2', '环的分母仍是全量任务')
+  assert.equal(both.text, '取消 1', 'r65：total 排除取消/跳过，全取消时写取消数而不是 0/0')
 })
 
 test('全部 done：done 组回全部任务（不再只留最近完成的一个）', () => {

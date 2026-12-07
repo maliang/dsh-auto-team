@@ -800,6 +800,8 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
       stallMs: settings.stallMs,
       // AC-13 生效点⑤：返工上限同样可配（缺省 = config.MAX_ATTEMPTS）。
       maxAttempts: settings.maxAttempts,
+      // r65：门禁悬空自愈的「complete → done/review」与正常回执同一条口径。
+      reviewPolicy: settings.reviewPolicy,
       // r39：步数提醒阈值（缺省 = config.STEP_REMINDER_AT；0 = 关闭）。
       stepReminderAt: settings.stepReminderAt,
       // r39：提醒的实发口 —— 与面板「直达消息」同一个宿主端口（按 SessionId 直发）。

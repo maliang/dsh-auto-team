@@ -1,3 +1,5 @@
+import type { PlanTask } from '../../shared/types.ts'
+
 /**
  * 纯函数：任务依赖图。全部为纯计算，无 IO、无本地 import —— 可被 `node --test` 直接跑。
  *
@@ -6,6 +8,7 @@
  *  2. readyTasks：当前可派发的集合（依赖全部满足且自身未开始）；
  *  3. blockedTasks：依赖未满足的集合（面板显示「被谁挡着」）。
  *  4. depSatisfied：「依赖是否已满足」的唯一判定（done 与 skipped 满足，cancelled 不满足）。
+ *  5. settleUnreachable：级联终结 —— 依赖已被取消/失败、永远不可能满足的 blocked/pending/ready 任务一并作废。
  */
 
 export interface GraphNode {
@@ -137,6 +140,100 @@ export function blockedTasks(tasks: TaskLike[]): Array<{ id: string; waitingOn: 
       waitingOn: (task.dependsOn ?? []).filter((dep) => !satisfiedIds.has(dep)),
     }))
     .filter((entry) => entry.waitingOn.length > 0)
+}
+
+/**
+ * r65 D1：级联终结里「上游已死」的状态 —— 依赖永远不会被满足（`depSatisfied` 不认它们）。
+ *
+ * 只收 `cancelled` 与 `failed`（都是终态）：上游一条失败、一条取消，下游等它们永远等不到。
+ *
+ * **`skipped` 永远不该出现在这里**：`depSatisfied` 把 skipped 当**满足**，它的下游本就该被
+ * 解锁并照常推进，而不是被级联作废。把它写进这个集合会让人误以为「跳过也会连带下游」，
+ * 而且会让 `unmet.every(dead)` 的判据看起来在防御一个不可能出现的分支。
+ */
+const DEAD_UPSTREAM_STATUSES: ReadonlySet<string> = new Set(['cancelled', 'failed'])
+
+/**
+ * r65 D1：级联终结的候选状态 —— 自身还没开跑、只在等依赖的任务。
+ *
+ * 只扩到 blocked/pending/ready：修订把上游作废后，直接下游可能当场转 blocked，而它的
+ * 下游（修订前就是 pending）**没有任何环节会把它转成 blocked**，于是它会停在 pending：
+ * `readyTasks` 因依赖已 cancelled 永远不派它、`allSettled` 也永远等不到它 → 面板永远
+ * 「运行中」。候选集合必须含 pending/ready，才能让不动点迭代一路穿到链尾。
+ *
+ * **`waiting`（写域等待）不得作废**：它等的是写域锁、不是依赖，锁释放后必须能自己跑；
+ * `paused`/`running`/`gate`/`review` 同样不动（人已介入或正在执行）。
+ */
+const UNREACHABLE_CANDIDATE_STATUSES: ReadonlySet<string> = new Set(['blocked', 'pending', 'ready'])
+
+/**
+ * r65：级联终结 —— 把「依赖永远无法满足」的 blocked/pending/ready 任务一并作废，直到不动点。
+ *
+ * 判据：任务 `status` 属于 `blocked | pending | ready`（见 `UNREACHABLE_CANDIDATE_STATUSES`），
+ * 且它**所有未满足的依赖**都已是 `cancelled`/`failed`（见 `DEAD_UPSTREAM_STATUSES`）。
+ * 只满足一部分（还有 pending/running 的上游）就原样留着，由人决定。
+ * `skipped` 已被 `depSatisfied` 视为「满足」，因此永远不会出现在未满足集合里，也不触发级联，
+ * 由 `skipTask` 当场解锁下游兜住。
+ *
+ * 为什么需要：`depSatisfied` 只认 done/skipped —— cancelled 永不算满足，于是上游一被取消，
+ * 下游就永久 blocked：`readyTasks` 不取它、`blockedTasks` 一直报它、收口判定永远等它。
+ * 级联只能由宿主显式做（用户取消一条任务 ≠ 自动取消它的下游，但「下游已无路可走」必须收口）。
+ *
+ * 为什么候选含 pending/ready（r65 D1）：修订只把直接下游转 blocked，更下游在修订前就是
+ * pending，没有任何环节会再审视它；候选只有 blocked 时它会永久 pending（依赖已 cancelled，
+ * `readyTasks` 不派、`allSettled` 不收）→ 面板永远「运行中」。
+ *
+ * 纯函数：不改入参（`changed === 0` 时原样返回同一个数组），不碰宿主。
+ *
+ * @param at     作废时刻（写入 `cancelledAt`，调用方负责与本次落盘的其他时间戳同源）
+ * @param reason 可选的上下文说明，追加在原因末尾：「上游 t4 已取消，依赖无法满足（需求修订）」
+ */
+export function settleUnreachable(
+  tasks: PlanTask[],
+  at: number,
+  reason?: string,
+): { tasks: PlanTask[]; changed: number } {
+  const context = (reason ?? '').trim()
+  const suffix = context === '' ? '' : `（${context}）`
+  let current = tasks
+  let changed = 0
+  for (;;) {
+    const byId = new Map(current.map((task) => [task.id, task]))
+    let round = 0
+    const next = current.map((task) => {
+      if (!UNREACHABLE_CANDIDATE_STATUSES.has(task.status)) return task
+      const unmet = (task.dependsOn ?? []).filter((dep) => {
+        const upstream = byId.get(dep)
+        return upstream !== undefined && !depSatisfied(upstream.status)
+      })
+      if (unmet.length === 0) return task
+      const dead = unmet.every((dep) => DEAD_UPSTREAM_STATUSES.has(byId.get(dep)?.status ?? ''))
+      if (!dead) return task
+      round += 1
+      // 死因文案区分：有 failed 上游就说「已失败」，否则沿用「已取消」。
+      // `cancelledBy` 不区分：两者都是 `'upstream'`（上游死了，下游无法满足），
+      // 不为文案差异新增枚举值，避免再扩一轮 union。
+      const failedUpstream = unmet.find((dep) => byId.get(dep)?.status === 'failed')
+      const cause =
+        failedUpstream === undefined
+          ? `上游 ${unmet[0]} 已取消，依赖无法满足`
+          : `上游 ${failedUpstream} 已失败，依赖无法满足`
+      return {
+        ...task,
+        status: 'cancelled' as const,
+        cancelledAt: at,
+        cancelReason: `${cause}${suffix}`,
+        cancelledBy: 'upstream' as const,
+        // 作废后不再「等上游」：清掉 blocked 期间的等待说明，避免面板把它画成还在排队。
+        waitingOn: undefined,
+        waitReason: undefined,
+      }
+    })
+    if (round === 0) break
+    changed += round
+    current = next
+  }
+  return { tasks: current, changed }
 }
 
 /** 拓扑层（并行度参考）：同一层内任务互不依赖，可同时派发。 */

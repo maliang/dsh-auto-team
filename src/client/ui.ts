@@ -655,7 +655,15 @@ export function settingsStepReminderView(settings: AutoTeamSettings): SettingsSt
  */
 export type PlanPillInput = Pick<
   RunStageInput,
-  'planStatus' | 'done' | 'total' | 'running' | 'reviewing' | 'failed' | 'interrupted' | 'members'
+  | 'planStatus'
+  | 'done'
+  | 'total'
+  | 'running'
+  | 'reviewing'
+  | 'failed'
+  | 'interrupted'
+  | 'members'
+  | 'cancelled'
 >
 
 /**
@@ -673,9 +681,15 @@ function planPillText(input: PlanPillInput): string {
   // 计数原样交给阶段判定（缺失即 undefined，不补 0）；只有「完成 x/N」这一进度措辞需要数字。
   const stage = runStageOf(input)
   if (stage.key === 'paused' || stage.key === 'terminated' || stage.key === 'cancelled') return stage.label
+  // r65：全被取消的 run 有自己的一支（「已结清 · 全部取消（N）」），不能被下面
+  // 「total 为 0 → 退回阶段标签」吞掉，也不能写成「完成 0/0」。
+  if (stage.key === 'abandoned') return stage.label
   const done = countOf(input.done)
+  // r65：`total` 已排除取消任务（新口径）；取消数只在 >0 时追加，说清被排除掉多少。
   const total = countOf(input.total)
-  if (total > 0 && done >= total) return `完成 ${done}/${total}`
+  const cancelled = countOf(input.cancelled)
+  const cancelledSuffix = cancelled > 0 ? ` · 取消 ${cancelled}` : ''
+  if (total > 0 && done >= total) return `完成 ${done}/${total}${cancelledSuffix}`
   return stage.label
 }
 

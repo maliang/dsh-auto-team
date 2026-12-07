@@ -11,9 +11,10 @@
  */
 import type { RunState } from '../store.ts'
 import type { RunsStore } from '../store.ts'
-import { STALL_ALERTS_LIMIT } from '../store.ts'
-import type { ActivityEvent, MemberListSource, PlanTask } from '../../shared/types.ts'
+import { PLAN_TERMINAL_STATUSES, STALL_ALERTS_LIMIT } from '../store.ts'
+import type { ActivityEvent, AutoTeamSettings, MemberListSource, PlanTask } from '../../shared/types.ts'
 import { MAX_ATTEMPTS, STALL_MS, STEP_BUDGET, STEP_REMINDER_AT, WATCHER_INTERVAL_MS } from '../config.ts'
+import { applyReceipt, needsReviewOf, stuckGateOf } from './dispatch.ts'
 import { appendMessage, makeMessage } from './messages.ts'
 import { releaseScopes } from './scope-locks.ts'
 import { isSilentFinish, silentFinishBodyOf, withSilentFinish, withoutSilentFinish } from './silent-finish.ts'
@@ -50,6 +51,12 @@ export interface WatcherDeps {
    * 与 `stallMs` 同一条纪律：判定实现只有一个，上限只做参数。
    */
   maxAttempts?: number
+  /**
+   * r65：人工验收策略（`settings.reviewPolicy`）。门禁悬空自愈「complete」时与正常回执
+   * 同一条口径（`needsReviewOf`）：命中 `src/` 的改动先转 `review`，否则直接 `done`。
+   * 缺省 = `needsReviewOf` 的缺省档（`code`）。
+   */
+  reviewPolicy?: AutoTeamSettings['reviewPolicy']
   /** 对账发生变更时的回调（宿主装配层用它刷新快照/打点，不在这里硬编码）。 */
   onReconciled?(state: RunState): void
   /**
@@ -531,6 +538,104 @@ export function sweepOrphanRework(state: RunState, input: OrphanReworkSweepInput
   return { state: next, dispatchTaskIds, notifiedTaskIds, changed }
 }
 
+/**
+ * r65：门禁悬空自愈的账本标识（幂等键 = taskId + 本任务的 attempts）。
+ *
+ * 与 r39 步数提醒（`step-reminder:<taskId>`）同一套做法：**同一任务同一次尝试只写一条**，
+ * 重复 tick 不会把同一次收尾写成两条活动。
+ */
+export function stuckGateKeyOf(task: PlanTask): string {
+  return `stuck-gate:${task.id}:${task.attempts ?? 0}`
+}
+
+/** 自愈活动的正文标识（面板「活动」区据此一眼认出是兜底推进，不是成员交的回执）。 */
+const STUCK_GATE_MARK = '【门禁悬空】'
+
+export interface StuckGateAdvanceInput {
+  now: number
+  /** 返工上限：与正常回执同源（缺省 = `config.MAX_ATTEMPTS`）。 */
+  maxAttempts?: number
+  /** 人工验收策略：complete 走 `needsReviewOf` 同一口径。 */
+  reviewPolicy?: AutoTeamSettings['reviewPolicy']
+}
+
+export interface StuckGateAdvance {
+  state: RunState
+  /** 本轮真正收尾的任务 id（complete / fail 都算）。 */
+  healedTaskIds: string[]
+  /** 其中落到 `rework` 的任务 id：调用方据此在**锁外**补推一次派发，投递返工卡。 */
+  reworkTaskIds: string[]
+  /** 状态变更数（供 tick 计入返回值）。 */
+  changed: number
+}
+
+/**
+ * r65：**门禁悬空自愈** —— 证据已落盘、任务却停在 `gate`，而回执链路已经不会再来了。
+ *
+ * 病因（真实事故 r65 t3）：`evidence.exitCode = 0` 已写进 run、上游交接也落了，但
+ * `plan.tasks[t3].status` 留在 `gate`；下游因前置未终态永远 blocked，计划永远 `dispatching`，
+ * 只能靠队长手工 `auto_team_receipt('t3')` 重跑一次门禁才恢复。本函数是那一下手动的机械替代：
+ *
+ *  - **不另写状态机**：收尾仍走 `applyReceipt`（done/review/rework/failed 的唯一写点），
+ *    complete 按 `needsReviewOf` 决定 done 还是 review，fail 转 rework（用尽则 failed）；
+ *  - **只处理 `stuckGateOf !== undefined`**：`running` 不动、无证据不动、`exitCode = null`
+ *    （超时/被杀）不动 —— 不确定就留给人工；
+ *  - **幂等**：同一 taskId + 同一 attempts 已有自愈活动 → 跳过；正常状态下 `applyReceipt`
+ *    会把任务带离 `gate`，下一轮自然不再命中；
+ *  - 纯逻辑（无 IO）：锁内 load 由调用方负责，本函数只返回新 state 与变更清单。
+ *
+ * 暂停中的计划**不推进**（暂停只掐推进、不掐看清事实；恢复后下一轮照常自愈）。
+ */
+export function advanceStuckGates(state: RunState, input: StuckGateAdvanceInput): StuckGateAdvance {
+  const idle = (): StuckGateAdvance => ({ state, healedTaskIds: [], reworkTaskIds: [], changed: 0 })
+  if (state.plan.status === 'paused' || state.pause !== undefined) return idle()
+  // r25：已收口（terminated/cancelled）的 run 不许再被推进 —— 收口后再写一条「自动收尾为 done」
+  // 会让历史里一个「已终止」的计划忽然多出一个 done 任务，与终态自相矛盾。
+  if (PLAN_TERMINAL_STATUSES.has(state.plan.status)) return idle()
+
+  let next = state
+  const healedTaskIds: string[] = []
+  const reworkTaskIds: string[] = []
+  for (const task of state.plan.tasks) {
+    const verdict = stuckGateOf(task)
+    const evidence = task.evidence
+    if (verdict === undefined || evidence === undefined) continue
+    // 证据已消费过：同一次尝试的自愈活动已经写过，说明状态被人为/异常改回了 gate，
+    // 再跑一遍只会多一条活动、并可能二次扣返工次数。
+    const key = stuckGateKeyOf(task)
+    if (next.messages.some((message) => message.messageId === key)) continue
+
+    const receiptVerdict: 'done' | 'review' | 'rework' =
+      verdict === 'complete' ? (needsReviewOf(task, input.reviewPolicy) ? 'review' : 'done') : 'rework'
+    const advanced = applyReceipt(
+      next,
+      task.id,
+      { verdict: receiptVerdict, evidence },
+      input.now,
+      input.maxAttempts,
+    )
+    if (advanced === next) continue
+    const settledStatus = advanced.plan.tasks.find((item) => item.id === task.id)?.status ?? receiptVerdict
+    const body = `${STUCK_GATE_MARK}${task.id} 已有 exit ${evidence.exitCode} 证据，自动收尾为 ${stuckGateLabelOf(settledStatus)}`
+    // 活动流的来源是 `messages`（bridge.activityOf 逐条投影）—— 写一条 captain → user 的
+    // 账本记录，面板「活动」区就会显示这条自愈，且 messageId 天然充当幂等表。
+    next = appendMessage(advanced, {
+      ...makeMessage({ from: 'captain', to: 'user', taskId: task.id, at: input.now, body }),
+      messageId: key,
+    })
+    healedTaskIds.push(task.id)
+    if (settledStatus === 'rework') reworkTaskIds.push(task.id)
+  }
+  return { state: next, healedTaskIds, reworkTaskIds, changed: healedTaskIds.length }
+}
+
+/** 自愈活动的收尾标签（只用于文案；状态机语义仍只在 applyReceipt 里）。 */
+function stuckGateLabelOf(status: string): string {
+  if (status === 'review') return 'review（待人工验收）'
+  if (status === 'failed') return 'failed（返工用尽）'
+  return status
+}
+
 /** 写一条孤儿返工提示；同 taskId 已有同标识的记录时原样返回（幂等）。 */
 function appendOrphanReworkNotice(state: RunState, taskId: string, at: number, body: string): RunState {
   const exists = state.messages.some(
@@ -586,14 +691,41 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
       const membersByRoot = new Map<string, HostMember[]>()
       /** r64：本轮扫出的孤儿返工任务（出锁后统一补推一次派发，见循环末尾）。 */
       const orphanDispatchIds: string[] = []
+      /** r65：本轮有门禁悬空任务被自愈 → 出锁后补推一次派发（让下游/返工卡立刻动起来）。 */
+      let dispatchAfterHeal = false
       let changed = 0
 
       for (const summary of runs) {
         // 对账是「load → await 名单/发提醒 → 改 → save」的读改写：整段在 runId 锁内跑，
         // 锁内重新 load（上面的 `runs` 列表只是待办清单，不是写盘判据）。
         changed += await deps.store.withRunLock(summary.runId, async (): Promise<number> => {
-          const state = deps.store.load(summary.runId)
-          if (!state) return 0
+          const loaded = deps.store.load(summary.runId)
+          if (!loaded) return 0
+        // r65②：门禁悬空自愈 —— 证据已落盘、任务却停在 gate，没人会再来推进它。
+        // 放在存活对账**之前**：收尾仍走 applyReceipt 同一路径（done/review/rework/failed 的
+        // 唯一写点），后面的对账看到的就是收尾后的状态（不会把刚 done 的任务又判成 interrupted）。
+        // 失败只 warn、不阻断本拍其它工作：写盘在下面统一做，异常不会打断其它 run。
+        const healed = advanceStuckGates(loaded, {
+          now: now(),
+          maxAttempts,
+          reviewPolicy: deps.reviewPolicy,
+        })
+        const state = healed.state
+        if (healed.changed > 0) {
+          dispatchAfterHeal = true
+          // 先落这笔自愈：下面可能因为「收尾后已无活跃任务」提前 return，不能把它一起丢掉。
+          // 写盘失败只 warn 不阻断本拍其它工作（下一轮 tick 会重试，状态仍在盘上还是 gate）。
+          try {
+            deps.store.save(state)
+            deps.onReconciled?.(state)
+          } catch (error) {
+            try {
+              deps.onWarn?.(`门禁悬空自愈写盘失败（下一轮重试）：${errorTextOf(error)}`)
+            } catch {
+              /* 告警出口自身失败不得打断对账循环 */
+            }
+          }
+        }
         // r7 AC-9：暂停只掐「推进」，不掐「看清事实」——本 tick 仍做存活对账（成员死了要看得见），
         // 只跳过停滞判定与 Trigger 轮询兜底。反过来（暂停连对账也停）会让面板在暂停期间
         // 一直显示「运行中」，恢复后才发现成员早就没了。
@@ -609,7 +741,7 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
             task.status === 'paused' ||
             task.status === 'rework',
         )
-        if (!active) return 0
+        if (!active) return healed.changed
 
         const rootId = state.plan.sessionId
         let members = membersByRoot.get(rootId)
@@ -639,7 +771,8 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
             healthByRoot.set(rootId, { ok: false, error: reason, at: now() })
             // r40 取舍：**跳过本轮而不是中断整个 tick** —— 一次名单失败只让该 root 本轮降级，
             // 其余 root 的对账照常进行（旧实现的 return 会让一个 root 的故障停掉全仓对账）。
-            return 0
+            // r65：自愈已经在上面落盘，这里只把它的推进数如实带回。
+            return healed.changed
           }
         }
 
@@ -657,8 +790,8 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         // interrupted 时成员已不在跑，不该再发提醒。发送成功才落账；失败/无端口静默跳过，
         // 下一轮 tick 自然重试（提醒不是护栏，绝不能连累存活对账）。
         let next = swept.state
-        /** 本 run 本轮实际推进数（锁内累计，出锁后并入 tick 总数）。 */
-        let delta = 0
+        /** 本 run 本轮实际推进数（锁内累计，出锁后并入 tick 总数；自愈已单独计数）。 */
+        let delta = healed.changed
         if (!paused && stepReminderAt > 0 && deps.sendMemberMessage !== undefined) {
           for (const reminder of stepRemindersOf(next, stepReminderAt)) {
             try {
@@ -671,8 +804,17 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
           }
         }
         if (reconciled.changed > 0 || next !== reconciled.state) {
-          deps.store.save(next)
-          deps.onReconciled?.(next)
+          // r65④：一次写盘失败只让**本 run 本轮**的回写延后，不许打断其它 run 的对账/自愈。
+          try {
+            deps.store.save(next)
+            deps.onReconciled?.(next)
+          } catch (error) {
+            try {
+              deps.onWarn?.(`成员对账写盘失败（下一轮重试）：${errorTextOf(error)}`)
+            } catch {
+              /* 告警出口自身失败不得打断对账循环 */
+            }
+          }
           delta += reconciled.changed + judged.raised.length + swept.changed + swept.dispatchTaskIds.length
         }
         // 本轮扫出的孤儿返工：**出锁之后**统一补推一次派发（dispatchReady 要拿同一把 runId 锁）。
@@ -694,9 +836,11 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
       }
 
       // r64：本轮扫出「该派、但没人会去派」的返工任务 → **在所有 run 锁之外**补推一次派发。
+      // r65：门禁悬空自愈同理 —— 收尾为 done 会解锁下游、收尾为 rework 要投递返工卡，
+      // 两者都靠既有派发路径落盘/实发（本函数不另写投递）。
       // 锁内调会与 dispatchReady 抢同一把 runId 锁；而且这里只需要「叫一次派发」，
       // 具体派给谁仍由 dispatcher 自己遍历 store.list() 决定。
-      if (orphanDispatchIds.length > 0 && deps.onDispatchTick !== undefined) {
+      if ((orphanDispatchIds.length > 0 || dispatchAfterHeal) && deps.onDispatchTick !== undefined) {
         try {
           await deps.onDispatchTick()
         } catch {
