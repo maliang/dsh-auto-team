@@ -23,7 +23,8 @@ import {
   settingsToggleView,
 } from './ui.ts'
 import type { ReviewPolicy } from './ui.ts'
-import { actFeedback, hintOf } from './viewmodel.ts'
+import type { ActFeedback } from './viewmodel.ts'
+import { actFeedback, hintOf, roleSaveOutcome } from './viewmodel.ts'
 import { panelApi } from './api.ts'
 import type { SkillBodyPayload } from './api.ts'
 import { RoleEditorList } from './RoleEditor.tsx'
@@ -175,12 +176,13 @@ export function SettingsSection(props: SettingsSectionProps): React.ReactElement
     setDraft((previous) => ({ ...previous, reviewPolicy: reviewPolicyOf(value) }))
   }
 
-  async function roleAction(action: unknown, done: string): Promise<void> {
+  async function roleAction(action: unknown, done: string): Promise<ActFeedback> {
     setBusy(true)
     try {
       const feedback = await actFeedback(act, action)
       setHint(hintOf(feedback) ?? (feedback.ok ? done : '动作未生效'))
       if (feedback.ok) await state.refresh()
+      return feedback
     } finally {
       setBusy(false)
     }
@@ -406,14 +408,18 @@ export function SettingsSection(props: SettingsSectionProps): React.ReactElement
         systemSkillsReason={state.snapshot?.systemSkillsReason}
         readSkill={(id: string): Promise<Result<SkillBodyPayload>> => panelApi.readSkill(sessionId ?? '', id)}
         onSave={(role?: Role, mutations?: SkillMutation[]) =>
-          void roleAction(
+          // r69：把宿主结果**交回卡片**（roleSaveOutcome），拒绝原因才会落在 [data-role-error] 里。
+          roleAction(
             mutations === undefined ? { type: 'saveRole', role } : { type: 'saveRole', role, skills: mutations },
             role === undefined ? '已保存技能变更' : `已保存角色「${role.name}」`,
-          )
+          ).then(roleSaveOutcome)
         }
         onDelete={(id) => void roleAction({ type: 'deleteRole', roleId: id }, `已删除角色 ${id}`)}
         onRestoreDefaults={() =>
-          void roleAction({ type: 'restoreDefaultRoles' }, '已把内置角色与内置技能恢复为出厂定义')
+          // r69：把宿主结果交回确认对话框（restoreConfirmAfter），失败时对话框不关、原因可见。
+          roleAction({ type: 'restoreDefaultRoles' }, '已把内置角色与内置技能恢复为出厂定义').then(
+            roleSaveOutcome,
+          )
         }
       />
     </section>

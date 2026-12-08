@@ -19,12 +19,12 @@
  *   receipt              → NOT_ENABLED / NO_PLAN / NOT_FOUND / GATE_FAILED（空验收命令）
  *   saveMemory           → NOT_ENABLED / BAD_REQUEST（非法文件名）
  *   deleteMemory         → NOT_ENABLED / BAD_REQUEST / NOT_FOUND
- *   saveRole             → NOT_ENABLED / BAD_REQUEST
- *   deleteRole           → NOT_ENABLED / NOT_FOUND / BAD_REQUEST（内置角色不可删）
+ *   saveRole             → BAD_REQUEST（未启用也放行：全局配置，见 CONFIG_ACTIONS）
+ *   deleteRole           → NOT_FOUND / BAD_REQUEST（内置角色不可删；未启用也放行）
  *   pause                → NOT_ENABLED / NO_PLAN / BAD_REQUEST（计划已结束）；重复暂停幂等
  *   resumeTeam           → NOT_ENABLED / NO_PLAN / BAD_REQUEST（计划已结束）；未暂停幂等 no-op
- *   restoreDefaultRoles  → NOT_ENABLED / BAD_REQUEST（角色库不可写）
- *   saveSettings         → NOT_ENABLED / BAD_REQUEST（任一项非法 → 磁盘一字不改）
+ *   restoreDefaultRoles  → BAD_REQUEST（角色库不可写；未启用也放行）
+ *   saveSettings         → BAD_REQUEST（任一项非法 → 磁盘一字不改；未启用也放行）
  *   cancelTask           → NO_PLAN / NOT_FOUND / BAD_REQUEST（允许集只从 shared/task-actions.ts 派生）
  *   skipTask             → NO_PLAN / NOT_FOUND / BAD_REQUEST（下游 blocked → pending）
  *   updateAcceptance     → NO_PLAN / NOT_FOUND / BAD_REQUEST（空串 → 三条模板全文）；
@@ -34,6 +34,9 @@
  *
  * **PAUSED 闸门**（r7 AC-16）：计划处于暂停态时，`dispatch` / `resume` / `receipt` 一律被拒
  * （这三个都会推进状态机），其余动作放行。闸门就在 `act()` 的入口处一处判断，不散落到组件。
+ *
+ * **NOT_ENABLED 闸门**（r69 修正）：未启用时只放行 `CONFIG_ACTIONS`（toggle + saveRole /
+ * deleteRole / restoreDefaultRoles / saveSettings 这四项全局配置），其余动作一律 NOT_ENABLED。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import type {
@@ -554,6 +557,28 @@ interface SessionFlag {
 const GATE_FAILED = 'GATE_FAILED' as unknown as RejectionCode
 
 const NOT_ENABLED_TEXT = '自动团队未启用：请先在输入框内的「自动团队」选项处启用'
+
+/**
+ * r69：**未启用时仍然放行**的动作 = 开关本身 + 全局配置（角色 / 技能 / 设置）。
+ *
+ * 为什么必须放行（真机复现的缺陷）：角色与设置是**全局配置**（`auto-team/roles/*.json`、
+ * `auto-team/settings.json` 都只有一份，与会话无关），而设置页是 root 作用域座位
+ * （`src/client/slots.ts` 的 `settings.section`），宿主不会给它会话 id，客户端只能发
+ * `sessionId: 'current'`；`flags` 里按真实会话 id（`session-…` / uuid）记开关，永远没有
+ * 'current' 这一条 → 旧闸门把设置页的**每一次**保存都判 NOT_ENABLED（用户症状：
+ * 「改默认模型保存没效果，重开设置也丢」）。改角色/改设置不派发、不推进任何 run，
+ * 与开关状态无关，因此不进「未启用」闸门。
+ *
+ * 注意：这里**不放行** `saveMemory` / `deleteMemory` / `curateMemory` —— 记忆写入按会话
+ * 解析项目根，仍受开关约束；也**不放行**任何推进类动作（dispatch / resume / receipt / …）。
+ */
+const CONFIG_ACTIONS: ReadonlySet<PanelAction['type']> = new Set<PanelAction['type']>([
+  'toggle',
+  'saveRole',
+  'deleteRole',
+  'restoreDefaultRoles',
+  'saveSettings',
+])
 
 /**
  * PAUSED 文案（AC-16）：必须同时说清「为什么被拒」与「下一步点哪儿」。
@@ -2217,8 +2242,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
    * 期间用户可能已经把插件关掉或暂停了，那时**确认也不该放行**（拒绝语义与直接调用完全一致）。
    */
   function preflightGate(sessionId: string, action: PanelAction, runId?: string): ActResult | null {
-    // 开关是唯一的例外：它必须在「未启用」时也能把开关打开。
-    if (action.type !== 'toggle' && flags[sessionId]?.enabled !== true) {
+    // 开关必须在「未启用」时也能把开关打开；角色/技能/设置是全局配置，未启用时同样可改
+    // （r69：设置页是 root 座位，只能发 sessionId 'current'，按会话判开关必然误伤）。
+    if (!CONFIG_ACTIONS.has(action.type) && flags[sessionId]?.enabled !== true) {
       return reject('NOT_ENABLED', NOT_ENABLED_TEXT, sessionId, undefined, runId)
     }
     // PAUSED 闸门（r7 AC-16）：**只拦推进类动作**，一个判断点，不散落到各个 case 与组件里。

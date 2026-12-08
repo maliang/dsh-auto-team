@@ -33,6 +33,8 @@ import type {
   SystemSkillInfo,
 } from '../shared/types.ts'
 import type { SkillBodyPayload } from './api.ts'
+import type { RoleSaveOutcome } from './viewmodel.ts'
+import { applySkillMutation, restoreConfirmAfter } from './viewmodel.ts'
 import { ModelPicker } from './ModelPicker.tsx'
 import { SkillEditDialog, SystemSkillPicker } from './SkillDialogs.tsx'
 import { restoreConfirmView, skillRowView, skillSourceLabel } from './ui.ts'
@@ -49,9 +51,18 @@ export interface RoleEditorListProps {
   systemSkills?: SystemSkillInfo[]
   systemSkillsReason?: string
   readSkill?: (id: string) => Promise<Result<SkillBodyPayload>>
-  onSave: (role: Role | undefined, skills?: SkillMutation[]) => void
+  /**
+   * 保存角色/技能。**返回结果**（r69）：保存被宿主拒绝时，拒绝原因必须能落到角色卡里，
+   * 而不是只靠设置页顶部一行提示 —— 旧实现无条件写「已提交」，用户看到「已提交」却发现
+   * 重开设置后改动不见了（真实缺陷 r69）。
+   */
+  onSave: (role: Role | undefined, skills?: SkillMutation[]) => RoleSaveOutcome | Promise<RoleSaveOutcome>
   onDelete: (roleId: string) => void
-  onRestoreDefaults: () => void
+  /**
+   * 一键恢复默认角色/内置技能。**返回结果**（r69）：这个动作会覆盖自建角色内容并清除已设置的
+   * 默认模型，失败时必须留在对话框里说清原因（旧实现 `() => void`，失败只能靠顶部一闪）。
+   */
+  onRestoreDefaults: () => RoleSaveOutcome | Promise<RoleSaveOutcome>
 }
 
 function asRole(value: Role | undefined, fallbackId: string): Role {
@@ -133,6 +144,8 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
   const [drafts, setDrafts] = React.useState<Record<string, Role>>({})
   const [pendingDelete, setPendingDelete] = React.useState<string | undefined>(undefined)
   const [confirmRestore, setConfirmRestore] = React.useState(false)
+  const [restoreBusy, setRestoreBusy] = React.useState(false)
+  const [restoreError, setRestoreError] = React.useState<string | undefined>(undefined)
   const [errors, setErrors] = React.useState<Record<string, string>>({})
   const [hint, setHint] = React.useState<string | undefined>(undefined)
   const sequence = React.useRef(0)
@@ -207,7 +220,7 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
     })
   }
 
-  function save(id: string): void {
+  async function save(id: string): Promise<void> {
     const role = asRole(drafts[id], id)
     const problem = checkRole(role)
     if (problem !== '') {
@@ -223,8 +236,92 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
           ? { ...model, provider: model.provider.trim(), model: model.model.trim() }
           : undefined,
     }
-    props.onSave(normalized)
-    setHint(`已提交「${normalized.name}」`)
+    setErrors((previous) => ({ ...previous, [id]: '' }))
+    setHint(`正在保存「${normalized.name}」…`)
+    await runSave(id, () => props.onSave(normalized), `已保存「${normalized.name}」`)
+  }
+
+  /**
+   * 统一的保存收口（r69）：成功才清错误并报「已保存」，失败把宿主给的原因写进**这张卡**的
+   * `[data-role-error]`（`patch()` 会在用户下一次编辑时清掉，错误不会永久糊在卡上）。
+   *
+   * 三种失败都要有话可说：宿主 `rejected`（NOT_ENABLED / BAD_REQUEST）、传输失败（`error`）、
+   * Promise reject（路由未注册 / 网络中断）。任一路径静默 = 用户以为保存成功了。
+   */
+  async function runSave(
+    id: string,
+    send: () => RoleSaveOutcome | Promise<RoleSaveOutcome>,
+    done: string,
+  ): Promise<void> {
+    let outcome: RoleSaveOutcome
+    try {
+      outcome = await send()
+    } catch (err) {
+      outcome = { ok: false, message: err instanceof Error ? err.message : String(err) }
+    }
+    if (outcome.ok) {
+      setErrors((previous) => {
+        if (previous[id] === undefined || previous[id] === '') return previous
+        const next = { ...previous }
+        delete next[id]
+        return next
+      })
+      setHint(outcome.message ?? done)
+      return
+    }
+    const message = (outcome.message ?? '').trim()
+    setErrors((previous) => ({ ...previous, [id]: message === '' ? '保存未生效（宿主未说明原因）' : message }))
+    setHint(undefined)
+  }
+
+  /**
+   * 技能/角色无关变更（`onSave(undefined, mutations)`）的收口（r69）：与角色保存同一条纪律 ——
+   * 成功才报「已…」，失败把宿主原因放到技能库底部的 `[data-hint]`，绝不假装成功。
+   */
+  async function runSkillSave(
+    send: () => RoleSaveOutcome | Promise<RoleSaveOutcome>,
+    done: string,
+    onOk?: () => void,
+  ): Promise<void> {
+    // 本地列表只在这里改（`applySkillMutation` 只在宿主点头后调 onOk）：
+    // 拒绝/传输失败时技能列表必须保持原样，不许先做成「成功的样子」。
+    const outcome = await applySkillMutation(send, () => onOk?.())
+    if (outcome.ok) {
+      setNotice(done)
+      setHint(undefined)
+      return
+    }
+    const message = (outcome.message ?? '').trim()
+    setNotice(undefined)
+    setHint(message === '' ? '技能变更未生效（宿主未说明原因）' : message)
+  }
+
+  /**
+   * 「一键恢复默认角色」的收口（r69）：确认之后只发一次，**成功才关对话框**，
+   * 失败把宿主原因留在对话框里（`[data-restore-error]`）。在飞期间两个按钮都禁用，防连点重复恢复。
+   */
+  async function confirmRestoreNow(): Promise<void> {
+    if (restoreBusy) return
+    setRestoreError(undefined)
+    setRestoreBusy(true)
+    try {
+      let outcome: RoleSaveOutcome
+      try {
+        outcome = await props.onRestoreDefaults()
+      } catch (err) {
+        outcome = { ok: false, message: err instanceof Error ? err.message : String(err) }
+      }
+      const next = restoreConfirmAfter(outcome, '已把内置角色与内置技能恢复为出厂定义')
+      if (next.close) {
+        setConfirmRestore(false)
+        setHint(next.message)
+      } else {
+        setRestoreError(next.message)
+        setHint(undefined)
+      }
+    } finally {
+      setRestoreBusy(false)
+    }
   }
 
   function addRole(): void {
@@ -252,38 +349,51 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
       }
     }
     const normalized: SkillDraft = { ...draft, title }
-    props.onSave(undefined, [{ op: 'save', skill: normalized }])
-    if (draft.id !== undefined) {
-      const targetId = draft.id
-      setLibrary((previous) =>
-        previous.map((skill) =>
-          skill.id === targetId
-            ? { ...skill, title: normalized.title, description: normalized.description, modified: skill.source === 'builtin' }
-            : skill,
-        ),
-      )
-      setNotice(`已提交技能「${normalized.title}」`)
-    } else {
-      setNotice(`已提交新技能「${normalized.title}」，刷新后可在角色里勾选`)
-    }
+    const targetId = draft.id
+    void runSkillSave(
+      () => props.onSave(undefined, [{ op: 'save', skill: normalized }]),
+      targetId !== undefined ? `已保存技能「${normalized.title}」` : `已保存新技能「${normalized.title}」`,
+      targetId === undefined
+        ? undefined
+        : () => {
+            // 只有宿主确认落盘后才改本地列表（拒绝时保持原样，见 applySkillMutation）
+            setLibrary((previous) =>
+              previous.map((skill) =>
+                skill.id === targetId
+                  ? {
+                      ...skill,
+                      title: normalized.title,
+                      description: normalized.description,
+                      modified: skill.source === 'builtin',
+                    }
+                  : skill,
+              ),
+            )
+          },
+    )
     setEditing(undefined)
   }
 
   function removeSkill(skill: SkillInfo): void {
     setSkillConfirm(undefined)
-    props.onSave(undefined, [{ op: 'delete', id: skill.id }])
-    setLibrary((previous) => previous.filter((item) => item.id !== skill.id))
     const affected = Object.values(drafts).filter((role) => role.skillIds.includes(skill.id)).length
-    setNotice(`已删除「${skill.title}」，并从 ${affected} 个角色摘除引用`)
+    void runSkillSave(
+      () => props.onSave(undefined, [{ op: 'delete', id: skill.id }]),
+      `已删除「${skill.title}」，并从 ${affected} 个角色摘除引用`,
+      () => setLibrary((previous) => previous.filter((item) => item.id !== skill.id)),
+    )
   }
 
   function restoreSkill(skill: SkillInfo): void {
     setSkillConfirm(undefined)
-    props.onSave(undefined, [{ op: 'restoreBuiltin', id: skill.id }])
-    setLibrary((previous) =>
-      previous.map((item) => (item.id === skill.id ? { ...item, modified: false } : item)),
+    void runSkillSave(
+      () => props.onSave(undefined, [{ op: 'restoreBuiltin', id: skill.id }]),
+      `已把内置技能「${skill.title}」恢复为出厂正文`,
+      () =>
+        setLibrary((previous) =>
+          previous.map((item) => (item.id === skill.id ? { ...item, modified: false } : item)),
+        ),
     )
-    setNotice(`已把内置技能「${skill.title}」恢复为出厂正文`)
   }
 
   function openCreate(source: SkillSource): void {
@@ -333,7 +443,6 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
         systemName: pick.name,
       },
     }))
-    props.onSave(undefined, mutations)
     const taken = new Set(library.map((skill) => skill.title.trim().toLowerCase()))
     const optimistic: SkillInfo[] = picks
       .filter((pick) => !taken.has(pick.name.trim().toLowerCase()))
@@ -344,8 +453,11 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
         source: 'system' as SkillSource,
         modified: false,
       }))
-    setLibrary((previous) => [...previous, ...optimistic])
-    setNotice(`已从系统技能库导入 ${picks.length} 条`)
+    void runSkillSave(
+      () => props.onSave(undefined, mutations),
+      `已从系统技能库导入 ${picks.length} 条`,
+      () => setLibrary((previous) => [...previous, ...optimistic]),
+    )
   }
 
   const ordered = Object.keys(drafts)
@@ -710,7 +822,10 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
           type="button"
           data-roles-restore
           disabled={busy}
-          onClick={() => setConfirmRestore(true)}
+          onClick={() => {
+            setRestoreError(undefined)
+            setConfirmRestore(true)
+          }}
         >
           一键恢复默认角色
         </button>
@@ -724,7 +839,7 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
       {/* 恢复默认改成对话框（r7 是行内确认）：一次性讲清范围，数字全部来自快照 */}
       {confirmRestore ? (
         <div data-roles-restore-backdrop data-dialog="restore-defaults" onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !busy) setConfirmRestore(false)
+          if (event.target === event.currentTarget && !busy && !restoreBusy) setConfirmRestore(false)
         }}>
           <div data-roles-restore-confirm role="dialog" aria-modal="true" aria-label={restoreView.title}>
             <strong data-restore-title>{restoreView.title}</strong>
@@ -733,22 +848,29 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
                 {line}
               </p>
             ))}
+            {restoreError === undefined ? null : (
+              <p data-restore-error role="alert">
+                {restoreError}
+              </p>
+            )}
             <div data-restore-actions>
-              <button type="button" data-roles-restore-cancel disabled={busy} onClick={() => setConfirmRestore(false)}>
+              <button
+                type="button"
+                data-roles-restore-cancel
+                disabled={busy || restoreBusy}
+                onClick={() => setConfirmRestore(false)}
+              >
                 取消
               </button>
               <button
                 type="button"
                 data-roles-restore-ok
                 data-confirm-tone="warn"
-                disabled={busy}
-                aria-busy={busy ? 'true' : 'false'}
-                onClick={() => {
-                  setConfirmRestore(false)
-                  props.onRestoreDefaults()
-                }}
+                disabled={busy || restoreBusy}
+                aria-busy={busy || restoreBusy ? 'true' : 'false'}
+                onClick={() => void confirmRestoreNow()}
               >
-                {busy ? '恢复中…' : restoreView.confirmLabel}
+                {busy || restoreBusy ? '恢复中…' : restoreView.confirmLabel}
               </button>
             </div>
           </div>
@@ -765,8 +887,14 @@ export function RoleEditorList(props: RoleEditorListProps): React.ReactElement {
           onSave={submitSkill}
           onRestoreBuiltin={editing.skill.source === 'builtin' ? (id) => {
             setEditing(undefined)
-            props.onSave(undefined, [{ op: 'restoreBuiltin', id }])
-            setNotice(`已把内置技能「${editing.skill.title}」恢复为出厂正文`)
+            void runSkillSave(
+              () => props.onSave(undefined, [{ op: 'restoreBuiltin', id }]),
+              `已把内置技能「${editing.skill.title}」恢复为出厂正文`,
+              () =>
+                setLibrary((previous) =>
+                  previous.map((item) => (item.id === id ? { ...item, modified: false } : item)),
+                ),
+            )
           } : undefined}
         />
       ) : (

@@ -151,7 +151,7 @@ async function actConfirmed(bridge: Bridge, action: PanelAction): Promise<Awaite
   return bridge.act(SESSION, { type: 'confirmPending', pendingId: first.pendingId })
 }
 
-test('未启用时除 toggle 外全部动作被拒 NOT_ENABLED，快照仍可读', async () => {
+test('未启用时除 toggle 与全局配置外全部动作被拒 NOT_ENABLED，快照仍可读', async () => {
   const { bridge } = setup()
   const actions: PanelAction[] = [
     { type: 'dispatch' },
@@ -162,8 +162,9 @@ test('未启用时除 toggle 外全部动作被拒 NOT_ENABLED，快照仍可读
     { type: 'receipt', taskId: 't1' },
     { type: 'saveMemory', track: 'public', name: 'conv', body: '- a' },
     { type: 'deleteMemory', track: 'public', name: 'conv' },
-    { type: 'saveRole', role: roleOf('dev', '开发') },
-    { type: 'deleteRole', roleId: 'dev' },
+    // r69：saveRole / deleteRole / restoreDefaultRoles / saveSettings 是**全局配置**，未启用时
+    // 必须放行（设置页是 root 座位，只能发 sessionId 'current'，按会话判开关会 100% 误伤）。
+    // 放行后的行为与拒绝语义由 test/zz-r69-role-model.test.ts 覆盖。
   ]
   for (const action of actions) {
     const result = await bridge.act(SESSION, action)

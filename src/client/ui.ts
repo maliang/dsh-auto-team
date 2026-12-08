@@ -417,7 +417,7 @@ export function restoreConfirmView(input: RestoreConfirmInput): RestoreConfirmVi
     title: '恢复默认角色与内置技能',
     lines: [
       `这会把 ${builtinRoles} 个内置角色与 ${builtinSkills} 条内置技能恢复为出厂版本：`,
-      `· ${builtinRoles} 个内置角色 → 名称 / 描述 / 提示词 / 技能 / 模型全部回到出厂定义`,
+      `· ${builtinRoles} 个内置角色 → 名称 / 描述 / 提示词 / 技能 / 模型全部回到出厂定义；**已设置的默认模型会一并清除**，恢复后回到「跟随会话默认」`,
       `· ${builtinSkills} 条内置技能 → 正文回到出厂，已修改标记清除`,
       customRoles + userSkills === 0
         ? '你还没有自建角色与自建/导入/系统技能，本次不会删除任何用户数据。'

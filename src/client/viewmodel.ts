@@ -636,6 +636,61 @@ export function hintOf(feedback: ActFeedback): string | undefined {
 }
 
 /**
+ * 角色/技能保存的结果（r69）：设置页把 `actFeedback` 的结果原样交给角色卡，
+ * 让「保存被拒」这件事有处可读，而不是只在设置页顶部闪一下、卡片里仍显示旧值。
+ */
+export interface RoleSaveOutcome {
+  ok: boolean
+  /** 人能读懂的一句话；成功时是宿主 notices（如「已保存角色 架构师（architect）」）。 */
+  message?: string
+}
+
+/** ActFeedback → 角色卡可直接显示的结果（拒绝/传输失败都必须带原因）。 */
+export function roleSaveOutcome(feedback: ActFeedback): RoleSaveOutcome {
+  return { ok: feedback.ok, message: hintOf(feedback) }
+}
+
+/**
+ * 「恢复默认角色与内置技能」的结果判定（r69）：对话框只在**宿主确认成功**后关闭，
+ * 失败时留在原地并显示原因 —— 这个动作会覆盖用户自建内容（含清除已设置的默认模型），
+ * 关掉对话框再悄悄失败 = 用户以为恢复成功了。
+ */
+export function restoreConfirmAfter(
+  outcome: RoleSaveOutcome,
+  done: string,
+): { close: boolean; message: string } {
+  if (outcome.ok) {
+    const message = (outcome.message ?? '').trim()
+    return { close: true, message: message === '' ? done : message }
+  }
+  const message = (outcome.message ?? '').trim()
+  return { close: false, message: message === '' ? '恢复未生效（宿主未说明原因）' : message }
+}
+
+/**
+ * 技能库本地列表的**成功门**（r69）。
+ *
+ * 宿主没点头（NOT_ENABLED / BAD_REQUEST / 传输失败 / Promise reject）时一律**不动**本地列表：
+ * 旧实现先 `setLibrary(...)` 乐观改成「成功的样子」再发请求，拒绝时提示说失败、列表却已经变了 ——
+ * 用户重开设置又变回去，正是「界面先答应、磁盘没动」的另一处复现点。
+ *
+ * 单测直接打这里：`apply` 只有 `ok === true` 才会被调用一次。
+ */
+export async function applySkillMutation(
+  send: () => RoleSaveOutcome | Promise<RoleSaveOutcome>,
+  apply: () => void,
+): Promise<RoleSaveOutcome> {
+  let outcome: RoleSaveOutcome
+  try {
+    outcome = await send()
+  } catch (err) {
+    outcome = { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+  if (outcome.ok) apply()
+  return outcome
+}
+
+/**
  * 发一个动作并**保证**拿到一句能给用户看的话。
  *
  * 为什么要包一层：`act` 可能 reject（宿主路由未注册、网络中断、宿主侧抛异常）。

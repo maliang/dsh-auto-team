@@ -64,6 +64,32 @@ auto-team-host (dsh-auto-team): Error: cannot get property "<service>" without i
 
 一旦出现，说明 `src/host/index.ts` 的 `inject` 漏了服务（cordis 对未注入服务**直接抛错**，不是返回 undefined）。详见 §5。
 
+### 3.1 隔离数据根：`HOME` 与 `DSH_HOME` 必须**同时**设（r69 实测，只设 HOME 不生效）
+
+想拿真实 profile 的副本做实验、又不碰用户数据时，两个变量缺一不可：
+
+```bash
+cd /tmp/r69-qa
+DSH_HOME=/tmp/r69-qa/dshhome HOME=/tmp/r69-qa/home ELECTRON_RUN_AS_NODE=1 \
+  "/Applications/DeepSeek Harness.app/Contents/MacOS/DeepSeek Harness" \
+  "/Applications/DeepSeek Harness.app/Contents/Resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js" \
+  --profile r69qa --no-open --port 51892
+```
+
+- `@deepseek-ai/dsh-home-paths` 的 `resolveDshHome()` 是 `process.env.DSH_HOME ?? join(homedir(), '.dsh')`；**只设 `HOME` 仍会解析到真实 `/Users/<me>/.dsh`**。
+- 插件自己的数据根另走 `os.homedir()`（`src/host/index.ts` 的 `const home = homedir()`），所以 `HOME` 也不能省 —— 只设 `DSH_HOME` 会让插件把角色/记忆写进真实家目录。
+- profile 目录 = `$DSH_HOME/profiles/<name>`（`cp -a ~/.dsh/profiles/desktop` 一份，实测 268–460MB；**不要**把真实 `auto-team` 数据拷进去，要让插件自己播种）。
+- **动真实数据前的护栏**：起宿主之前先存校验和基线，收尾比一次：
+
+```bash
+find ~/.dsh/auto-team -maxdepth 2 -type f -exec shasum {} \; | sort > /tmp/real-before.txt
+# …跑完…
+find ~/.dsh/auto-team -maxdepth 2 -type f -exec shasum {} \; | sort > /tmp/real-after.txt
+diff /tmp/real-before.txt /tmp/real-after.txt && echo REAL-DATA-UNTOUCHED
+```
+
+收尾还要确认端口与进程都退了：`lsof -nP -iTCP:51892 -sTCP:LISTEN` 为空、`pgrep -f "profile r69qa"` 无输出。
+
 ## 4. 取页面与控制台
 
 token URL 会 303 → `./` 并下发 `dsh-auth-*` cookie，**curl 必须带 cookie jar**：
