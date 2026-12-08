@@ -51,8 +51,22 @@
     "deepseek-harness",
     "plugin",
     "multi-agent",
-    "auto-team"
+    "auto-team",
+    "agent-team",
+    "orchestration"
   ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maliang/dsh-auto-team.git",
+    "directory": ""
+  },
+  "homepage": "https://github.com/maliang/dsh-auto-team#readme",
+  "bugs": {
+    "url": "https://github.com/maliang/dsh-auto-team/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "@types/react": "^18.3.12",
