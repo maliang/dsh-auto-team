@@ -115,6 +115,8 @@ export interface TaskReview {
 export interface PlanTask {
   id: string
   title: string
+  /** r71：给用户看的任务大白话总结（成员回执时可带；缺省由 shared/plain-summary.ts 的模板兜底）。 */
+  plainSummary?: string
   /** 执行该任务的角色 id（派发时据此创建成员）。 */
   roleId: string
   /** 必须先完成的任务 id（空数组 = 可立即派发）。 */
@@ -126,6 +128,13 @@ export interface PlanTask {
   memberId?: string
   /** 最近一次门禁证据（AC-19：命令、退出码、输出尾部、全量日志路径）。 */
   evidence?: GateEvidence
+  /**
+   * r72：本任务是否要求「先红证明」（无修复时新测试失败的证据）。
+   * 只在严格 `=== true` 时出现；缺省/false = 不要求，旧行为不变。
+   */
+  requireRedProof?: boolean
+  /** r72：该任务已落盘的最后一份有效红证（是否有效由 shared/red-proof.ts 判）。 */
+  redProof?: RedProofEvidence
   /** r42：最近一次人工验收结论（门禁通过进入 `review` 时写 pass，打回时写 fail）。 */
   review?: TaskReview
   /**
@@ -607,6 +616,18 @@ export interface GateEvidence {
   at: number
 }
 
+/** r72 红证：先红 = 无修复时新测试失败的一条证据。exitCode=0 / null（超时、信号）都不是红证。 */
+export interface RedProofEvidence {
+  /** 执行的红证命令（非空）。 */
+  command: string
+  /** 留下 0/null 以记录真实提交；是否有效由 shared/red-proof.ts 判。 */
+  exitCode: number | null
+  /** 输出尾部。 */
+  tail: string
+  /** 证据产生时刻（epoch ms）。 */
+  at: number
+}
+
 /* ─────────────────────────── 运行账本（RunState v2 的组成部分） ─────────────────────────── */
 
 /**
@@ -813,6 +834,8 @@ export interface RoleUsageView {
 export interface TaskDetailView {
   id: string
   title: string
+  /** r71：给用户看的任务大白话总结（可选；终态缺省时模板兜底，非终态缺省为空）。 */
+  plainSummary?: string
   roleId: string
   roleName: string
   status: TaskStatus
@@ -820,6 +843,10 @@ export interface TaskDetailView {
   acceptance: string
   writeScopes?: string[]
   evidence?: GateEvidence
+  /** r72：是否要求先红证明（仅严格 true 时出现）。 */
+  requireRedProof?: boolean
+  /** r72：已落盘的最后一份有效红证。 */
+  redProof?: RedProofEvidence
   usage: UsageCell
   duration: DurationCell
   /** 返工次数（缺省 = 0 次，界面不显示 0）。 */
@@ -1398,8 +1425,8 @@ export type PanelAction =
    * 两者都缺省 = 恢复所有需要恢复的任务（幂等：窗口内重复调用必须 resumed=0）。
    */
   | { type: 'resume'; taskId?: string; memberId?: string }
-  /** 成员自述完成 → 跑门禁 → 判定（AC-19）；note 写入证据说明。 */
-  | { type: 'receipt'; taskId: string; note?: string }
+  /** 成员自述完成 → 跑门禁 → 判定（AC-19）；note 写入证据说明，plainSummary 是给用户看的大白话总结，redProof 是先红证明。 */
+  | { type: 'receipt'; taskId: string; note?: string; plainSummary?: string; redProof?: RedProofEvidence }
   /**
    * t2：人工验收结论 —— `review` 态的唯一出口。
    *

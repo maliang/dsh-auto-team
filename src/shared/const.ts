@@ -52,9 +52,9 @@ export const SKILL_LIST_LIMIT = 200
 /**
  * 自动派发连续失败的重试上限（次，r13 AC-8/AC-10）。
  *
- * 达到上限后**停止自动重试**并写一条状态活动（「自动派发连续失败，需人工处理」），
- * 直到用户显式动作（`auto_team_dispatch` / 确认 / 继续）才 `reset()` —— 否则一个坏计划
- * 会在 watcher 每 1.5s 的 tick 上无限重试，把宿主日志与成员配额一起烧掉。
+ * 达到上限后进入冷却（`AUTO_DISPATCH_COOLDOWN_MS`，缺省 30s）并写一条状态活动；
+ * 冷却到期后自动重试一次：重试失败会重新累计并再次进入冷却，成功则清零。
+ * 否则一个坏计划会在 watcher 每 1.5s 的 tick 上无限重试，把宿主日志与成员配额一起烧掉。
  */
 export const AUTO_DISPATCH_RETRY_LIMIT = 3
 

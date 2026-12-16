@@ -146,15 +146,15 @@ test('不退化：无写盘 / historyNeutral 写盘都保留 5s 合并读，改�
   const h = createHarness(store, root)
   try {
     h.store.save(stateOf())
-    // 第一次快照读盘并建 memo。注意每次快照本身的 `latestForSession` 也会 `list()` 一次，
-    // 所以用「相邻两次快照的 list 增量」做判据：命中 memo = 只多 1 次（loadState），
-    // memo 失效 = 多 2 次（loadState + historyOf）。
+    // 第一次快照读盘并建 memo。r70 起 `latestForSession` 改为单遍扫描、不再调 `list()`，
+    // 所以用「相邻两次快照的 list 增量」做判据：命中 memo = 0 次（latestForSession 只 readdir+load，
+    // historyOf 走 memo），memo 失效 = 1 次（historyOf 重新 list）。
     assert.equal(h.bridge.snapshot(SESSION).runs?.[0]?.status, 'draft')
     const base = store.listCalls
 
     // 无写盘：同一 5 秒窗口内再次快照必须命中 memo。
     h.bridge.snapshot(SESSION)
-    assert.equal(store.listCalls - base, 1, '没有写盘时不得退化成每次全量读盘')
+    assert.equal(store.listCalls - base, 0, '没有写盘时不得退化成每次全量读盘')
 
     // 只改 usage 的投影写盘（每个轮询帧都可能发生）：不推进 epoch、不失效 memo。
     const epochBefore = store.writeEpoch()
@@ -173,14 +173,14 @@ test('不退化：无写盘 / historyNeutral 写盘都保留 5s 合并读，改�
     assert.equal(store.writeEpoch(), epochBefore, 'historyNeutral 写盘不推进版本号')
     const neutralBase = store.listCalls
     h.bridge.snapshot(SESSION)
-    assert.equal(store.listCalls - neutralBase, 1, 'usage 投影写盘不得打穿历史 memo')
+    assert.equal(store.listCalls - neutralBase, 0, 'usage 投影写盘不得打穿历史 memo')
 
     // 真正改状态/终止原因的写盘：版本号推进 + memo 失效。
     store.save(stateOf({ finishedAt: NOW, termination: { kind: 'stale', reason: '收口' } }, { status: 'terminated' }))
     assert.equal(store.writeEpoch(), epochBefore + 1)
     const staleBase = store.listCalls
     const after = h.bridge.snapshot(SESSION)
-    assert.equal(store.listCalls - staleBase, 2, '改状态的写盘必须让历史 memo 失效（多读一次 list）')
+    assert.equal(store.listCalls - staleBase, 1, '改状态的写盘必须让历史 memo 失效（多读一次 list）')
     assert.equal(after.runs?.[0]?.status, 'terminated')
     assert.equal(after.runs?.[0]?.terminationReason, '收口')
 

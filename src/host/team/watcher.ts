@@ -12,7 +12,7 @@
 import type { RunState } from '../store.ts'
 import type { RunsStore } from '../store.ts'
 import { PLAN_TERMINAL_STATUSES, STALL_ALERTS_LIMIT } from '../store.ts'
-import type { ActivityEvent, AutoTeamSettings, MemberListSource, PlanTask } from '../../shared/types.ts'
+import type { ActivityEvent, AutoTeamSettings, MemberListSource, PlanTask, RunSummary } from '../../shared/types.ts'
 import { MAX_ATTEMPTS, STALL_MS, STEP_BUDGET, STEP_REMINDER_AT, WATCHER_INTERVAL_MS } from '../config.ts'
 import { applyReceipt, needsReviewOf, stuckGateOf } from './dispatch.ts'
 import { appendMessage, makeMessage } from './messages.ts'
@@ -115,6 +115,16 @@ export interface MemberWatcher {
    * `rootId` 缺省 = 最近一条记录（给「还不知道会话 id」的调用方兜底）。
    */
   memberListHealth(rootId?: string): MemberListSource | undefined
+}
+
+/**
+ * P0-2（r70）：已收口的 run 是否可以直接跳过对账 —— 只认「summary 说 `active === false` **且**
+ * 计划显式处于终态（terminated/cancelled）」。`active` 缺失（旧文件）不跳过；paused/rework/gate/
+ * interrupted 的 run 因仍有未终结任务而 `active === true`，同样不跳过。哨兵值保持保守：
+ * 宁可多 load 一次，也不把可能仍需对账的 run 静默漏掉。
+ */
+export function summaryIsSettled(summary: Pick<RunSummary, 'active' | 'status'>): boolean {
+  return summary.active === false && (summary.status === 'terminated' || summary.status === 'cancelled')
 }
 
 /**
@@ -696,6 +706,9 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
       let changed = 0
 
       for (const summary of runs) {
+        // P0-2（r70）：终态且无活跃任务的 run 先跳过，连 runId 锁都不拿（旧实现先 lock+load 再发现
+        // 无事可做，本机 350/351 个 run 都在这里白解析一遍）。
+        if (summaryIsSettled(summary)) continue
         // 对账是「load → await 名单/发提醒 → 改 → save」的读改写：整段在 runId 锁内跑，
         // 锁内重新 load（上面的 `runs` 列表只是待办清单，不是写盘判据）。
         changed += await deps.store.withRunLock(summary.runId, async (): Promise<number> => {

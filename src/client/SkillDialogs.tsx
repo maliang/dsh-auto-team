@@ -37,7 +37,7 @@ import { skillSourceLabel } from './ui.ts'
  * 宿主自绘标题栏的 `-webkit-app-region: drag` 风险留在真机清单里（AC-12~AC-15 同批验）。
  */
 function useModalShell(onClose: () => void, busy: boolean): {
-  panelRef: React.RefObject<HTMLDivElement>
+  panelRef: React.RefObject<HTMLDivElement | null>
   onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => void
 } {
   const panelRef = React.useRef<HTMLDivElement>(null)

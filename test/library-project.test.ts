@@ -338,7 +338,7 @@ test('r20：历史行用时 —— 客户端派生与宿主 durationOfSummary �
   assert.deepEqual(hostRows.get('r-running')?.duration, { startAt: 1_000, endAt: at, ms: 9_000, text: '9 秒', state: 'running' })
 })
 
-test('AC-5：flowOf 节点带上角色名与 roleId（客户端按角色分列的唯一依据）', () => {
+test('AC-5：flowOf 节点带上角色名与 roleId（r70 客户端泳道归属的依据；column 仅兼容别名）', () => {
   const flow = flowOf([
     detailOf('t1', { roleId: 'dev', roleName: '开发', status: 'done' }),
     detailOf('t2', { roleId: 'qa', roleName: '测试', dependsOn: ['t1'] }),
@@ -347,6 +347,8 @@ test('AC-5：flowOf 节点带上角色名与 roleId（客户端按角色分列�
   assert.deepEqual(flow.nodes.map((node) => node.roleId), ['dev', 'qa'])
   assert.equal(flow.nodes[0]?.column, 0)
   assert.equal(flow.nodes[1]?.column, 1)
+  // r70：节点归属由 roleId/roleName 决定泳道；swimlane 布局里 startAt 存在才进时间轴。
+  assert.deepEqual(flow.nodes.map((node) => [node.roleId, node.roleName]), [['dev', '开发'], ['qa', '测试']])
 })
 
 /* ─────────────────── AC-14：旧文案不许在源码里复活 ─────────────────── */

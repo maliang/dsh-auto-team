@@ -373,7 +373,7 @@ export function resetTabMemory(): void {
 
 /** 滚动位置跨页签切换保持（页签组件会被卸载，useState 存不住）。 */
 export function useTabScroll(key: string): {
-  ref: React.RefObject<HTMLDivElement>
+  ref: React.RefObject<HTMLDivElement | null>
   onScroll: () => void
 } {
   const ref = React.useRef<HTMLDivElement>(null)

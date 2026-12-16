@@ -13,13 +13,13 @@
  *  - 用时：done 缺起止 → `unavailable` + 原因（旧实现给 `not-started`，会红）；
  *    pending → `not-started`；完整记录 → 文本逐字不变（显式字面量断言）。
  *
- * 真实残留数据：用例只读 `~/.dsh/auto-team/runs/`，把两个 run 复制到仓库外的隔离临时目录后
- * 再跑收口逻辑，**不碰真实文件**；没有这两个文件的环境（非本开发机）显式 skip 并说明去 QA 报告看证据。
+ * 残留 run 收口：默认用内联合成夹具（对齐真机两个残留 run 的收口前形状），不依赖用户实盘数据；
+ * 真实文件校验保留为可选钩子 `R24_REAL_RUN`（指向真实 runs 目录），缺省 skip。
  */
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { createBridge, type Bridge } from '../src/host/bridge.ts'
@@ -35,7 +35,7 @@ import {
 } from '../src/host/store.ts'
 import type { HostMember } from '../src/host/team/watcher.ts'
 import { LEGACY_TASK_TIME_REASON, UNAVAILABLE_TEXT, durationCellOf } from '../src/shared/duration.ts'
-import type { MemberBinding, Plan, PlanTask, TaskStatus } from '../src/shared/types.ts'
+import type { MemberBinding, MessageRecord, Plan, PlanTask, TaskStatus } from '../src/shared/types.ts'
 
 const NOW = 1_700_000_000_000
 const SESSION = 'sess-r24'
@@ -510,50 +510,139 @@ test('taskDurationsOf：done 缺起止 → unavailable+原因；pending → not-
 })
 
 // ---------------------------------------------------------------------------
-// 真实残留数据（仓库外 /tmp 副本；绝不改 ~/.dsh/auto-team/runs 里的真实文件）
+// 残留 run 的 /tmp 副本：内联合成夹具（默认不读 ~/.dsh/auto-team/runs）
+// 真实文件校验保留为可选钩子：设置 R24_REAL_RUN=<runs 目录> 才跑，缺省 skip。
 // ---------------------------------------------------------------------------
 
-const REAL_RUNS_DIR = join(homedir(), '.dsh', 'auto-team', 'runs')
-const REAL_RUN_FILES = ['run-mwa9n8xf-1c61.json', 'run-mwa9uuow-1c61.json']
-/** 真实文件的最后活动时刻（2026-11-10 现场值）：用字面量锁住「finishedAt 不是 now」。 */
+/** 真机两个残留 run 的 runId（2026-11-10 现场值）。 */
+const REAL_RUN_IDS = ['run-mwa9n8xf-1c61', 'run-mwa9uuow-1c61'] as const
+/** 真机文件的最后活动时刻（现场值）：用字面量锁住「finishedAt 不是 now」。 */
 const REAL_EXPECTED_LAST_ACTIVITY: Record<string, number> = {
   'run-mwa9n8xf-1c61': 1794289508191,
   'run-mwa9uuow-1c61': 1794291394249,
 }
+/** 可选真机钩子：显式指向真实 runs 目录才跑；缺省 skip，门禁不依赖用户实盘数据。 */
+const REAL_RUNS_DIR = process.env.R24_REAL_RUN
 
-test('真机残留 run 的 /tmp 副本：收口为 terminated、finishedAt=最后活动时刻、原因可读且二次运行零改写', (t) => {
-  const missing = REAL_RUN_FILES.filter((file) => !existsSync(join(REAL_RUNS_DIR, file)))
-  if (missing.length > 0) {
-    // 非本开发机：不伪造成绿，也不让其他环境红。真机证据见 QA-REPORT 的「真实数据验证」一节。
-    t.skip(`本机没有真实残留 run（缺 ${missing.join('、')}），真实数据验证见 QA-REPORT`)
-    return
+function messageOf(
+  at: number,
+  from: string,
+  to: string,
+  body: string,
+  extra: Partial<MessageRecord> = {},
+): MessageRecord {
+  return { at, from, to, body, messageId: `msg-${at}-1`, ...extra }
+}
+
+/**
+ * 合成夹具：对齐真机两个残留 run 的「收口前」形状（真机现场已被自愈收口，不能再依赖它）。
+ *  - `plan.status='draft'`、无 `finishedAt`/`termination` → 残留候选；
+ *  - 最后活动取消息账本 / 任务计时的最晚值，逐毫秒等于真机 finishedAt 字面量；
+ *  - run-mwa9n8xf：t1 running + t2 pending → 两条都必须收口为 cancelled；
+ *  - run-mwa9uuow：t1 done（终态必须原样保留）+ t2 pending → t2 收口为 cancelled。
+ */
+function residualFixtureOf(runId: (typeof REAL_RUN_IDS)[number]): RunState {
+  const lastActivity = REAL_EXPECTED_LAST_ACTIVITY[runId] as number
+  if (runId === 'run-mwa9n8xf-1c61') {
+    return stateOf({
+      plan: planOf({
+        runId,
+        createdAt: 1794289507827,
+        status: 'draft',
+        maxConcurrent: 2,
+        tasks: [
+          taskOf('t1', 'running', { roleId: 'frontend' }),
+          taskOf('t2', 'pending', { roleId: 'qa', dependsOn: ['t1'] }),
+        ],
+      }),
+      plannedAt: 1794289507827,
+      messages: [
+        messageOf(lastActivity, 'captain', 'frontend-t1-r9vi3s', '已派发 t1，等待成员回执', {
+          toMemberId: '3b488da8-9df4-43ff-8d84-a3616f4f599b',
+          taskId: 't1',
+        }),
+      ],
+      bindings: [bindingOf({ taskId: 't1', roleId: 'frontend', spawnedAt: lastActivity })],
+      taskTimes: { t1: { startedAt: lastActivity } },
+    })
+  }
+  return stateOf({
+    plan: planOf({
+      runId,
+      createdAt: 1794289862624,
+      status: 'draft',
+      maxConcurrent: 2,
+      tasks: [
+        taskOf('t1', 'done', { roleId: 'frontend' }),
+        taskOf('t2', 'pending', { roleId: 'qa', dependsOn: ['t1'] }),
+      ],
+    }),
+    plannedAt: 1794289862624,
+    messages: [
+      messageOf(1794289863062, 'captain', 'frontend-t1-r9vi3s-2', '已派发 t1', { taskId: 't1' }),
+      messageOf(1794290745102, 'frontend-t1-r9vi3s-2', 'captain', 't1 回执通过', { taskId: 't1' }),
+      messageOf(lastActivity, 'captain', 'frontend-t1-r9vi3s-2', '收尾消息（最后活动时刻）', { taskId: 't1' }),
+    ],
+    bindings: [bindingOf({ taskId: 't1', roleId: 'frontend', spawnedAt: 1794289863062 })],
+    taskTimes: { t1: { startedAt: 1794289863062, endedAt: 1794290745102 } },
+  })
+}
+
+/** 对两个残留 run 跑收口并逐条断言收口语义，再验证二次运行零改写（字节级）。 */
+function assertStaleReconcile(store: RunsStore, dir: string, before: Map<string, RunState>): void {
+  const reconciled = reconcileStalePlans(store, { now: Date.now() })
+  assert.deepEqual(reconciled.sort(), [...before.keys()].sort())
+
+  for (const [runId, source] of before) {
+    const closed = store.load(runId)
+    assert.equal(closed?.plan.status, 'terminated', `${runId} 必须收口为 terminated`)
+    assert.equal(closed?.finishedAt, REAL_EXPECTED_LAST_ACTIVITY[runId], `${runId} finishedAt 必须是最后活动时刻`)
+    assert.equal(closed?.finishedAt, lastActivityAtOf(source), '与源数据的最后活动时刻逐毫秒相等')
+    assert.equal(closed?.termination?.kind, 'stale')
+    assert.equal(closed?.termination?.reason, STALE_PLAN_REASON)
+    assert.equal(typeof closed?.termination?.reason, 'string')
+    assert.ok((closed?.termination?.reason ?? '').length > 0, 'termination.reason 必须可读')
+    // 收口**同一次落盘**把残留任务一并终结（否则终态 run 里还留着 running/pending 的
+    // 假活任务，面板 ongoing/active 会自相矛盾）。已终态任务必须原样保留；非终态任务则逐条
+    // 断言四个字段，消息账本仍原样保留。
+    const TERMINAL_TASK_STATUSES = new Set(['done', 'failed', 'cancelled', 'skipped', 'interrupted'])
+    const closedTasks = closed?.plan.tasks ?? []
+    assert.equal(closedTasks.length, source.plan.tasks.length, `${runId} 任务数量不得增减`)
+    const expectedCancelReason = `计划已收口：${closed?.termination?.reason ?? ''}`
+    source.plan.tasks.forEach((task, index) => {
+      const after = closedTasks[index]
+      assert.equal(after?.id, task.id)
+      if (TERMINAL_TASK_STATUSES.has(task.status)) {
+        assert.deepEqual(after, task, `${runId}/${task.id} 已终态任务必须逐字保留`)
+        return
+      }
+      assert.equal(after?.status, 'cancelled', `${runId}/${task.id} 残留任务必须终结为 cancelled`)
+      assert.equal(after?.cancelledAt, closed?.finishedAt, `${runId}/${task.id} cancelledAt 必须等于 run 的 finishedAt`)
+      assert.equal(after?.cancelReason, expectedCancelReason, `${runId}/${task.id} 收口原因必须可读且带前缀`)
+      assert.equal(after?.cancelledBy, 'stale', `${runId}/${task.id} 来源必须是 stale`)
+      // 除这四个字段外的任务事实（标题/依赖/验收/写域…）不得被收口改写。
+      const { status: _s, cancelledAt: _a, cancelReason: _r, cancelledBy: _b, ...restAfter } = after ?? {}
+      const { status: _taskStatus, ...taskRest } = task
+      assert.deepEqual(restAfter, taskRest, `${runId}/${task.id} 除终结字段外的内容必须原样`)
+    })
+    assert.deepEqual(closed?.messages, source.messages)
   }
 
-  const isolatedRoot = existsSync('/tmp') ? '/tmp' : tmpdir()
-  const isoDir = mkdtempSync(join(isolatedRoot, 'auto-team-r24-real-'))
-  try {
-    mkdirSync(isoDir, { recursive: true })
-    // 只读校验：先取源文件字节，再复制；测试结束时必须逐字节一致（证明没有直接改真实文件）。
-    const sourceBefore = REAL_RUN_FILES.map((file) => readFileSync(join(REAL_RUNS_DIR, file)))
-    for (const file of REAL_RUN_FILES) copyFileSync(join(REAL_RUNS_DIR, file), join(isoDir, file))
+  // 幂等：第二次启动不再改写（字节级比较）。
+  const bytesAfterFirst = snapshotDir(dir)
+  assert.deepEqual(reconcileStalePlans(store, { now: Date.now() + 1 }), [])
+  assert.deepEqual(snapshotDir(dir), bytesAfterFirst)
+}
 
+test('残留 run 的 /tmp 副本（合成夹具）：收口为 terminated、finishedAt=最后活动时刻、原因可读且二次运行零改写', () => {
+  const isoDir = mkdtempSync(join(tmpdir(), 'auto-team-r24-synthetic-'))
+  try {
     const store = new RunsStore(isoDir)
     const before = new Map<string, RunState>()
-    for (const file of REAL_RUN_FILES) {
-      const runId = file.slice(0, -'.json'.length)
-      const raw = store.load(runId)
-      assert.ok(raw, `${file} 必须能按真实落盘格式读出`)
-      // 部署时序自愈：本机制上线后，真实宿主启动时会把源文件本身收口（这正是本次修复的
-      // 目的）。此时副本已是收口后的形状 —— 先核对它确实等于期望结果，再把副本还原成
-      // 「收口前」形状，继续验证收口逻辑本身；否则这条回归会在真机部署后变成时效炸弹。
-      if (raw.plan.status !== 'draft' || raw.finishedAt !== undefined || raw.termination !== undefined) {
-        assert.equal(raw.plan.status, 'terminated', `${file} 若已被真实宿主收口，状态必须是 terminated`)
-        assert.equal(raw.finishedAt, REAL_EXPECTED_LAST_ACTIVITY[runId], `${file} 已收口时 finishedAt 必须是最后活动时刻`)
-        assert.equal(raw.termination?.kind, 'stale')
-        store.save({ ...raw, plan: { ...raw.plan, status: 'draft' }, finishedAt: undefined, termination: undefined })
-      }
+    for (const runId of REAL_RUN_IDS) {
+      store.save(residualFixtureOf(runId))
       const state = store.load(runId)
-      assert.ok(state, `${file} 还原成收口前形状后必须仍能读出`)
+      assert.ok(state, `${runId} 合成夹具必须能按落盘格式读出`)
       // 三条前置事实：未收口、无终止记录、确实已超过阈值（否则这条用例没有验证意义）。
       assert.equal(state.plan.status, 'draft')
       assert.equal(state.finishedAt, undefined)
@@ -561,57 +650,65 @@ test('真机残留 run 的 /tmp 副本：收口为 terminated、finishedAt=最�
       assert.equal(lastActivityAtOf(state), REAL_EXPECTED_LAST_ACTIVITY[runId])
       assert.ok(
         lastActivityAtOf(state) < Date.now() - STALE_PLAN_MS,
-        `${runId} 的最后活动已超过 30 分钟，现场数据应当被收口`,
+        `${runId} 的最后活动已超过 30 分钟，合成残留应当被收口`,
       )
       before.set(runId, state)
     }
+    assertStaleReconcile(store, isoDir, before)
+  } finally {
+    rmSync(isoDir, { recursive: true, force: true })
+  }
+})
 
-    const reconciled = reconcileStalePlans(store, { now: Date.now() })
-    assert.deepEqual(reconciled.sort(), [...before.keys()].sort())
+test('可选真机钩子（R24_REAL_RUN）：真实残留 run 副本收口语义与合成夹具一致且不碰源文件', (t) => {
+  if (REAL_RUNS_DIR === undefined || REAL_RUNS_DIR === '') {
+    t.skip('未设置 R24_REAL_RUN（真实 runs 目录），真机校验为可选钩子')
+    return
+  }
+  const missing = REAL_RUN_IDS.filter((runId) => !existsSync(join(REAL_RUNS_DIR, `${runId}.json`)))
+  if (missing.length > 0) {
+    t.skip(`R24_REAL_RUN 目录缺少真实 run：${missing.join('、')}`)
+    return
+  }
 
-    for (const [runId, source] of before) {
-      const closed = store.load(runId)
-      assert.equal(closed?.plan.status, 'terminated', `${runId} 必须收口为 terminated`)
-      assert.equal(closed?.finishedAt, REAL_EXPECTED_LAST_ACTIVITY[runId], `${runId} finishedAt 必须是最后活动时刻`)
-      assert.equal(closed?.finishedAt, lastActivityAtOf(source), '与源数据的最后活动时刻逐毫秒相等')
-      assert.equal(closed?.termination?.kind, 'stale')
-      assert.equal(closed?.termination?.reason, STALE_PLAN_REASON)
-      assert.equal(typeof closed?.termination?.reason, 'string')
-      assert.ok((closed?.termination?.reason ?? '').length > 0, 'termination.reason 必须可读')
-      // r25 新语义：收口**同一次落盘**把残留任务一并终结（否则终态 run 里还留着
-      // running/pending 的假活任务，面板 ongoing/active 会自相矛盾）。已终态任务必须原样
-      // 保留；非终态任务则逐条断言四个字段，消息账本仍原样保留。
-      const TERMINAL_TASK_STATUSES = new Set(['done', 'failed', 'cancelled', 'skipped', 'interrupted'])
-      const closedTasks = closed?.plan.tasks ?? []
-      assert.equal(closedTasks.length, source.plan.tasks.length, `${runId} 任务数量不得增减`)
-      const expectedCancelReason = `计划已收口：${closed?.termination?.reason ?? ''}`
-      source.plan.tasks.forEach((task, index) => {
-        const after = closedTasks[index]
-        assert.equal(after?.id, task.id)
-        if (TERMINAL_TASK_STATUSES.has(task.status)) {
-          assert.deepEqual(after, task, `${runId}/${task.id} 已终态任务必须逐字保留`)
-          return
-        }
-        assert.equal(after?.status, 'cancelled', `${runId}/${task.id} 残留任务必须终结为 cancelled`)
-        assert.equal(after?.cancelledAt, closed?.finishedAt, `${runId}/${task.id} cancelledAt 必须等于 run 的 finishedAt`)
-        assert.equal(after?.cancelReason, expectedCancelReason, `${runId}/${task.id} 收口原因必须可读且带前缀`)
-        assert.equal(after?.cancelledBy, 'stale', `${runId}/${task.id} 来源必须是 stale`)
-        // 除这四个字段外的任务事实（标题/依赖/验收/写域…）不得被收口改写。
-        const { status: _s, cancelledAt: _a, cancelReason: _r, cancelledBy: _b, ...restAfter } = after ?? {}
-        const { status: _taskStatus, ...taskRest } = task
-        assert.deepEqual(restAfter, taskRest, `${runId}/${task.id} 除终结字段外的内容必须原样`)
-      })
-      assert.deepEqual(closed?.messages, source.messages)
+  const isoDir = mkdtempSync(join(tmpdir(), 'auto-team-r24-real-'))
+  try {
+    // 只读校验：先取源文件字节，再复制；测试结束时必须逐字节一致（证明没有直接改真实文件）。
+    const sourceBefore = REAL_RUN_IDS.map((runId) => readFileSync(join(REAL_RUNS_DIR, `${runId}.json`)))
+    for (const runId of REAL_RUN_IDS) {
+      copyFileSync(join(REAL_RUNS_DIR, `${runId}.json`), join(isoDir, `${runId}.json`))
     }
 
-    // 幂等：第二次启动不再改写（字节级比较）。
-    const bytesAfterFirst = snapshotDir(isoDir)
-    assert.deepEqual(reconcileStalePlans(store, { now: Date.now() + 1 }), [])
-    assert.deepEqual(snapshotDir(isoDir), bytesAfterFirst)
+    const store = new RunsStore(isoDir)
+    const before = new Map<string, RunState>()
+    for (const runId of REAL_RUN_IDS) {
+      const raw = store.load(runId)
+      assert.ok(raw, `${runId}.json 必须能按真实落盘格式读出`)
+      // 部署时序自愈：本机制上线后，真实宿主启动时会把源文件本身收口。此时副本已是收口后的
+      // 形状 —— 先核对它确实等于期望结果，再把副本还原成「收口前」形状，继续验证收口逻辑本身。
+      if (raw.plan.status !== 'draft' || raw.finishedAt !== undefined || raw.termination !== undefined) {
+        assert.equal(raw.plan.status, 'terminated', `${runId} 若已被真实宿主收口，状态必须是 terminated`)
+        assert.equal(raw.finishedAt, REAL_EXPECTED_LAST_ACTIVITY[runId], `${runId} 已收口时 finishedAt 必须是最后活动时刻`)
+        assert.equal(raw.termination?.kind, 'stale')
+        store.save({ ...raw, plan: { ...raw.plan, status: 'draft' }, finishedAt: undefined, termination: undefined })
+      }
+      const state = store.load(runId)
+      assert.ok(state, `${runId} 还原成收口前形状后必须仍能读出`)
+      assert.equal(state.plan.status, 'draft')
+      assert.equal(state.finishedAt, undefined)
+      assert.equal(state.termination, undefined)
+      assert.equal(lastActivityAtOf(state), REAL_EXPECTED_LAST_ACTIVITY[runId])
+      before.set(runId, state)
+    }
+    assertStaleReconcile(store, isoDir, before)
 
     // 源文件没有被本用例改动（copyFileSync 是只读源；这里再对一次字节）。
-    REAL_RUN_FILES.forEach((file, index) => {
-      assert.deepEqual(readFileSync(join(REAL_RUNS_DIR, file)), sourceBefore[index], `${file} 源文件必须原样`)
+    REAL_RUN_IDS.forEach((runId, index) => {
+      assert.deepEqual(
+        readFileSync(join(REAL_RUNS_DIR, `${runId}.json`)),
+        sourceBefore[index],
+        `${runId}.json 源文件必须原样`,
+      )
     })
   } finally {
     rmSync(isoDir, { recursive: true, force: true })

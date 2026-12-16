@@ -15,8 +15,8 @@ jobs:
           version: 10
       - uses: actions/setup-node@v4
         with:
-          # engines.node >= 22.18：node:test 直接跑 .ts 依赖原生类型擦除
-          node-version: '22.18'
+          # engines.node ^24.22.3 || >=26.13.1：node:test 直接跑 .ts 依赖原生类型擦除
+          node-version: '24.22.3'
           cache: pnpm
       - run: pnpm install --frozen-lockfile=false
       - name: 类型检查

@@ -9,21 +9,21 @@
 
 插件 = **一个双产物 npm 包**（宿主 ESM + client CJS）：
 - 宿主侧（`lib/index.js`）：把「计划 DAG / 角色 / 双轨记忆 / 门禁 / 调度」做成**纯逻辑 + 一层胶水**，通过 `ctx.tools.register`、`ctx.systemPrompt.section`、`ctx.webServer`（面板接口）、`ctx.agentTeams`（派发成员）接进 Harness；
-- client 侧（`lib/client.js`）：两个挂载面 —— `conversation.composer.dock`（32px 开关行）与 `sidebar.right.pane.tab`（四页面板）；
+- client 侧（`lib/client.js`）：两个挂载面 —— `conversation.input.left`（32px 开关行）与 `sidebar.right.pane.tab`（三页面板）；
 - 二者只通过一条 `GET/POST /api/auto-team` 契约通信，开关状态**唯一来源在宿主**（`<dataRoot>/sessions.json`），前端不另存一份。
 
 ## 2. 技术栈推荐与权衡
 
-**选定：TypeScript 5.9 + React 18 + Node ≥22.18 + tsdown 0.23（rolldown）+ pnpm 10 + node:test。**
+**选定：TypeScript 5.9 + React 19 + Node `^24.22.3 || >=26.13.1` + tsdown 0.23（rolldown）+ pnpm 10 + node:test；DSH 宿主 `>=0.3.0-rc.2 <0.4.0`（版本下界与范围均以 `package.json#engines` 为准）。**
 
 | 决策 | 选择 | 备选与被否原因 |
 |---|---|---|
 | 语言 | TypeScript（`strict` + `verbatimModuleSyntax` + `isolatedModules`） | 纯 JS：宿主 API 面窄但形状未公开文档化，没有类型无法在编译期挡住"字段名猜错"，而这类错误在运行时表现为**面板空白、无报错** |
 | 宿主构建 | tsdown（rolldown），ESM，`target: node22` | tsup/esbuild：tsdown 与宿主同源工具链，配置字段（`deps`/`outputOptions`）与团队既有插件样本一致；纯 tsc：无法做 CJS 套壳，client 产物必须包 `__ModuleLoader__` |
-| 前端 | React 18 函数组件 + 手写 CSS（宿主 token） | 不引入 UI 库：宿主已提供全部主题 token 与 `--dsw-*` 变量，引入组件库会带一套自己的设计语言，与宿主暗色主题打架；也不引入状态库，面板状态就是一个 `usePanelState` |
+| 前端 | React 19 函数组件 + 手写 CSS（宿主 token） | 不引入 UI 库：宿主已提供全部主题 token 与 `--dsw-*` 变量，引入组件库会带一套自己的设计语言，与宿主暗色主题打架；也不引入状态库，面板状态就是一个 `usePanelState` |
 | 前端构建 | tsdown 产出 CJS，banner/footer 手写 `__ModuleLoader__.load(...)` 套壳 | Vite/Next：client 产物契约是宿主 `__ModuleLoader__` 的同步 factory（`require("react")` 外部化），不是浏览器入口，Vite 生成的多 chunk/ESM 产物宿主加载不了 |
 | react | **peerDependency（optional）+ 产物里 `require("react")`** | 打进产物会让宿主出现两份 React，hooks 直接崩（典型症状：`Invalid hook call`）；打进 dependencies 会与宿主版本冲突 |
-| 测试 | `node --test` 直接跑 `.ts` 源（Node 22.18 原生类型擦除） | vitest/jest：为十几个纯函数引入一套 bundler+transform 不划算；且"直接跑源码"迫使纯逻辑模块**不许 import 宿主或本地非纯模块**，是天然的架构约束 |
+| 测试 | `node --test` 直接跑 `.ts` 源（Node 24 原生类型擦除） | vitest/jest：为十几个纯函数引入一套 bundler+transform 不划算；且"直接跑源码"迫使纯逻辑模块**不许 import 宿主或本地非纯模块**，是天然的架构约束 |
 | 包管理 | pnpm 10 + 提交 `pnpm-lock.yaml` | npm：团队 profile 安装链路本来就是 pnpm（`pnpm add file:`） |
 
 **为什么 monorepo/分层不是过度设计**：宿主侧与 client 侧**运行环境完全不同**（一个 node、一个浏览器；一个能 `import fs`、一个不能）。同一份代码不可能同时满足两边，所以从第一天就物理隔离 `src/host` / `src/client` / `src/shared`，否则开发中期一定会出现"面板里 import 了 fs"的返工。
@@ -53,11 +53,11 @@ dsh-auto-team/                      # 仓库根 = 产品根（本产品就是单
 │   │   ├── paths.ts                # 落点解析（全局数据根 / 项目记忆 / 产物目录）
 │   │   ├── store.ts                # 运行态持久化（原子写）
 │   │   ├── bridge.ts               # 面板/工具与内核之间的唯一门面
-│   │   ├── tools.ts                # 6 个模型工具定义与注册
+│   │   ├── tools.ts                # 9 个模型工具定义与注册
 │   │   ├── prompt.ts               # 队长系统提示段
-│   │   ├── http.ts                 # GET snapshot / POST act 两条路由
+│   │   ├── http.ts                 # 4 条路由：GET snapshot / library / memory + POST act
 │   │   ├── plan/{graph.ts,plan.ts}# DAG 校验与就绪计算（纯） / 计划构造（纯）
-│   │   ├── roles/{builtin.ts,repo.ts} # 6 内置角色+技能（纯） / 角色 CRUD（MD 落盘）
+│   │   ├── roles/{builtin.ts,repo.ts} # 11 内置角色 + 12 技能（纯） / 角色 CRUD（JSON 落盘）
 │   │   ├── memory/{repo.ts,inject.ts} # 双轨 MD 读写 / 注入预算（纯）
 │   │   ├── gate/gate.ts            # 质量门禁（执行验收命令，产出证据）
 │   │   └── team/{dispatch.ts,route.ts} # 并行派发（纯，注入 spawn） / 每角色模型路由预校验
@@ -67,7 +67,7 @@ dsh-auto-team/                      # 仓库根 = 产品根（本产品就是单
 │       ├── state.ts                # 轮询 + 会话 id 解析
 │       ├── styles.ts               # 仅用宿主 token 的样式表 + 注入器
 │       ├── Toggle.tsx              # 输入框下方开关行（AC-30 落点）
-│       ├── Panel.tsx               # 右栏面板壳（四页 Tabs）
+│       ├── Panel.tsx               # 右栏面板壳（三页 Tabs：任务 / 历史 / 记忆）
 │       └── tabs/{PlanTab,MembersTab,MemoryTab,RolesTab}.tsx
 ├── test/{graph,memory,plan}.test.ts # 27 例纯逻辑单测
 ├── test/adapters.test.ts          # 4 例宿主契约测试（工具 output / prompt text / HTTP 单路由分发 / 缺服务只 warn）
@@ -76,7 +76,7 @@ dsh-auto-team/                      # 仓库根 = 产品根（本产品就是单
 └── lib/{index.js,client.js}        # 构建产物，**必须入库**
 ```
 
-规模：`src` + `test` 共 3506 行（`wc -l` 实测，含 27 个测试用例）。
+规模不写死行数与用例数（随迭代变化）：在仓库根执行 `find src test -type f \( -name '*.ts' -o -name '*.tsx' \) -print0 | xargs -0 wc -l | tail -1` 看当前总行数，测试用例数以 `pnpm test` 输出为准。
 
 ## 4. 模块契约（谁能 import 谁）
 
@@ -85,12 +85,12 @@ dsh-auto-team/                      # 仓库根 = 产品根（本产品就是单
 | 文件 | 职责 | 可依赖 | 测试方式 |
 |---|---|---|---|
 | `src/shared/types.ts` | 跨端类型（Plan/Role/PanelSnapshot/PanelAction…） | 无 | 编译期 |
-| `src/host/config.ts` | 常量：并发 3/上限 8、记忆预算 4000 字符、每任务 20 行、门禁 300s、轮询 5s、`/api/auto-team` | 无 | — |
+| `src/host/config.ts` | 常量：并发 3/上限 8、记忆预算 4000 字符、每任务 20 行、门禁 300s、轮询：活跃 2s / 空闲 5s、`/api/auto-team` | 无 | — |
 | `src/host/paths.ts` | `~/.dsh/auto-team/{runs,roles,skills,memory/public}`、`<ws>/.auto-team/{memory,artifacts}`；空工作区归一为 `/default`（防止写进 cwd） | 无 | 单测 |
 | `src/host/plan/graph.ts` | `validateGraph`（空/重复/未知依赖/自依赖/成环，各给一条中文原因）、`findCycle`、`readyTasks`、`blockedTasks`、`topoLayers` | 无（纯函数） | 单测 10 例 |
 | `src/host/plan/plan.ts` | `buildPlan` 自动补 `t1..tN`、拒空标题/空角色、并发夹到 1..8；`planFingerprint`、`progressOf` | config / graph | 单测 |
-| `src/host/roles/builtin.ts` | 6 内置角色（pm/architect/dev/qa/docs/reviewer）+ 6 技能正文；`composeSkillPrompt` | 无（纯） | 间接 |
-| `src/host/roles/repo.ts` | 角色 CRUD（`<dataRoot>/roles/*.md`）：内置可改不可删、拒 id `captain`、`provider+model` 缺一即"跟随会话默认" | shared | 手工 |
+| `src/host/roles/builtin.ts` | 11 内置角色 + 12 技能正文；`composeSkillPrompt` | 无（纯） | 间接 |
+| `src/host/roles/repo.ts` | 角色 CRUD（`<dataRoot>/roles/<id>.json`）：内置可改不可删、拒 id `captain`、`provider+model` 缺一即"跟随会话默认" | shared | 手工 |
 | `src/host/memory/repo.ts` | 双轨 MD 读写：`safeMemoryName` 拒一切路径逃逸（`/ \ \0 . ..`、点开头、>64 字符）；`appendMemoryLines` 限 20 行并回报 `truncated` | shared | 单测 9 例 |
 | `src/host/memory/inject.ts` | `selectMemory(goal, candidates, budget)`：project 优先于 public，再按相关度，超 4000 字符截断并打 `[截断]` | 无（纯） | 单测 |
 | `src/host/gate/gate.ts` | `runGate`：执行任务验收命令，全文落 `<artifacts>/<taskId>.log`，产出 `GateEvidence{command,exitCode,tail,artifacts}`；无验收命令 → exitCode -1「需要人工确认后放行」 | shared | 手工 |
@@ -98,17 +98,17 @@ dsh-auto-team/                      # 仓库根 = 产品根（本产品就是单
 | `src/host/team/route.ts` | `preflightRoutes`：派发前用 `llm.resolveCallConfig` 校验每角色模型；`routeDrift` 报告"声明的模型与实际不符" | shared | 手工 |
 | `src/host/store.ts` | `RunsStore`（`.tmp + rename` 原子写）、`makeRunId` | shared | 手工 |
 | `src/host/bridge.ts` | 门面：`enabled/setEnabled/snapshot/act/memoryFor/remember`；未启用时 `act` 统一返回「自动团队未启用：请先在输入框下方的『自动团队』开关处启用」 | 上述全部 | 手工 |
-| `src/host/tools.ts` | 6 个工具：`auto_team_plan/dispatch/status/message/memory/role` | bridge | 手工 |
+| `src/host/tools.ts` | 9 个工具：`auto_team_plan/dispatch/status/message/receipt/review/memory/role/add_tasks` | bridge | 手工 |
 | `src/host/prompt.ts` | 队长系统提示段（name `auto-team`，order 900） | bridge | 手工 |
-| `src/host/http.ts` | `GET /api/auto-team/snapshot?sessionId=`（也包 `{data}`）、`POST /api/auto-team/act` | bridge | 手工 |
+| `src/host/http.ts` | 4 条路由：`GET /api/auto-team/snapshot?sessionId=`（也包 `{data}`）、`GET /api/auto-team/library`、`GET /api/auto-team/memory`、`POST /api/auto-team/act` | bridge | 手工 |
 | `src/host/adapters.ts` | **唯一**碰宿主未核实形状的文件：`toHostToolDefinition`、`registerPromptSection`、`registerHttpRoutes`、`createSpawnPorts`（`spawnTeammate`/`sendMessage`）、`createRoutePorts`（`resolveCallConfig`）、`onAgentCreated` | shared | 无法单测（形状未公开） |
 | `src/client/api.ts` | `snapshot/act`，**强制解构 `{data,error}`**，HTTP 失败返回中文原因 | shared | 手工 |
-| `src/client/state.ts` | `sessionIdOf`（props.sessionId → props.session.id → `"current"`）+ 首屏拉一次 + 5s 兜底轮询 | api | 手工 |
+| `src/client/state.ts` | `sessionIdOf`（props.sessionId → props.session.id → `"current"`）+ 首屏拉一次 + 轮询：活跃 2s / 空闲 5s（`PANEL_ACTIVE_MS` / `PANEL_IDLE_MS`，按活跃度切档） | api | 手工 |
 | `src/client/styles.ts` | 全部样式只用宿主 token；字号一律 `font: var(--dsw-font-xs-13, …)` | 无 | 手工 |
 | `src/client/Toggle.tsx` | 开关行：`data-dsh-auto-team-toggle` / `data-toggle-switch` / `data-toggle-capsule` / `data-toggle-open-panel` | state/labels | 手工 |
-| `src/client/Panel.tsx` + `tabs/*` | 四页：计划 / 成员 / 记忆 / 角色；携带 PRD 要求的全部 `data-*` 定位属性 | state/api | 手工 |
+| `src/client/Panel.tsx` + `tabs/*` | 三页：任务 / 历史 / 记忆；携带 PRD 要求的全部 `data-*` 定位属性 | state/api | 手工 |
 
-**为什么 `adapters.ts` 必须单独存在**：宿主 API 的形状（工具定义字段、prompt section 字段、route handler 签名、`spawnTeammate` 返回 `memberId` 还是 `id`）在本机无法完全核实（见 §8）。把全部不确定处收敛到一个 214 行的文件，将来形状对不上时**只改一处**，而不是散落 20 处。
+**为什么 `adapters.ts` 必须单独存在**：宿主 API 的形状（工具定义字段、prompt section 字段、route handler 签名、`spawnTeammate` 返回 `memberId` 还是 `id`）在本机无法完全核实（见 §8）。把全部不确定处收敛到 `src/host/adapters.ts` 这一个文件，将来形状对不上时**只改一处**，而不是散落 20 处。
 
 ## 5. 数据落点与流转
 
@@ -116,7 +116,7 @@ dsh-auto-team/                      # 仓库根 = 产品根（本产品就是单
 ~/.dsh/auto-team/
 ├── runs/<runId>.json      # 计划快照（Plan + 成员 + 证据），原子写
 ├── sessions.json          # 每个会话的开关状态（唯一来源）
-├── roles/<roleId>.md       # 用户自建/修改的角色（内置角色首次使用时 seed）
+├── roles/<roleId>.json     # 用户自建/修改的角色（内置角色首次使用时 seed）
 ├── skills/<skillId>.md     # 技能正文
 └── memory/public/*.md      # 公共记忆（跨项目）
 <workspace>/.auto-team/
@@ -135,10 +135,10 @@ dsh-auto-team/                      # 仓库根 = 产品根（本产品就是单
 
 | 类别 | 包 | 版本 | 为什么必须有 |
 |---|---|---|---|
-| peerDependency（optional） | `react` | `^18.2.0` | 宿主已提供，插件只 `require`，绝不打包（两份 React 会让 hooks 崩） |
+| peerDependency（optional） | `react` | `^19.3.1` | 宿主已提供，插件只 `require`，绝不打包（两份 React 会让 hooks 崩） |
 | devDependency | `tsdown` | `^0.23.4` | 双产物构建（rolldown） |
 | devDependency | `typescript` | `^5.7.2` | `strict` 类型检查（实测装上 5.9.3） |
-| devDependency | `@types/node` / `@types/react` | `^22.10.2` / `^18.3.12` | 宿主侧 node API、client 侧 JSX |
+| devDependency | `@types/node` / `@types/react` | `^24` / `~19.3.1` | 宿主侧 node API、client 侧 JSX |
 | 无 | `@deepseek-ai/*` | — | **故意不依赖**：宿主以服务形式注入（`ctx.tools`/`ctx.agentTeams`/`ctx.slots`），装成依赖会引入第二份实现 |
 
 `peerDependenciesMeta.react.optional = true`：宿主环境里 react 由 client runtime 提供，本地 `pnpm install` 不装也不影响构建。

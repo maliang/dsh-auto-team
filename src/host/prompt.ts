@@ -11,6 +11,7 @@
  */
 import type { Bridge } from './bridge.ts'
 import { registerPromptSection, type HostContext } from './adapters.ts'
+import { WATCHER_INTERVAL_MS } from './config.ts'
 import type { CaptainModelView, PanelSnapshot } from '../shared/types.ts'
 
 export interface PromptDeps {
@@ -97,10 +98,28 @@ export function memoryLineOf(memory: PanelSnapshot['memory'] | undefined): strin
   return ''
 }
 
-export function registerCaptainPrompt(ctx: HostContext, deps: PromptDeps, sessionId: string): void {
+/**
+ * P0-3（r70）：常驻段落每次 assemble 都会调 `text()`，旧实现每次都重算整份
+ * `bridge.snapshot`（同步读盘 + 记忆解析）。同一次注册内按 TTL 缓存文本，TTL 取 watcher
+ * 同拍（1.5s）；`now` 可注入以便单测，不改 `captainSection` 的输出格式。
+ */
+export function registerCaptainPrompt(
+  ctx: HostContext,
+  deps: PromptDeps,
+  sessionId: string,
+  now: () => number = Date.now,
+): void {
+  let cache: { at: number; text: string } | null = null
   registerPromptSection(ctx, {
     name: 'auto-team',
     order: 900,
-    content: () => captainSection(deps, sessionId),
+    content: () => {
+      const at = now()
+      // 时钟回拨时缓存视为失效，避免旧文本被无限复用。
+      if (cache !== null && at >= cache.at && at - cache.at < WATCHER_INTERVAL_MS) return cache.text
+      const text = captainSection(deps, sessionId)
+      cache = { at, text }
+      return text
+    },
   })
 }

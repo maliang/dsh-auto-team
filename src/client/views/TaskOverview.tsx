@@ -2,15 +2,15 @@
  * 任务总览（r14 AC-10 / AC-11）：左边进度环、右边分组任务列表。
  *
  * 为什么把「环 + 列表」绑成一件：AC-11 要求改一个任务状态后，环与两组计数在**同一帧**
- * 一起更新。如果环和列表各自派生，就可能一帧里环已经是 3/5、列表还是「未完成 · 3」。
+ * 一起更新。如果环和列表各自派生，就可能一帧里环已经是 3/5、列表还是「进行中 · 3」。
  * 本组件先调一次 `taskOverviewOf`（环的 done/total/ratio/dashOffset 与两组行视图），
  * 再把 `tasks` 交给 `TaskTable grouped` —— 后者用的是同一个纯函数，输入相同结果必然相同。
  *
  * 布局（DESIGN §2.3）：`[环 64px][gap 12][列表 220px]`，环列 sticky 顶部（滚列表时环不动）。
  * 列表列必须 `min-width: 0`，否则 220px 的列会被内容撑破（grid 的默认 min-width:auto）。
  *
- * r18b：环与列表都按**全量**任务算（`groups.open` 含所有非 done 状态，
- * `groups.done` 含所有 done），r18 的「只列进行中 / 只留最近完成一个」已按用户要求回滚。
+ * r74：环仍按**全量**任务算（`runProgressOf` 口径不变）；列表按新口径只列进行中任务
+ * （`groups.open`），只有没有进行中任务时才在 `groups.done` 放最近完成的一个。
  * 组件不二次筛选；空组由 TaskTable 的 grouped 分支隐藏。
  */
 import * as React from 'react'

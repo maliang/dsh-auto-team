@@ -11,7 +11,8 @@
  *  2. 数据只读不造 —— 缺字段一律给保守默认值（见 viewExtras），绝不用 `!` 强断。
  *  3. 纯函数 —— 同样的输入永远同样的输出，时间由调用方传入（便于单测固定）。
  */
-import { TASK_STATUS_LABELS, taskActionAllowed, taskActionDisabledReason } from '../shared/task-actions.ts'
+import { TASK_STATUS_LABELS, TERMINAL_TASK_STATUSES, taskActionAllowed, taskActionDisabledReason } from '../shared/task-actions.ts'
+import { plainSummaryOf } from '../shared/plain-summary.ts'
 import type { TaskActionName } from '../shared/task-actions.ts'
 import { roleStateOf, roleUsageCellOf } from '../shared/role-view.ts'
 import type {
@@ -588,7 +589,7 @@ export type ClientAction =
   | PanelAction
   | { type: 'dispatch'; runId?: string }
   | { type: 'setTaskRole'; taskId: string; roleId: string }
-  | { type: 'receipt'; taskId: string; note?: string }
+  | { type: 'receipt'; taskId: string; note?: string; plainSummary?: string }
 
 /** 一次动作的结果摘要（只给界面用：成功/拒绝/传输失败三种都要有话可说）。 */
 export interface ActFeedback {
@@ -2293,6 +2294,8 @@ export interface TaskRowView {
    */
   ref: string
   title: string
+  /** r71：终态任务的大白话总结；非终态不给（不伪造总结）。 */
+  plainSummary?: string
   badge: Badge
   roleName: string
   tokenText: string
@@ -2474,6 +2477,11 @@ export function taskRowOf(task: TaskCardSource, expanded: boolean): TaskRowView 
       row.cancelReason = fallback !== '' ? fallback : CANCEL_REASON_UNKNOWN_TEXT
     }
   }
+  // r71：只有终态任务才展示一句话总结；非终态不补模板。
+  if (TERMINAL_TASK_STATUSES.has(task.status)) {
+    const plainSummary = plainSummaryOf(task)
+    if (plainSummary !== undefined) row.plainSummary = plainSummary
+  }
   // 等写域（宿主 r11/r21 语义）：只有任务真的在 waiting 且宿主给了等待原因时才标；
   // 不拿状态自行推断「应该是在等写域」。
   if (task.status === 'waiting') {
@@ -2504,7 +2512,22 @@ export interface GateEvidenceView {
   atText: string
 }
 
+/** r72：先红证明的展示投影（宿主落盘事实 → 面板字段；缺席不补）。 */
+export interface RedProofView {
+  command: string
+  exitText: string
+  exitOk: boolean
+  tail: string
+  atText: string
+}
+
 export interface TaskDetailPanelView {
+  /** r71：给不懂技术的人看的一句话总结（有值才展示）。 */
+  plainSummary?: string
+  /** r72：任务是否要求先红证明（仅宿主严格 true 时出现；旧快照缺席）。 */
+  requireRedProof?: boolean
+  /** r72：已落盘的有效红证（有值才有；不伪造）。 */
+  redProof?: RedProofView
   acceptance: string
   dependsText: string
   scopeText: string
@@ -2538,6 +2561,9 @@ export function taskDetailOf(task: TaskCardSource): TaskDetailPanelView {
     scopeText: task.writeScopes && task.writeScopes.length > 0 ? task.writeScopes.join(' / ') : '未声明写域',
     messageText: `${task.messageCount} 条直接消息`,
   }
+  // r71：详情里的「一句话总结」与宿主投影/模板同源；有值才赋值。
+  const plainSummary = plainSummaryOf(task)
+  if (plainSummary !== undefined) panel.plainSummary = plainSummary
   if (typeof task.attempts === 'number' && task.attempts > 1) panel.attemptsText = `第 ${task.attempts} 次尝试`
   // r65：blocked 说人话 —— 等待面板用 `blockedWaitOf` 的全文（waitReason / waitingOn / 兜底三选一），
   // 详情不截断（有空间），行内才截断。
@@ -2583,6 +2609,18 @@ export function taskDetailOf(task: TaskCardSource): TaskDetailPanelView {
   // t5：返工为什么没接 —— 同一份 `reworkNoticeOf`，与任务行不会分叉。
   const rework = reworkNoticeOf(task)
   if (rework !== undefined) panel.reworkNotice = rework
+  // r72：先红证明 —— 只有任务来源确有事实位才填；缺席不补默认值、不合成假红证。
+  if (task.requireRedProof === true) panel.requireRedProof = true
+  const redProof = task.redProof
+  if (redProof) {
+    panel.redProof = {
+      command: redProof.command,
+      exitText: `退出码 ${redProof.exitCode ?? 'null'}`,
+      exitOk: redProof.exitCode === 0,
+      tail: tailLines(redProof.tail, 6).join('\n'),
+      atText: formatStamp(redProof.at),
+    }
+  }
   return panel
 }
 
@@ -2620,33 +2658,83 @@ export interface TaskOverviewView {
 }
 
 /**
- * 任务总览的**唯一**派生点（r14 AC-10 / AC-11；r18b 恢复全量列表；r65 换新计数口径）。
+ * 「进行中」口径的唯一判定（r74；见 docs/teamflow/2026-11-05-r18-panel-refine/t1-task-list.md §3.1）：
+ * `status ∉ { done, cancelled, skipped }`。pending / blocked / ready / running / paused / gate /
+ * review / rework / waiting / failed / interrupted 都仍需用户关注，全部算进行中；
+ * cancelled / skipped 是用户主动终止的终态，两个分组都不出现。
+ */
+export function isOngoingTaskStatus(status: string | null | undefined): boolean {
+  return status !== 'done' && status !== 'cancelled' && status !== 'skipped'
+}
+
+/** 最近完成的排序键：只有有限正数的 `evidence.at` 才算门禁时间，其余（缺失/非数字/非有限/非正）一律当「没有」。 */
+function evidenceAtScoreOf(task: { evidence?: { at?: unknown } | null } | null | undefined): number {
+  const at = (task as { evidence?: { at?: unknown } | null } | null | undefined)?.evidence?.at
+  return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : -Infinity
+}
+
+/**
+ * 「最近完成」的唯一判定点（r74；纯函数，可单测）：只在 `status === 'done'` 的任务里挑，
+ * 排序键按字典序：
+ *  ① `evidence.at` 为有限正数的任务优先于没有的；
+ *  ② 都有时比 `evidence.at`，大者胜；
+ *  ③ 时间相等，或都没有时，回退到计划索引，靠后者胜（遍历到相等/都缺失时后来者覆盖）。
+ */
+export function recentCompletedTaskOf<
+  T extends { status?: unknown; evidence?: { at?: unknown } | null },
+>(tasks: readonly T[] | null | undefined): T | undefined {
+  const list: readonly T[] = Array.isArray(tasks) ? tasks : []
+  let best: T | undefined
+  let bestAt = -Infinity
+  for (const task of list) {
+    if ((task as { status?: unknown } | null | undefined)?.status !== 'done') continue
+    const at = evidenceAtScoreOf(task)
+    if (best === undefined || at >= bestAt) {
+      best = task
+      bestAt = at
+    }
+  }
+  return best
+}
+
+/**
+ * 任务总览的**唯一**派生点（r14 AC-10 / AC-11；r74 恢复「只列进行中」列表口径；r65 换新计数口径）。
  *
  * 一次调用同时产出环的比例、圆心文本与两个分组 —— 组件不再自己做除法或二次过滤，
  * 所以「改一个任务 running→done」时环与两组必然同一帧一致（AC-11）。
  *
- * 口径（r65 用户要求，与宿主 `src/host/plan/plan.ts:100 progressOf` 逐字一致）：
- *  - **分子**只认 `status === 'done'`；**分母排除** `cancelled` 与 `skipped`
- *    （用户口径：取消的任务不算「要完成的总数」，否则「39 done / 46 total」永远到不了 100%）；
+ * 口径：
+ *  - **环**（与宿主 `src/host/plan/plan.ts:100 progressOf` 逐字一致）：**分子**只认
+ *    `status === 'done'`；**分母排除** `cancelled` 与 `skipped`（用户口径：取消的任务不算
+ *    「要完成的总数」，否则「39 done / 46 total」永远到不了 100%）；
  *  - `ratio = total === 0 ? 0 : done / total`（环的除零退化为空弧；注意宿主 run 级是 1，
  *    两者语义不同：宿主判「结清」，环画「进度」）；
  *  - 被排除的取消任务数单列 `cancelled`，`cancelled > 0` 时给 `title` 说明；
- *  - **列表仍是全量**：`groups.open` = 所有非 done 任务（`cancelled`/`skipped` 留在未完成组，
- *    用户要能看见并处理它们），`groups.done` = 所有 done 任务；两组都保持计划顺序。
+ *  - **列表只列进行中**（r74，r18b 的全量口径已按用户要求改回新口径）：
+ *    `groups.open` = 全部进行中任务（`isOngoingTaskStatus`），保持计划顺序；`groups.done = []`；
+ *    只有当 `groups.open` 为空且存在 `done` 时，`groups.done` 才放 `recentCompletedTaskOf`
+ *    选出的那 1 个；`cancelled`/`skipped` 两组都不出现。
  *
  * 空组的隐藏不在这里做：由 TaskTable 的 grouped 分支按 `rows.length === 0` 过滤
- * （全部完成或没有任务时 open 组为空，因此「全部完成时没有『未完成 · 0』组头」仍然成立）。
+ * （全部完成或只有取消/跳过时 open 组为空，因此不会出现「进行中 · 0」组头）。
  */
 export function taskOverviewOf(
   tasks: readonly TaskDetailView[],
   expandedTaskId?: string,
 ): TaskOverviewView {
   const open: TaskRowView[] = []
-  const done: TaskRowView[] = []
+  const doneAll: { task: TaskDetailView; row: TaskRowView }[] = []
   for (const task of tasks) {
     const row = taskRowOf(task, task.id === expandedTaskId)
-    if (task.status === 'done') done.push(row)
-    else open.push(row)
+    if (isOngoingTaskStatus(task.status)) open.push(row)
+    else if (task.status === 'done') doneAll.push({ task, row })
+  }
+  // r74：有进行中任务时 done 组为空；没有进行中任务且存在 done 时，只放最近完成的一个。
+  let done: TaskRowView[] = []
+  if (open.length === 0 && doneAll.length > 0) {
+    const recent = recentCompletedTaskOf(tasks)
+    const hit = doneAll.find((entry) => entry.task === recent)
+    if (hit !== undefined) done = [hit.row]
   }
   const progress = runProgressOf(tasks)
   const { done: doneCount, total, cancelled } = progress
@@ -2828,28 +2916,104 @@ export function nextListWidth(current: number, deltaPx: number): number {
 /* ───────────── 流转图 ───────────── */
 
 /**
- * 角色列画布几何（r16 DESIGN §0）：节点 180×64，列步进 208、行步进 80；
- * 列头 32px 高贴顶 12，节点从 54 起。两列总宽 412 > 296 靠拖动平移，不缩放。
+ * r70 时间线布局：任务节点宽（px）。旧列布局的几何值保留不变。
  */
 export const FLOW_NODE_WIDTH = 180
+/** r70 时间线布局：任务节点高（px，与旧布局一致）。 */
 export const FLOW_NODE_HEIGHT = 64
-export const FLOW_COLUMN_STEP = 208
+/** r70 时间线布局：同泳道内相邻子行的垂直步进（px）。 */
 export const FLOW_ROW_STEP = 80
+/** r70 时间线布局：画布外留白、泳道带左缘、内容右留白（px）。 */
 export const FLOW_PADDING = 12
-export const FLOW_STAGE_TOP = 12
-export const FLOW_STAGE_HEIGHT = 32
+/** r70 时间线布局：第一条泳道的 top（px）。 */
 export const FLOW_NODE_TOP = 54
-export const FLOW_STAGE_LINK_Y = 28
-export const FLOW_STAGE_LINK_INSET = 4
+/** r70 时间线布局：时间轴上带 top（= 固定区盒子 top）。 */
+export const FLOW_AXIS_TOP = 12
+/** r70 时间线布局：时间轴上带高度（px）。 */
+export const FLOW_AXIS_HEIGHT = 32
+/** r70 时间线布局：泳道头宽（px）。 */
+export const FLOW_LANE_HEAD_WIDTH = 128
+/** r70 时间线布局：泳道头高（px）。 */
+export const FLOW_LANE_HEAD_HEIGHT = 32
+/** r70 时间线布局：泳道头 ↔ 固定区 ↔ 时间区之间的间距（px）。r71 起由 8 提到 32。 */
+export const FLOW_ZONE_GAP = 32
+/** r71 时间线布局：同一子行内相邻任务节点之间的最小横向间隙（px）。 */
+export const FLOW_NODE_GAP_X = 32
+/** r70 时间线布局：固定区盒宽 = 节点 180 + 左右各 8。 */
+export const FLOW_BACKLOG_WIDTH = 196
+/** r70 时间线布局：固定区盒内左右内边距（px）。 */
+export const FLOW_BACKLOG_PAD = 8
 /** 正交折线的弯角半径（px）。 */
 export const FLOW_EDGE_RADIUS = 8
-/** 同列依赖回绕道相对列右缘的固定偏移（落在 28px 列间空隙内，不会碰到同列节点）。 */
-export const FLOW_WRAP_LANE_OFFSET = 10
-/** 同一列间空隙里多条中道的间距（≥6px，避免多条边叠在一条竖线上）。 */
-export const FLOW_EDGE_LANE_GAP = 6
+/**
+ * r70 时间线布局遗留值：依赖边竖移通道相对节点左/右缘的偏移（px）。
+ * r71 起走线不再用它，仅为既有导入保留导出。
+ */
+export const FLOW_EDGE_CHANNEL_OFFSET = 10
+/** r71 依赖边自由走廊左界 = padding + 泳道头宽 + 半间距（156px），不压泳道头。 */
+export const FLOW_EDGE_CHANNEL_MIN_X = FLOW_PADDING + FLOW_LANE_HEAD_WIDTH + FLOW_ZONE_GAP / 2
+/** r71 依赖边：源节点出口水平短线长度（px）。 */
+export const FLOW_EDGE_SOURCE_STUB = 8
+/** r71 依赖边：进入目标节点前的水平短线长度（px）。 */
+export const FLOW_EDGE_TARGET_STUB = 24
+/** r71 依赖边：箭头尖端与目标节点边框的间隙（px）。 */
+export const FLOW_EDGE_TIP_GAP = 8
+/** r71 依赖边：横向轨相对节点顶的偏移（= 节点高 64 + 行间隙 8，px）。 */
+export const FLOW_EDGE_RAIL_OFFSET = FLOW_NODE_HEIGHT + 8
+/** r71 空白压缩：相邻事件点间无任务覆盖且间隔严格大于该值才压缩（3 小时）。 */
+export const FLOW_GAP_THRESHOLD_MS = 10_800_000
+/** r71 空白压缩：每个压缩空档在时间轴上的固定宽度（px）。 */
+export const FLOW_GAP_WIDTH = 96
+/** r71 空白压缩：刻度离压缩带边界的禁入距离（px）。 */
+export const FLOW_TICK_GAP_CLEARANCE = 16
+/** r70 时间线布局：每个 nice 刻度间隔占的像素宽。 */
+export const FLOW_TICK_SPACING = 112
+/** r70 时间线布局：时间区最小绘制宽（px）。 */
+export const FLOW_TIMELINE_MIN_WIDTH = 320
+/** r70 时间线布局：刻度数目标下限（极短/无对齐点的域允许 1 个，见 tickPlan 注释）。 */
+export const FLOW_TICK_TARGET_MIN = 2
+/** r70 时间线布局：刻度数硬上限。 */
+export const FLOW_TICK_TARGET_MAX = 10
+/**
+ * r70 时间线布局：nice 刻度步长候选（epoch 对齐，升序）：
+ * 10s/30s/1m/2m/5m/10m/15m/30m/1h/2h/3h/6h/12h/24h。
+ */
+export const FLOW_TICK_STEPS_MS: readonly number[] = [
+  10_000, 30_000, 60_000, 120_000, 300_000, 600_000, 900_000, 1_800_000, 3_600_000, 7_200_000, 10_800_000,
+  21_600_000, 43_200_000, 86_400_000,
+]
 
 /** 缺角色名时的兜底文案（旧 run 的 `TaskDetailView.roleName` 恒有，这里只防脏数据）。 */
 export const FLOW_ROLE_FALLBACK = '角色未记录'
+
+/**
+ * @deprecated r70 起改为时间轴布局，不再按固定列距排角色；仅为既有导入保留导出值。
+ */
+export const FLOW_COLUMN_STEP = 208
+/**
+ * @deprecated r70 起时间轴上带改为 `FLOW_AXIS_TOP`；仅为既有导入保留导出值。
+ */
+export const FLOW_STAGE_TOP = 12
+/**
+ * @deprecated r70 起泳道头高改为 `FLOW_LANE_HEAD_HEIGHT`；仅为既有导入保留导出值。
+ */
+export const FLOW_STAGE_HEIGHT = 32
+/**
+ * @deprecated r70 起不再绘制旧列间箭头（`stageLinks` 恒为空）；仅为既有导入保留导出值。
+ */
+export const FLOW_STAGE_LINK_Y = 28
+/**
+ * @deprecated r70 起不再绘制旧列间箭头；仅为既有导入保留导出值。
+ */
+export const FLOW_STAGE_LINK_INSET = 4
+/**
+ * @deprecated r70 起同泳道回绕使用 `FLOW_EDGE_CHANNEL_OFFSET`；仅为既有导入保留导出值。
+ */
+export const FLOW_WRAP_LANE_OFFSET = 10
+/**
+ * @deprecated r70 起 v1 不做多条边通道分散；仅为既有导入保留导出值。
+ */
+export const FLOW_EDGE_LANE_GAP = 6
 
 export interface FlowNodeCellView {
   tokenText: string
@@ -2868,12 +3032,17 @@ export interface FlowNodeCellView {
   tone: BadgeTone
 }
 
+/** r71：节点与泳道头共用的角色显示名（唯一来源：roleName → roleId → 兜底）。 */
+export function flowRoleNameOf(node: Pick<FlowNodeView, 'roleId' | 'roleName'>): string {
+  return (node.roleName ?? '').trim() || (node.roleId ?? '').trim() || FLOW_ROLE_FALLBACK
+}
+
 export function flowNodeViewOf(node: FlowNodeView): FlowNodeCellView {
   // r19：token 一律给宿主文本（已带 K/M/B 单位、两位小数），客户端不重算、不截断；
   // r13 曾在这里超过 7 位换紧凑写法，单位化后最长 7 字符（`999.99K`），该分支已无必要。
   const full = tokenTextOf(node.usage)
   const durationText = durationTextOf(node.duration)
-  const roleText = (node.roleName ?? '').trim() || FLOW_ROLE_FALLBACK
+  const roleText = flowRoleNameOf(node)
   // r16：状态词与 tone 只从 statusBadge 取（13 态一张表），组件不再自己映射。
   const status = statusBadge(node.status)
   // r17：token 不可得时把原因带进 title/label（用户问「这些不可得是怎么回事儿」，
@@ -2889,7 +3058,7 @@ export function flowNodeViewOf(node: FlowNodeView): FlowNodeCellView {
     statusText: status.text,
     tone: status.tone,
     title: `${node.id} ${node.title} · 角色 ${roleText} · token ${full}${tokenNote} · 用时 ${durationText}`,
-    label: `${node.id}：${node.title}，${status.text}，token ${full}${tokenNote}，用时 ${durationText}`,
+    label: `${node.id}：${node.title}，角色 ${roleText}，${status.text}，token ${full}${tokenNote}，用时 ${durationText}`,
   }
 }
 
@@ -2922,38 +3091,131 @@ export function roleTaskRefViewOf(ref: RoleTaskRef): RoleTaskRefView {
   }
 }
 
+/** r70 时间线布局：节点所处的横向分区（时间轴 / 左侧未开始·无时间固定区）。 */
+export type FlowZone = 'timeline' | 'backlog'
+
+/** r70 时间线布局：刻度标签相对刻度 x 的对齐方式（首刻度 start、末刻度 end，其余 center）。 */
+export type FlowTickAlign = 'start' | 'center' | 'end'
+
+/** r70 时间线布局：一个任务节点的位置。`column` 是旧字段兼容别名（= `laneIndex`，泳道索引）。 */
 export interface FlowLayoutNode {
   node: FlowNodeView
   cell: FlowNodeCellView
   x: number
   y: number
-  /** 角色列索引（r16 派生值；不读 `FlowNodeView.column`，那个是旧的依赖深度）。 */
+  /** 角色泳道索引（兼容旧 FlowCanvas 的 `column` 字段；= `laneIndex`）。 */
   column: number
-  /** 角色列内序号（派生）。 */
+  /** 角色泳道索引（r70 名称）。 */
+  laneIndex: number
+  /** 泳道内子行，0 起（时间行与固定区行共用同一坐标系）。 */
   row: number
+  /** r70：时间轴节点 `timeline` 或左侧固定区 `backlog`。 */
+  zone: FlowZone
 }
 
+/** r70 时间线布局：一条依赖边的正交圆角 SVG path。 */
 export interface FlowLayoutEdge {
   key: string
   d: string
   upstreamDone: boolean
 }
 
-/** r16：一个角色列（列 = 有任务的角色，按计划里首次出现顺序）。 */
-export interface FlowStageView {
-  /** 分组键：`roleId` → `roleName` → `角色未记录`（同名不同 id 不会合并）。 */
+/**
+ * r70 时间线布局：一个角色泳道的几何（`key = roleId ?? roleName ?? FLOW_ROLE_FALLBACK`）。
+ * `y` 是第 0 行节点顶（绝对坐标），`rows` 含时间行与固定区行。
+ */
+export interface FlowLaneView {
   key: string
   index: number
   roleId?: string
-  /** 列头显示的角色名。 */
   name: string
   count: number
   x: number
   y: number
+  height: number
+  rows: number
+  headY: number
+}
+
+/**
+ * r70 时间线布局：刻度视图（`at` 的本地时区 `HH:mm` 标签与完整日期 title）。
+ */
+export interface FlowTickView {
+  at: number
+  label: string
+  title: string
+  x: number
+  align: FlowTickAlign
+}
+
+/** r71 空白压缩：时间轴分段映射（一段按比例、一个压缩空档固定宽；x/width 为绝对视口 px）。 */
+export interface FlowTimeSegment {
+  from: number
+  to: number
+  x: number
+  width: number
+  kind: 'linear' | 'gap'
+}
+
+/** r71 空白压缩：压缩空档的绘制数据（label 如 `⋯ 间隔 3 小时`，title 给完整起止）。 */
+export interface FlowGapView {
+  from: number
+  to: number
+  durationMs: number
+  x: number
+  width: number
+  label: string
+  title: string
+}
+
+/** r70 时间线布局：时间轴上带（x/width 为绘图区绝对坐标；无带时刻任务时整条为 null）。 */
+export interface FlowAxisView {
+  x: number
+  y: number
+  width: number
+  height: number
+  from: number
+  to: number
+  stepMs: number
+  ticks: FlowTickView[]
+  /** r71：分段 x 映射（按时间顺序；无压缩时为一整段 linear）。 */
+  segments: FlowTimeSegment[]
+  /** r71：压缩空档（时间序；无压缩时为 []）。 */
+  gaps: FlowGapView[]
+}
+
+/** r70 时间线布局：左侧「未开始 / 无时间记录」固定区盒子（无固定区任务时为 null）。 */
+export interface FlowBacklogView {
+  x: number
+  y: number
+  width: number
+  height: number
+  count: number
+}
+
+/**
+ * r16 兼容的旧角色列视图类型：r70 起语义改为**角色泳道**（`stages` 与 `lanes` 一一对应，
+ * 供尚未迁移的 FlowCanvas 渲染；`x/y` 是泳道头位置，`width/height` 是泳道带 bounds）。
+ *
+ * @deprecated 新代码请使用 `FlowLaneView`（`layout.lanes`）。
+ */
+export interface FlowStageView {
+  key: string
+  index: number
+  roleId?: string
+  name: string
+  count: number
+  x: number
+  y: number
+  width: number
+  height: number
+  rows: number
+  headY: number
+  laneIndex: number
   allDone: boolean
 }
 
-/** r16：相邻列之间的箭头（列头 y 高度上的水平线）。 */
+/** r16 兼容的旧列间箭头类型：r70 起 `stageLinks` 恒为空数组。 */
 export interface FlowStageLinkView {
   key: string
   from: number
@@ -2962,16 +3224,34 @@ export interface FlowStageLinkView {
   upstreamDone: boolean
 }
 
+/**
+ * r70 时间线布局结果。
+ *
+ * - `lanes` / `axis` / `backlog` 是新契约；`stages` 是泳道的旧兼容别名（语义=角色泳道），
+ *   `stageLinks` 恒为 `[]`，`ticks` 是 `axis?.ticks ?? []` 的便捷别名；
+ * - 空计划（无节点）一律 `width=height=24`，`lanes=[]`、`axis=null`、`backlog=null`。
+ */
 export interface FlowLayout {
   width: number
   height: number
   nodes: FlowLayoutNode[]
   edges: FlowLayoutEdge[]
+  lanes: FlowLaneView[]
+  axis: FlowAxisView | null
+  backlog: FlowBacklogView | null
+  ticks: FlowTickView[]
+  /** 兼容别名：与 `lanes` 一一对应的角色泳道视图。 */
   stages: FlowStageView[]
+  /** 兼容字段：r70 起恒为空数组。 */
   stageLinks: FlowStageLinkView[]
 }
 
 type FlowPoint = readonly [number, number]
+
+/** 坐标统一保留两位小数（r70 §10.5）。 */
+function round2(value: number): number {
+  return Math.round(value * 100) / 100
+}
 
 /**
  * 正交折线 → 圆角 SVG path。
@@ -3029,226 +3309,636 @@ function orthoEdgePath(points: readonly FlowPoint[]): string {
   return d
 }
 
+/** r70：任务是否有可用开始时刻（`DurationCell` 语义：有限、非负；0 合法）。只看 `startAt`，不看 `state`。 */
+function flowStartOf(node: FlowNodeView): number | null {
+  const start = node.duration.startAt
+  return usableNumber(start) ? start : null
+}
+
 /**
- * 流转图布局（r16 AC-12/AC-13 的唯一派生点）。
+ * r70：任务结束时刻（epoch ms）。`endAt` 可用且不早于开始时才采用，否则 `start + ms`；
+ * 结束不早于开始。布局绝不读时钟 —— `running` 没有结束时刻时也走 `startAt + ms`。
+ */
+function flowEndOf(node: FlowNodeView, start: number): number {
+  const { endAt, ms } = node.duration
+  const end = usableNumber(endAt) && endAt >= start ? endAt : start + (usableNumber(ms) ? ms : 0)
+  return Math.max(end, start)
+}
+
+interface FlowTickRange {
+  first: number
+  last: number
+  n: number
+}
+
+/** r70：在 `[t0, t1]` 内取 `step` 的 epoch 对齐点（首、尾、个数）；无对齐点返回 null。 */
+function flowTickRange(t0: number, t1: number, step: number): FlowTickRange | null {
+  // epoch ms 是整数；除以大整数时的浮点误差用极小 epsilon 抵消，避免刚好对齐的点被挤到下一格。
+  const first =
+    Math.ceil(t0 / step - 1e-9) * step + 0
+  const last =
+    Math.floor(t1 / step + 1e-9) * step + 0
+  if (last < first) return null
+  return { first, last, n: Math.floor((last - first) / step + 1e-9) + 1 }
+}
+
+interface FlowTickPlan {
+  stepMs: number
+  ats: number[]
+}
+
+/**
+ * r70 时间刻度规划（§2.5）：目标 2–10 个刻度、刻度落在 nice 步长的整数倍（epoch 对齐）。
  *
- * 列不再等于依赖深度，而是**角色**：按 `roleId → roleName → 「角色未记录」` 建组，
- * 首次出现决定列序；组内按计划顺序排行。旧快照没有 `roleId` 时回退 `roleName`，
- * 两者都没有才落单列。`node.column/node.row` 与 `flow.columns/flow.rows` 一律不读 ——
- * 同一个任务图在两个客户端版本里不能有两种列序。
+ * A. 升序找第一个对齐出 2–10 个刻度的最小步长；
+ * B. 没有任何步长能对齐出 2–10 个时，接受「只能对齐出 1 个」的最小步长；
+ * C. 24h 仍超过 10 个：用最大步长抽稀（stride = ceil(n/10)，结果 ≤10）；
+ * D. 域内没有任何对齐点：只给起点 1 个刻度（不补假刻度、不读时钟）。
+ * 已知例外（不视为 bug）：极短跨度可能只对齐出 1 个刻度，或域内无对齐点只剩起点 1 个，
+ * 两种情况都不可能超过 10 个。
+ */
+function flowTickPlan(t0: number, t1: number): FlowTickPlan {
+  for (const step of FLOW_TICK_STEPS_MS) {
+    const range = flowTickRange(t0, t1, step)
+    if (
+      range !== null &&
+      range.n >= FLOW_TICK_TARGET_MIN &&
+      range.n <= FLOW_TICK_TARGET_MAX
+    ) {
+      const ats: number[] = []
+      for (let i = 0; i < range.n; i += 1) ats.push(range.first + i * step)
+      return { stepMs: step, ats }
+    }
+  }
+  for (const step of FLOW_TICK_STEPS_MS) {
+    const range = flowTickRange(t0, t1, step)
+    if (range !== null && range.n === 1) return { stepMs: step, ats: [range.first] }
+  }
+  for (let i = FLOW_TICK_STEPS_MS.length - 1; i >= 0; i -= 1) {
+    const step = FLOW_TICK_STEPS_MS[i]!
+    const range = flowTickRange(t0, t1, step)
+    if (range !== null && range.n > FLOW_TICK_TARGET_MAX) {
+      const stride = Math.ceil(range.n / FLOW_TICK_TARGET_MAX)
+      const ats: number[] = []
+      for (let at = range.first; at <= range.last; at += step * stride) ats.push(at)
+      return { stepMs: step, ats }
+    }
+  }
+  return { stepMs: FLOW_TICK_STEPS_MS[0]!, ats: [t0] }
+}
+
+/** r70：两位补零。 */
+function flowPad2(value: number): string {
+  return value < 10 ? `0${value}` : String(value)
+}
+
+/** r70：一个刻度的视图 —— 标签 `HH:mm`、title `YYYY-MM-DD HH:mm` 均为本地时区（唯一时区相关处）。 */
+function flowTickViewOf(at: number, x: number, align: FlowTickAlign): FlowTickView {
+  const date = new Date(at)
+  const hh = flowPad2(date.getHours())
+  const mm = flowPad2(date.getMinutes())
+  return {
+    at,
+    label: `${hh}:${mm}`,
+    title: `${date.getFullYear()}-${flowPad2(date.getMonth() + 1)}-${flowPad2(date.getDate())} ${hh}:${mm}`,
+    x,
+    align,
+  }
+}
+
+/** r71：压缩空档的中文时长文案（如 `3 小时`、`3 小时 5 分钟`、`1 天 2 小时`）。 */
+export function flowGapDurationLabel(durationMs: number): string {
+  const totalMin = Math.max(1, Math.round(durationMs / 60_000))
+  const days = Math.floor(totalMin / 1440)
+  const hours = Math.floor((totalMin % 1440) / 60)
+  const mins = totalMin % 60
+  if (days > 0) return `${days} 天${hours > 0 ? ` ${hours} 小时` : ''}`
+  if (hours > 0) return `${hours} 小时${mins > 0 ? ` ${mins} 分钟` : ''}`
+  return `${mins} 分钟`
+}
+
+/**
+ * r71：分段 x 映射 —— 时间 → 绝对视口 x（端点钳位；二分找最后一个 from ≤ at 的段）。
+ * 跳过压缩带后的线性比例尺由段自身表达；at 恰为段边界时返回下一段起点（连续相接）。
+ */
+export function flowXOfTime(at: number, segments: readonly FlowTimeSegment[]): number {
+  const first = segments[0]
+  const last = segments[segments.length - 1]
+  if (first === undefined || last === undefined) return 0
+  if (at <= first.from) return first.x
+  if (at >= last.to) return round2(last.x + last.width)
+  let lo = 0
+  let hi = segments.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1
+    if (segments[mid]!.from <= at) lo = mid
+    else hi = mid - 1
+  }
+  const s = segments[lo]!
+  return round2(s.x + ((at - s.from) / (s.to - s.from)) * s.width)
+}
+
+/**
+ * r71：两个已定位节点之间的依赖边折点（自由走廊路由）。`a` = 上游，`b` = 下游。
+ * 自环/缺失端点由调用方过滤；非有限坐标返回 `[]`（不渲染）。路线：
+ * 源侧出口 → 源 stub（+8）→ 源行横向轨（y+72）→ 自由走廊（不在任何节点卡片 x 范围内）
+ * → 目标行横向轨 → 目标 stub（24）→ 目标入口边 → 箭头尖端（距目标卡 8px）。返回点统一 round2。
+ */
+function flowEdgePointsOf(
+  a: FlowLayoutNode,
+  b: FlowLayoutNode,
+  nodes: readonly FlowLayoutNode[],
+  totalWidth: number,
+): FlowPoint[] {
+  if (
+    !Number.isFinite(a.x) ||
+    !Number.isFinite(a.y) ||
+    !Number.isFinite(b.x) ||
+    !Number.isFinite(b.y)
+  ) {
+    return []
+  }
+  const AX = round2(a.x)
+  const AY = round2(a.y)
+  const BX = round2(b.x)
+  const BY = round2(b.y)
+  const rightA = round2(AX + FLOW_NODE_WIDTH)
+  const rightB = round2(BX + FLOW_NODE_WIDTH)
+  const cyA = round2(AY + FLOW_NODE_HEIGHT / 2)
+  const cyB = round2(BY + FLOW_NODE_HEIGHT / 2)
+  const targetOnRight = BX >= rightA
+  const targetOnLeft = round2(BX + FLOW_NODE_WIDTH) <= AX
+  const enterLeft = targetOnRight
+  const exitRight = !targetOnLeft
+  const srcAnchorX = round2(exitRight ? rightA : AX)
+  const srcStubX = round2(exitRight ? rightA + FLOW_EDGE_SOURCE_STUB : AX - FLOW_EDGE_SOURCE_STUB)
+  const dstStubX = round2(
+    enterLeft ? BX - FLOW_EDGE_TARGET_STUB : rightB + FLOW_EDGE_TARGET_STUB,
+  )
+  const dstTipX = round2(enterLeft ? BX - FLOW_EDGE_TIP_GAP : rightB + FLOW_EDGE_TIP_GAP)
+  const railA = round2(AY + FLOW_EDGE_RAIL_OFFSET)
+  const railB = round2(BY + FLOW_EDGE_RAIL_OFFSET)
+
+  // 走廊候选：所有卡片 x 区间在 [156, width-4] 上的自由空隙中点 + 两个边界。
+  const minX = FLOW_EDGE_CHANNEL_MIN_X
+  const maxX = round2(totalWidth - 4)
+  const cardSpans: Array<readonly [number, number]> = []
+  for (const n of nodes) {
+    if (!Number.isFinite(n.x)) continue
+    const x0 = round2(n.x)
+    const x1 = round2(n.x + FLOW_NODE_WIDTH)
+    if (x1 > minX && x0 < maxX) cardSpans.push([Math.max(x0, minX), Math.min(x1, maxX)])
+  }
+  cardSpans.sort((p, q) => p[0] - q[0] || p[1] - q[1])
+  const freeGaps: Array<readonly [number, number]> = []
+  let cursor = minX
+  for (const [x0, x1] of cardSpans) {
+    if (x0 - cursor >= 4) freeGaps.push([cursor, x0])
+    if (x1 > cursor) cursor = x1
+  }
+  if (maxX - cursor >= 4) freeGaps.push([cursor, maxX])
+  const candidates: number[] = []
+  for (const [x0, x1] of freeGaps) {
+    const mid = Math.round((x0 + x1) / 2)
+    if (mid >= x0 && mid <= x1) candidates.push(mid)
+  }
+  if (minX <= maxX) {
+    candidates.push(minX)
+    candidates.push(maxX)
+  }
+  const reach = exitRight
+    ? candidates.filter((x) => x >= Math.max(srcStubX, dstStubX)).sort((p, q) => p - q)[0]
+    : candidates.filter((x) => x <= Math.min(srcStubX, dstStubX)).sort((p, q) => q - p)[0]
+  const corridor = reach ?? (exitRight ? maxX : minX)
+
+  return [
+    [srcAnchorX, cyA],
+    [srcStubX, cyA],
+    [srcStubX, railA],
+    [corridor, railA],
+    [corridor, railB],
+    [dstStubX, railB],
+    [dstStubX, cyB],
+    [dstTipX, cyB],
+  ]
+}
+
+/**
+ * 流转图布局（r70：横向时间轴 × 纵向角色泳道 —— 唯一派生点）。
  *
- * 行序（r34）：先按计划顺序取基准行号，再按「上游平均行号」（barycenter）重排一遍 ——
- * 无上游者以基准行号作排序键（彼此保持计划顺序），平局按计划下标，结果确定、不迭代。
+ * - 角色泳道：按 `roleId ?? roleName ?? FLOW_ROLE_FALLBACK` 背书，首次出现顺序 = 泳道顺序；
+ *   `roleId` 取该泳道第一个节点的值；展示名 `(roleName ?? '').trim() || roleId || 兜底`。
+ * - x 映射：只看 `duration.startAt` 是否可用（有限且 ≥0，不看 `state`）；时间域
+ *   `t0 = min(startAt)`、`t1 = max(结束)`，结束 = `endAt`（≥开始）否则 `start + ms`，
+ *   `running` 不读时钟；零跨度视作 1 分钟、`plotWidth ≥ 320`。
+ * - y 映射：按角色泳道（首次出现顺序稳定）；同泳道内按开始时间升序（同刻按结束、再按
+ *   计划序）贪心放最小子行，要求「像素右缘 + 32 ≤ x 且前任务结束 ≤ 开始时刻」。
+ * - 无 `startAt`：进左侧「未开始 / 无时间记录」固定区，按泳道 + 计划序每任务占一行。
+ * - 空白压缩（r71）：事件点把域切成区间，无任务覆盖且 > `FLOW_GAP_THRESHOLD_MS` 的区间
+ *   固定 `FLOW_GAP_WIDTH`，其余按 `linearWidth / T_lin` 比例映射；`axis.segments` 给分段
+ *   映射，`axis.gaps` 给断轴标记数据；节点 x 用 `flowXOfTime(start, segments)`。
+ * - 刻度：`axis.ticks` 为 epoch 对齐的 nice 步长，目标 2–10 个（硬上限 10）；标签 `HH:mm`
+ *   （本地时区，唯一时区相关处），title `YYYY-MM-DD HH:mm`；无带时刻任务时 `axis = null`；
+ *   落在压缩带内或带边 ±16px 的刻度剔除。
+ * - 依赖边：正交圆角折线，自由走廊路由（源 stub 8、目标 stub 24、tip gap 8、轨 y+72）；
+ *   自环/缺失端点跳过，环各自独立布线，不产生 NaN。
+ * - 兼容：`stages` 与 `lanes` 一一对应（旧 FlowCanvas 不迁移也能编译渲染），`stageLinks`
+ *   恒为 `[]`；`FlowLayoutNode.column` 是 `laneIndex` 的旧名。空计划（无节点）为 24×24。
  *
- * 边（r34）：一律正交圆角折线（弯角 8px）。同列依赖走列右侧固定 lane 回绕，绝不穿过
- * 同列其它节点；跨列边走「出右 → 中道竖移 → 进左」，同一空隙里的多条边按出现顺序
- * 分配中道 x 偏移（间距 ≥6px）。端点缺失或自环直接跳过，绝不产生 NaN。
+ * 纯函数：只读输入 `flow`，不读时钟/随机数/浏览器全局；同一输入两次调用 deepEqual 相同。
  */
 export function flowLayoutOf(flow: FlowView): FlowLayout {
-  // 1. 分组：key 与展示名分离（同 roleName 不同 roleId 恰好同名时不能合并）。
-  const keys: string[] = []
-  const groups = new Map<string, FlowNodeView[]>()
-  for (const node of flow.nodes) {
-    const key = node.roleId ?? node.roleName ?? FLOW_ROLE_FALLBACK
-    const list = groups.get(key)
-    if (list === undefined) {
-      keys.push(key)
-      groups.set(key, [node])
-    } else {
-      list.push(node)
+  // 0. 空计划：最小 24×24（= 两侧 padding），无泳道/轴/固定区/边。
+  if (flow.nodes.length === 0) {
+    return {
+      width: FLOW_PADDING * 2,
+      height: FLOW_PADDING * 2,
+      nodes: [],
+      edges: [],
+      lanes: [],
+      axis: null,
+      backlog: null,
+      ticks: [],
+      stages: [],
+      stageLinks: [],
     }
   }
-  // 2. 列：index = 组下标；列头固定在顶部，节点从 FLOW_NODE_TOP 起。
-  const stages: FlowStageView[] = keys.map((key, index) => {
-    const list = groups.get(key) ?? []
-    const first = list[0]
-    const name = (first?.roleName ?? '').trim() || first?.roleId || FLOW_ROLE_FALLBACK
-    const stage: FlowStageView = {
-      key,
-      index,
-      name,
-      count: list.length,
-      x: FLOW_PADDING + index * FLOW_COLUMN_STEP,
-      y: FLOW_STAGE_TOP,
-      allDone: list.every((node) => node.status === 'done'),
+
+  interface FlowLaneDraft {
+    key: string
+    index: number
+    roleId?: string
+    name: string
+    count: number
+    allDone: boolean
+    /** 有时刻任务（计划下标，计划序）。 */
+    timed: number[]
+    /** 无 startAt 任务（计划下标，计划序）。 */
+    backlog: number[]
+  }
+
+  // 1. 角色泳道：key 与展示名分离（同 roleName 不同 roleId 不能合并）；首次出现顺序 = 泳道顺序。
+  const draftLanes: FlowLaneDraft[] = []
+  const laneByKey = new Map<string, FlowLaneDraft>()
+  flow.nodes.forEach((node, planIndex) => {
+    const key = node.roleId ?? node.roleName ?? FLOW_ROLE_FALLBACK
+    let lane = laneByKey.get(key)
+    if (lane === undefined) {
+      const draft: FlowLaneDraft = {
+        key,
+        index: draftLanes.length,
+        name: flowRoleNameOf(node),
+        count: 0,
+        allDone: true,
+        timed: [],
+        backlog: [],
+      }
+      if (node.roleId !== undefined) draft.roleId = node.roleId
+      draftLanes.push(draft)
+      laneByKey.set(key, draft)
+      lane = draft
     }
-    if (first?.roleId !== undefined) stage.roleId = first.roleId
+    lane.count += 1
+    if (node.status !== 'done') lane.allDone = false
+    const start = flowStartOf(node)
+    if (start === null) lane.backlog.push(planIndex)
+    else lane.timed.push(planIndex)
+  })
+
+  // 2. 时间域：t0 = min(startAt)、t1 = max(end)。结束 = endAt（≥开始）否则 start + ms；不读时钟。
+  const starts = new Map<number, number>()
+  const ends = new Map<number, number>()
+  let t0 = Number.POSITIVE_INFINITY
+  let t1 = Number.NEGATIVE_INFINITY
+  let timedCount = 0
+  flow.nodes.forEach((node, planIndex) => {
+    const start = flowStartOf(node)
+    if (start === null) return
+    const end = flowEndOf(node, start)
+    starts.set(planIndex, start)
+    ends.set(planIndex, end)
+    timedCount += 1
+    if (start < t0) t0 = start
+    if (end > t1) t1 = end
+  })
+  const hasTimeline = timedCount > 0
+  if (hasTimeline && t1 <= t0) t1 = t0 + 60_000
+
+  const backlogCount = draftLanes.reduce((sum, lane) => sum + lane.backlog.length, 0)
+  const hasBacklog = backlogCount > 0
+  // 无固定区 148 / 有固定区 352。
+  const timeX0 =
+    FLOW_PADDING +
+    FLOW_LANE_HEAD_WIDTH +
+    FLOW_ZONE_GAP +
+    (hasBacklog ? FLOW_BACKLOG_WIDTH + FLOW_ZONE_GAP : 0)
+  const backlogX = FLOW_PADDING + FLOW_LANE_HEAD_WIDTH + FLOW_ZONE_GAP
+
+  // 3. 刻度规划与分段 x 投影（r71 空白压缩：无任务覆盖且 > 3h 的相邻事件区间固定 96px）。
+  let tickPlan: FlowTickPlan | null = null
+  let plotWidth = 0
+  const segments: FlowTimeSegment[] = []
+  const gaps: FlowGapView[] = []
+  if (hasTimeline) {
+    tickPlan = flowTickPlan(t0, t1)
+    const rawEvents = [t0, t1, ...starts.values(), ...ends.values()]
+      .filter((at) => Number.isFinite(at))
+      .sort((p, q) => p - q)
+    const events: number[] = []
+    for (const at of rawEvents) {
+      if (events.length === 0 || events[events.length - 1] !== at) events.push(at)
+    }
+    interface FlowInterval {
+      from: number
+      to: number
+      durationMs: number
+      gap: boolean
+    }
+    const intervals: FlowInterval[] = []
+    let linearMs = 0
+    let gapCount = 0
+    for (let i = 0; i + 1 < events.length; i += 1) {
+      const from = events[i]!
+      const to = events[i + 1]!
+      const durationMs = to - from
+      if (!(durationMs > 0)) continue
+      let covered = 0
+      for (const [planIndex, start] of starts) {
+        const end = ends.get(planIndex)!
+        if (start <= from && end >= to) covered += 1
+      }
+      const gap = covered === 0 && durationMs > FLOW_GAP_THRESHOLD_MS
+      intervals.push({ from, to, durationMs, gap })
+      if (gap) gapCount += 1
+      else linearMs += durationMs
+    }
+    const minLinearWidth = Math.max(0, FLOW_TIMELINE_MIN_WIDTH - gapCount * FLOW_GAP_WIDTH)
+    const linearWidth = Math.max(
+      minLinearWidth,
+      linearMs > 0 ? Math.ceil((linearMs / tickPlan.stepMs) * FLOW_TICK_SPACING) : 0,
+    )
+    const scale = linearMs > 0 ? linearWidth / linearMs : 0
+    plotWidth = linearWidth + gapCount * FLOW_GAP_WIDTH
+    let unroundedX = timeX0
+    for (const interval of intervals) {
+      const width = interval.gap ? FLOW_GAP_WIDTH : interval.durationMs * scale
+      const nextX = unroundedX + width
+      const seg: FlowTimeSegment = {
+        from: interval.from,
+        to: interval.to,
+        x: round2(unroundedX),
+        width: round2(nextX - unroundedX),
+        kind: interval.gap ? 'gap' : 'linear',
+      }
+      segments.push(seg)
+      if (interval.gap) {
+        const durationLabel = flowGapDurationLabel(interval.durationMs)
+        gaps.push({
+          from: interval.from,
+          to: interval.to,
+          durationMs: interval.durationMs,
+          x: seg.x,
+          width: seg.width,
+          label: `⋯ 间隔 ${durationLabel}`,
+          title: `已压缩的时间空档：${flowTickViewOf(interval.from, seg.x, 'start').title} → ${
+            flowTickViewOf(interval.to, seg.x, 'start').title
+          }，间隔 ${durationLabel}`,
+        })
+      }
+      unroundedX = nextX
+    }
+  }
+  const xOfTime = (at: number): number => flowXOfTime(at, segments)
+
+  // 4. 同泳道子行堆叠：按计划序贪心放最小可行行（像素右缘 + 时间尾都不撞）。
+  interface FlowPlacement {
+    laneIndex: number
+    row: number
+    zone: FlowZone
+    x: number
+    y: number
+  }
+  const placements: FlowPlacement[] = new Array<FlowPlacement>(flow.nodes.length)
+  interface FlowRow {
+    right: number
+    end: number
+  }
+  interface FlowLaneGeometry {
+    key: string
+    index: number
+    roleId?: string
+    name: string
+    count: number
+    x: number
+    y: number
+    height: number
+    rows: number
+    headY: number
+    allDone: boolean
+  }
+  const geometries: FlowLaneGeometry[] = []
+  let laneTop = FLOW_NODE_TOP
+
+  for (const lane of draftLanes) {
+    const rows: FlowRow[] = []
+    // r71 ②：同泳道按开始时间升序（同刻按结束、再按计划序）贪心排行。
+    const timedOrder = lane.timed.slice().sort((p, q) => {
+      const startDiff = starts.get(p)! - starts.get(q)!
+      if (startDiff !== 0) return startDiff
+      const endDiff = ends.get(p)! - ends.get(q)!
+      if (endDiff !== 0) return endDiff
+      return p - q
+    })
+    for (const planIndex of timedOrder) {
+      const start = starts.get(planIndex)!
+      const end = ends.get(planIndex)!
+      const x = xOfTime(start)
+      let row = rows.findIndex(
+        (occupied) => occupied.right + FLOW_NODE_GAP_X <= x && occupied.end <= start,
+      )
+      if (row < 0) {
+        row = rows.length
+        rows.push({ right: x + FLOW_NODE_WIDTH, end })
+      } else {
+        const occupied = rows[row]!
+        occupied.right = x + FLOW_NODE_WIDTH
+        occupied.end = Math.max(occupied.end, end)
+      }
+      placements[planIndex] = {
+        laneIndex: lane.index,
+        row,
+        zone: 'timeline',
+        x,
+        y: laneTop + row * FLOW_ROW_STEP,
+      }
+    }
+    // 固定区：按计划序每个任务占一行（row 从 0 起，与时间行共用同一坐标系）。
+    lane.backlog.forEach((planIndex, row) => {
+      placements[planIndex] = {
+        laneIndex: lane.index,
+        row,
+        zone: 'backlog',
+        x: backlogX + FLOW_BACKLOG_PAD,
+        y: laneTop + row * FLOW_ROW_STEP,
+      }
+    })
+    const laneRows = Math.max(1, rows.length, lane.backlog.length)
+    // height = rows*80 - (80-64) = rows*80 - 16；headY 在泳道内垂直居中（整数）。
+    const height = laneRows * FLOW_ROW_STEP - (FLOW_ROW_STEP - FLOW_NODE_HEIGHT)
+    const headY = laneTop + (height - FLOW_LANE_HEAD_HEIGHT) / 2
+    const geometry: FlowLaneGeometry = {
+      key: lane.key,
+      index: lane.index,
+      name: lane.name,
+      count: lane.count,
+      x: FLOW_PADDING,
+      y: laneTop,
+      height,
+      rows: laneRows,
+      headY,
+      allDone: lane.allDone,
+    }
+    if (lane.roleId !== undefined) geometry.roleId = lane.roleId
+    geometries.push(geometry)
+    laneTop += laneRows * FLOW_ROW_STEP
+  }
+
+  // 5. 画布尺寸：宽由时间跨度或无轴固定区决定；高由最后一条泳道底 + padding 决定。
+  const lastGeometry = geometries[geometries.length - 1]
+  const lanesBottom =
+    lastGeometry !== undefined ? lastGeometry.y + lastGeometry.height : FLOW_NODE_TOP
+  const height = lanesBottom + FLOW_PADDING
+  const width = hasTimeline
+    ? timeX0 + plotWidth + FLOW_NODE_WIDTH + FLOW_PADDING
+    : backlogX + FLOW_BACKLOG_WIDTH + FLOW_PADDING
+
+  // 6. 泳道视图（新契约 lanes + 旧兼容别名 stages，语义 = 角色泳道）。
+  const lanes: FlowLaneView[] = geometries.map((geometry) => {
+    const lane: FlowLaneView = {
+      key: geometry.key,
+      index: geometry.index,
+      name: geometry.name,
+      count: geometry.count,
+      x: geometry.x,
+      y: geometry.y,
+      height: geometry.height,
+      rows: geometry.rows,
+      headY: geometry.headY,
+    }
+    if (geometry.roleId !== undefined) lane.roleId = geometry.roleId
+    return lane
+  })
+  const stages: FlowStageView[] = geometries.map((geometry) => {
+    const stage: FlowStageView = {
+      key: geometry.key,
+      index: geometry.index,
+      name: geometry.name,
+      count: geometry.count,
+      x: geometry.x,
+      y: geometry.headY,
+      width: width - FLOW_PADDING * 2,
+      height: geometry.height,
+      rows: geometry.rows,
+      headY: geometry.headY,
+      laneIndex: geometry.index,
+      allDone: geometry.allDone,
+    }
+    if (geometry.roleId !== undefined) stage.roleId = geometry.roleId
     return stage
   })
-  let maxCount = 0
-  for (const stage of stages) maxCount = Math.max(maxCount, stage.count)
 
-  // 3. 基准行号：仍按计划顺序取列内行号（后面 barycenter 重排要用它当参照）。
-  const baseRowOf = new Map<FlowNodeView, number>()
-  const baseRowById = new Map<string, number>()
-  const planIndexOf = new Map<FlowNodeView, number>()
-  const baseCursors = new Map<string, number>()
-  flow.nodes.forEach((node, index) => {
-    planIndexOf.set(node, index)
-    const key = node.roleId ?? node.roleName ?? FLOW_ROLE_FALLBACK
-    const row = baseCursors.get(key) ?? 0
-    baseCursors.set(key, row + 1)
-    baseRowOf.set(node, row)
-    // 边按 id 找端点：重复 id 只认第一次出现（与 byId 同口径），脏数据不会让行号摇摆。
-    if (!baseRowById.has(node.id)) baseRowById.set(node.id, row)
-  })
-  // 上游行号：`edge.from`（上游）→ `edge.to`（下游）；自环没有「上游行」可言，不参与。
-  const upstreamRows = new Map<string, number[]>()
-  for (const edge of flow.edges as readonly FlowEdgeView[]) {
-    if (edge.from === edge.to) continue
-    const row = baseRowById.get(edge.from)
-    if (row === undefined) continue
-    const list = upstreamRows.get(edge.to)
-    if (list === undefined) upstreamRows.set(edge.to, [row])
-    else list.push(row)
-  }
-  // 4. 行序：按上游平均行号（barycenter）重排，一遍；无上游者用基准行号当排序键
-  //    （彼此仍是计划顺序），平局按计划下标 —— 同一份快照永远得到同一行序。
-  const rowOf = new Map<FlowNodeView, number>()
-  for (const key of keys) {
-    const list = groups.get(key) ?? []
-    const ordered = list
-      .map((node, index) => {
-        const rows = upstreamRows.get(node.id)
-        const sortKey =
-          rows === undefined || rows.length === 0
-            ? baseRowOf.get(node) ?? index
-            : rows.reduce((sum, row) => sum + row, 0) / rows.length
-        return { node, sortKey }
-      })
-      .sort((a, b) => {
-        if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey
-        return (planIndexOf.get(a.node) ?? 0) - (planIndexOf.get(b.node) ?? 0)
-      })
-    ordered.forEach((entry, index) => rowOf.set(entry.node, index))
-  }
-
-  // 5. 节点坐标：列 × 行。
-  const stageIndex = new Map(stages.map((stage) => [stage.key, stage]))
-  const nodes: FlowLayoutNode[] = flow.nodes.map((node) => {
-    const key = node.roleId ?? node.roleName ?? FLOW_ROLE_FALLBACK
-    const column = stageIndex.get(key)?.index ?? 0
-    const row = rowOf.get(node) ?? 0
+  // 7. 节点：保持计划序；column 是 laneIndex 的旧兼容别名，zone 区分时间轴/固定区。
+  const nodes: FlowLayoutNode[] = flow.nodes.map((node, planIndex) => {
+    const placement = placements[planIndex]!
     return {
       node,
       cell: flowNodeViewOf(node),
-      column,
-      row,
-      x: FLOW_PADDING + column * FLOW_COLUMN_STEP,
-      y: FLOW_NODE_TOP + row * FLOW_ROW_STEP,
+      x: placement.x,
+      y: placement.y,
+      column: placement.laneIndex,
+      laneIndex: placement.laneIndex,
+      row: placement.row,
+      zone: placement.zone,
     }
   })
 
-  // 6. 边：端点缺失（含自环）直接跳过，再按同列/跨列分派走线。
-  const byId = new Map(nodes.map((entry) => [entry.node.id, entry]))
-  const pending: { edge: FlowEdgeView; from: FlowLayoutNode; to: FlowLayoutNode }[] = []
+  // 8. 时间轴与刻度：无带时刻任务时 axis = null；label/title 是唯一与本地时区相关处。
+  //    r71：剔除落在压缩带内或带左右 16px 禁入区的刻度；不足 2 个（原候选 >1）只留起点 t0。
+  const axisTicks: FlowTickView[] = []
+  let axis: FlowAxisView | null = null
+  if (hasTimeline && tickPlan !== null) {
+    const rawAts = tickPlan.ats
+    let ats = rawAts.filter((at) => {
+      for (const gap of gaps) {
+        if (at > gap.from && at < gap.to) return false
+        const x = flowXOfTime(at, segments)
+        if (x >= gap.x - FLOW_TICK_GAP_CLEARANCE && x <= gap.x + gap.width + FLOW_TICK_GAP_CLEARANCE) {
+          return false
+        }
+      }
+      return true
+    })
+    if (ats.length > FLOW_TICK_TARGET_MAX) {
+      const stride = Math.ceil(ats.length / FLOW_TICK_TARGET_MAX)
+      ats = ats.filter((_, index) => index % stride === 0)
+    }
+    if (ats.length === 0 || (ats.length < FLOW_TICK_TARGET_MIN && rawAts.length > 1)) ats = [t0]
+    ats.forEach((at, index) => {
+      const align: FlowTickAlign =
+        ats.length === 1 || index === 0 ? 'start' : index === ats.length - 1 ? 'end' : 'center'
+      axisTicks.push(flowTickViewOf(at, xOfTime(at), align))
+    })
+    axis = {
+      x: timeX0,
+      y: FLOW_AXIS_TOP,
+      width: plotWidth,
+      height: FLOW_AXIS_HEIGHT,
+      from: t0,
+      to: t1,
+      stepMs: tickPlan.stepMs,
+      ticks: axisTicks,
+      segments,
+      gaps,
+    }
+  }
+  const backlog: FlowBacklogView | null = hasBacklog
+    ? {
+        x: backlogX,
+        y: FLOW_AXIS_TOP,
+        width: FLOW_BACKLOG_WIDTH,
+        height: height - FLOW_AXIS_TOP,
+        count: backlogCount,
+      }
+    : null
+
+  // 9. 依赖边：自由走廊路由（§4.5）；自环/缺失端点/非有限坐标一律跳过，不产生 NaN。
+  const byId = new Map<string, FlowLayoutNode>()
+  for (const entry of nodes) {
+    if (!byId.has(entry.node.id)) byId.set(entry.node.id, entry)
+  }
+  const edges: FlowLayoutEdge[] = []
   for (const edge of flow.edges as readonly FlowEdgeView[]) {
     if (edge.from === edge.to) continue
     const from = byId.get(edge.from)
     const to = byId.get(edge.to)
     if (from === undefined || to === undefined) continue
-    pending.push({ edge, from, to })
-  }
-  const nodeRight = (entry: FlowLayoutNode): number => entry.x + FLOW_NODE_WIDTH
-  const nodeCenterY = (entry: FlowLayoutNode): number => entry.y + FLOW_NODE_HEIGHT / 2
-  // 中道 lane：同一列间空隙里**需要竖移**的跨列边按出现顺序居中均分，间距固定 ≥6px。
-  // 正向（左→右）竖移落在源列右侧空隙，逆向（右→左）落在目标列右侧空隙（从目标右边入）。
-  // 同一行的跨列边没有竖段，不占 lane（否则会把中道推得离节点太近）。
-  const gapCenter = (FLOW_COLUMN_STEP - FLOW_NODE_WIDTH) / 2
-  const laneBases = pending.map(({ from, to }) => {
-    if (from.column === to.column) return undefined
-    if (nodeCenterY(from) === nodeCenterY(to)) return undefined
-    const forward = to.column > from.column
-    return {
-      forward,
-      base: forward
-        ? from.x + FLOW_NODE_WIDTH + gapCenter
-        : to.x + FLOW_NODE_WIDTH + FLOW_WRAP_LANE_OFFSET,
-      group: forward ? `fwd:${from.column}` : `bwd:${to.column}`,
-    }
-  })
-  const laneMembers = new Map<string, number[]>()
-  laneBases.forEach((info, index) => {
-    if (info === undefined) return
-    const list = laneMembers.get(info.group)
-    if (list === undefined) laneMembers.set(info.group, [index])
-    else list.push(index)
-  })
-  const laneX = new Map<number, number>()
-  for (const indexes of laneMembers.values()) {
-    const count = indexes.length
-    indexes.forEach((index, order) => {
-      const info = laneBases[index]
-      if (info === undefined) return
-      laneX.set(index, info.base + (order - (count - 1) / 2) * FLOW_EDGE_LANE_GAP)
-    })
-  }
-  const edges: FlowLayoutEdge[] = pending.map(({ edge, from, to }, index) => {
-    const y1 = nodeCenterY(from)
-    const y2 = nodeCenterY(to)
-    let d: string
-    if (from.column === to.column) {
-      // 同列依赖：从源节点右边出 → 列右侧固定 lane 竖移 → 从目标右边入。
-      const lane = from.x + FLOW_NODE_WIDTH + FLOW_WRAP_LANE_OFFSET
-      d = orthoEdgePath([
-        [nodeRight(from), y1],
-        [lane, y1],
-        [lane, y2],
-        [nodeRight(to), y2],
-      ])
-    } else {
-      const forward = to.column > from.column
-      if (forward) {
-        const lane = laneX.get(index) ?? from.x + FLOW_NODE_WIDTH + gapCenter
-        // 正向：出右 → 中道竖移 → 进左（保留 2px 内缩给箭头）。
-        d = orthoEdgePath([
-          [nodeRight(from), y1],
-          [lane, y1],
-          [lane, y2],
-          [to.x - 2, y2],
-        ])
-      } else {
-        // 逆向（只有环依赖会走到）：从源节点**左边**出，竖移落在目标列右侧空隙，
-        // 再从目标右边入 —— 这样既不会横穿源节点自身，也不会从左侧穿过目标节点。
-        const lane = laneX.get(index) ?? nodeRight(to) + FLOW_WRAP_LANE_OFFSET
-        d = orthoEdgePath([
-          [from.x, y1],
-          [lane, y1],
-          [lane, y2],
-          [nodeRight(to), y2],
-        ])
-      }
-    }
-    return { key: `${edge.from}->${edge.to}`, d, upstreamDone: edge.upstreamDone }
-  })
-
-  // 7. 列间箭头：从上游列头右缘到下游列头左缘。
-  const stageLinks: FlowStageLinkView[] = []
-  for (let i = 1; i < stages.length; i += 1) {
-    const prev = stages[i - 1]
-    const cur = stages[i]
-    if (prev === undefined || cur === undefined) continue
-    const from = prev.x + FLOW_NODE_WIDTH + FLOW_STAGE_LINK_INSET
-    const to = cur.x - FLOW_STAGE_LINK_INSET
-    stageLinks.push({
-      key: `${prev.key}->${cur.key}`,
-      from,
-      to,
-      d: `M ${from} ${FLOW_STAGE_LINK_Y} L ${to} ${FLOW_STAGE_LINK_Y}`,
-      upstreamDone: prev.allDone,
-    })
+    const d = orthoEdgePath(flowEdgePointsOf(from, to, nodes, width))
+    if (d === '') continue
+    edges.push({ key: `${edge.from}->${edge.to}`, d, upstreamDone: edge.upstreamDone })
   }
 
-  // 8. 画布尺寸：空计划给最小 24×24（= 两侧 padding），不得 NaN。
-  const width =
-    stages.length === 0
-      ? FLOW_PADDING * 2
-      : FLOW_PADDING * 2 + FLOW_NODE_WIDTH + (stages.length - 1) * FLOW_COLUMN_STEP
-  const height =
-    stages.length === 0
-      ? FLOW_PADDING * 2
-      : FLOW_NODE_TOP + FLOW_NODE_HEIGHT + (maxCount - 1) * FLOW_ROW_STEP + FLOW_PADDING
-  return { width, height, nodes, edges, stages, stageLinks }
+  return {
+    width,
+    height,
+    nodes,
+    edges,
+    lanes,
+    axis,
+    backlog,
+    ticks: axisTicks,
+    stages,
+    stageLinks: [],
+  }
 }
 
 /* ───────────── 记忆行 ───────────── */
@@ -3674,7 +4364,12 @@ export function buildTaskDetail(task: PlanTask, parts: TaskDetailContext): TaskC
     messageCount: parts.messageCount,
   }
   if (task.writeScopes) detail.writeScopes = [...task.writeScopes]
+  // r71：成员自述的大白话总结原样带入卡片来源，否则 plainSummaryOf 只能回落到通用模板。
+  if (task.plainSummary !== undefined) detail.plainSummary = task.plainSummary
   if (task.evidence) detail.evidence = task.evidence
+  // r72：先红证明事实位原样带入卡片来源（当前快照 PlanTask → TaskCardSource），缺席不补。
+  if (task.requireRedProof === true) detail.requireRedProof = true
+  if (task.redProof !== undefined) detail.redProof = { ...task.redProof }
   if (typeof task.attempts === 'number') detail.attempts = task.attempts
   const waitReason = waitReasonOf(task)
   if (waitReason) detail.waitReason = waitReason

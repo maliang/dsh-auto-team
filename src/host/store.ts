@@ -29,7 +29,7 @@ import type {
   TriggerKind,
   TriggerRecord,
 } from '../shared/types.ts'
-import { TASK_STATUS_LABELS } from '../shared/task-actions.ts'
+import { TASK_STATUS_LABELS, TERMINAL_TASK_STATUSES } from '../shared/task-actions.ts'
 import { DEFAULT_MAX_CONCURRENT, MAX_CONCURRENT_LIMIT, TRIGGER_KINDS, TRIGGER_LOG_LIMIT } from './config.ts'
 import { settleUnreachable } from './plan/graph.ts'
 
@@ -906,11 +906,18 @@ export class RunsStore {
 
   /** 按会话取最近一次运行（面板「计划」页与「恢复」的默认数据源）。 */
   latestForSession(sessionId: string): RunState | null {
-    const runs = this.list()
-      .map((summary) => this.load(summary.runId))
-      .filter((state): state is RunState => state !== null && state.plan.sessionId === sessionId)
-      .sort((a, b) => b.plan.createdAt - a.plan.createdAt)
-    return runs[0] ?? null
+    // P0-1（r70）：单遍扫描 —— 旧实现先 `list()`（已把每个文件 load 一遍）再 `map(load)`，
+    // 每个 run 解析两遍。这里直接 readdir 一次、每个 `.json` 只 load 一次，循环内按 session
+    // 过滤并保留 createdAt 最大者；无匹配返回 null，语义（含损坏文件跳过、同刻取先遇到者）不变。
+    if (!existsSync(this.dir)) return null
+    let best: RunState | null = null
+    for (const entry of readdirSync(this.dir)) {
+      if (!entry.endsWith('.json')) continue
+      const state = this.load(entry.slice(0, -'.json'.length))
+      if (state === null || state.plan.sessionId !== sessionId) continue
+      if (best === null || state.plan.createdAt > best.plan.createdAt) best = state
+    }
+    return best
   }
 
   list(): RunSummary[] {
@@ -1227,19 +1234,12 @@ function normalizeTermination(raw: unknown): TerminationRecord | undefined {
 }
 
 /**
- * 列表摘要用的终态集合：必须与 `team/dispatch.ts` 的 `TERMINAL_TASK_STATUSES` 一致。
- *
- * 不直接 import 那个模块是为了让 `store.ts`（落盘层）保持零运行时依赖 ——
+ * 列表摘要用的终态集合：与 `team/dispatch.ts` 的 `TERMINAL_TASK_STATUSES` 同源，
+ * 都引用 `shared/task-actions.ts` 的唯一常量（r70 P1-3）——
  * 这里只服务「左栏是否标活跃 / run 还有几个进行中任务」这两件事（r18b：`active` 与
- * `ongoing` 共用它），语义偏差的后果只是圆点多一个或少一个，不是派发错误。
+ * `ongoing` 共用它）。
  */
-const SUMMARY_TERMINAL_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
-  'done',
-  'failed',
-  'cancelled',
-  'skipped',
-  'interrupted',
-])
+export const SUMMARY_TERMINAL_STATUSES: ReadonlySet<TaskStatus> = TERMINAL_TASK_STATUSES
 
 /** 可选毫秒值：有限、非负、取整；其余（含 `NaN` / `-1` / 字符串）一律视为缺失。 */
 function finiteOptional(value: unknown): number | undefined {

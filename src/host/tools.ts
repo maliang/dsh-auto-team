@@ -19,6 +19,7 @@ import type {
   PanelSnapshot,
   Plan,
   PlanTask,
+  RedProofEvidence,
   RejectionCode,
   Result,
 } from '../shared/types.ts'
@@ -436,6 +437,51 @@ function memberForRequest(
   return { ok: true, member }
 }
 
+/**
+ * t18：复核身份解析（auto_team_review 专用）—— 只按 agentId 认成员，不要求目标 taskId
+ * 等于 binding.taskId（自动召集的 QA 成员绑在 pending[0] 上，却要验整批 t3/t4…）。
+ *
+ * 与 memberForRequest 的差别只在「目标任务归属」这一条：
+ *  - runId 仍锁死到 binding 所在的那份 run（给了错 runId 照样 FORBIDDEN，文案不变）；
+ *  - 目标 taskId 必须真实存在于该 run 的 plan 里（不在 → 沿用归属拒绝文案）；
+ *  - 不按请求 taskId 挑 binding（memberIdentityOf 的精确匹配会跨 run 找同名任务，复核不走那条）。
+ * 放行后由 bridge.act('reviewTask') 再做「评审人不得是原作者」与任务状态校验。
+ *
+ * 返回 `null` = 「根本不是成员」：调用方照旧回 `NOT_ENABLED`，与既有文案一致。
+ */
+function memberForReviewRequest(
+  deps: ToolsDeps,
+  meta: unknown,
+  requestedTaskId: string,
+  requestedRunId: string | undefined,
+): { ok: true; member: MemberIdentityView } | { ok: false; code: 'FORBIDDEN'; error: string } | null {
+  const member = memberSelfServiceOf(deps, meta)
+  if (member === null) return null
+  if (requestedRunId !== undefined && requestedRunId !== member.runId) {
+    return {
+      ok: false,
+      code: 'FORBIDDEN',
+      error:
+        `只能操作自己所属 run 的任务：本次请求的 runId 为「${requestedRunId}」，`
+        + `你的任务绑定在 run「${member.runId}」（taskId「${member.binding.taskId}」）；`
+        + '不同 run 里可能有同名 taskId，不会替你猜',
+    }
+  }
+  const state = deps.store.load(member.runId)
+  if (state === null || !state.plan.tasks.some((task) => task.id === requestedTaskId)) {
+    const owned = memberTaskIdsOf(deps, member)
+    const ownedText = owned.length === 0 ? '（无）' : owned.join('、')
+    return {
+      ok: false,
+      code: 'FORBIDDEN',
+      error:
+        `只能操作被派发给自己的任务：本次请求的 taskId 为「${requestedTaskId}」，`
+        + `你名下任务为 ${ownedText}；${requestedTaskId} 不是你被派发的任务`,
+    }
+  }
+  return { ok: true, member }
+}
+
 /** 两条命中的优先级：plannedAt 大的胜；再按 createdAt；最后按 runId 字典序（确定性）。 */
 function newerBinding(next: RunState, prev: RunState): boolean {
   if (next.plannedAt !== prev.plannedAt) return next.plannedAt > prev.plannedAt
@@ -510,6 +556,11 @@ const TASK_ITEM_SCHEMA: Record<string, unknown> = {
       type: 'array',
       items: { type: 'string' },
       description: '写域：本任务预计改动的文件或目录（目录边界互斥，冲突的任务排队等待，释放后通知）',
+    },
+    requireRedProof: {
+      type: 'boolean',
+      description:
+        '是否要求先红证明（默认 false）：true 时本任务回执必须带有效 redProof —— 在未修复的代码上运行新测试并让退出码非 0 的证据；缺失/无效则转返工',
     },
   },
   required: ['title', 'roleId'],
@@ -1045,6 +1096,26 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         properties: {
           taskId: { type: 'string', description: '任务 id' },
           note: { type: 'string', description: '成员自述（写入证据说明）' },
+          plainSummary: {
+            type: 'string',
+            description:
+              '任务结束时必须填写：用最直白易懂的中文 1–2 句说清做了什么、结果如何，给不懂技术的人看；'
+              + '不要写文件路径、命令、代码标识符或术语',
+          },
+          redProof: {
+            type: 'object',
+            description:
+              '先红证明（任务带 requireRedProof 时必填）：在没有修复的代码上运行新测试、退出码非 0 的证据；'
+              + '{command, exitCode, tail, at}，at 为证据产生时刻的 epoch 毫秒',
+            properties: {
+              command: { type: 'string', description: '执行的红证命令（非空，≤2000 字符）' },
+              exitCode: { type: ['number', 'null'], description: '红证命令的退出码；必须是非 0 数字（0/null 不算先红）' },
+              tail: { type: 'string', description: '输出尾部（≤4000 字符）' },
+              at: { type: 'number', description: '证据产生时刻（epoch 毫秒）' },
+            },
+            required: ['command', 'exitCode', 'tail', 'at'],
+            additionalProperties: false,
+          },
           runId: {
             type: 'string',
             description: '不传 = 当前会话的活动运行（最近一个未终止的 run）；跨 run 收口时传它',
@@ -1078,6 +1149,10 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
           }
         }
         const note = typeof args.note === 'string' && args.note.trim() !== '' ? args.note : undefined
+        const plainSummary =
+          typeof args.plainSummary === 'string' && args.plainSummary.trim() !== '' ? args.plainSummary : undefined
+        const redProof =
+          args.redProof === undefined ? undefined : (args.redProof as RedProofEvidence)
 
         // 成员的门禁必须落在 run 所属会话上：成员的 agent id 不是任何一份 run 的 sessionId。
         const targetSessionId = member === null ? sessionId : member.sessionId
@@ -1085,7 +1160,11 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         const runId = runIdOf(args)
         const targetError = runTargetError(deps.store, targetSessionId, runId)
         if (targetError) return targetError
-        const result = await deps.bridge.act(targetSessionId, { type: 'receipt', taskId, note }, runId)
+        const result = await deps.bridge.act(
+          targetSessionId,
+          { type: 'receipt', taskId, note, plainSummary, redProof },
+          runId,
+        )
         const rejected = rejectedOf(result)
         if (rejected) return rejected
 
@@ -1147,11 +1226,12 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
           .map((item) => (typeof item === 'string' ? item.trim() : ''))
           .filter((item) => item !== '')
 
-        // t3：成员路径先把身份锁到「本次 taskId 所在的那份 run」。解析不到归属（taskId 不是
-        // 自己名下的 / runId 不是绑定的那份）就回明确原因，绝不落到活动 run 去操作同名的 t1。
+        // t3/t18：成员路径先把身份锁到 binding 所在的那份 run。复核身份不要求目标 taskId 等于
+        // binding.taskId（自动召集的 QA 成员绑在 pending[0] 上，却要验整批 t3/t4…）；runId 不匹配
+        // 或目标任务不在本 run 内仍回明确原因，绝不落到活动 run 去操作同名的 t1。
         let member: MemberIdentityView | null = null
         if (!leaderMode) {
-          const resolved = memberForRequest(deps, meta, taskId, requestedRunId)
+          const resolved = memberForReviewRequest(deps, meta, taskId, requestedRunId)
           if (resolved === null) return { ok: false, error: NOT_ENABLED }
           if (!resolved.ok) return resolved
           member = resolved.member

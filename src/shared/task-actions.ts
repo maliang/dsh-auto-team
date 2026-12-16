@@ -184,3 +184,19 @@ export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   cancelled: '已取消',
   skipped: '已跳过',
 }
+
+/**
+ * 任务终态集合的唯一来源（r70 P1-3）：进入即释放写域、不再计入进行中。
+ *
+ * `interrupted` 是终态（成员进程已死，不再改文件），但**不**让计划收口
+ * （见宿主 dispatch 的 SETTLED_PLAN_STATUSES）——中断的任务还能被续聊救回来。
+ * store 的列表摘要与 dispatch 的 `isTerminalTaskStatus` 都读这一份；
+ * 守卫测试 `test/r70-terminal-status-parity.test.ts` 对全部 14 态逐一比对。
+ */
+export const TERMINAL_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
+  'done',
+  'failed',
+  'cancelled',
+  'skipped',
+  'interrupted',
+])

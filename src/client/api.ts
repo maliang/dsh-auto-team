@@ -93,36 +93,136 @@ export interface ApiOptions {
   fetchImpl?: typeof fetch
 }
 
+/** 一次客户端请求失败的只读记录（`clientErrorLog()` 返回的条目）。 */
+export interface ClientErrorEntry {
+  /** 失败发生时刻（`Date.now()`）。 */
+  at: number
+  /** 请求方法（大写，如 `GET` / `POST`）。 */
+  method: string
+  /** 请求路径（已去掉 query，避免把会话值写进日志）。 */
+  path: string
+  /** HTTP 状态码；网络异常 / 环境缺少 fetch 时为 `null`。 */
+  status: number | null
+  /** 返回给调用方的错误文案（与 `{ error }` 一致）。 */
+  message: string
+}
+
+const CLIENT_ERROR_LOG_LIMIT = 20
+const CLIENT_ERROR_DETAIL_LIMIT = 300
+
+/** 模块级环形缓冲：只保留最近 20 条，旧记录在超过上限时被挤掉。 */
+const clientErrorEntries: ClientErrorEntry[] = []
+
+/**
+ * 读取客户端请求错误记录（只读副本，旧 → 新）。
+ *
+ * 返回的是逐条复制的数组与对象，调用方修改它不会影响缓冲里的记录。
+ */
+export function clientErrorLog(): readonly ClientErrorEntry[] {
+  return clientErrorEntries.map((entry) => ({ ...entry }))
+}
+
+// 读取口面向宿主控制台/诊断（没有客户端内部调用方）。挂到 globalThis 上既方便在真实
+// 宿主里查看失败记录，也让打包器不会把未内部引用的导出函数摇掉（lib/client.js 需可检索）。
+if (typeof globalThis !== 'undefined') {
+  ;(globalThis as { __dshAutoTeamClientErrorLog?: typeof clientErrorLog }).__dshAutoTeamClientErrorLog =
+    clientErrorLog
+}
+
+function errorPathOf(path: string): string {
+  const queryAt = path.indexOf('?')
+  return queryAt === -1 ? path : path.slice(0, queryAt)
+}
+
+function collapseDetail(value: string): string {
+  return Array.from(value.replace(/\s+/g, ' ').trim()).slice(0, CLIENT_ERROR_DETAIL_LIMIT).join('')
+}
+
+function recordClientError(method: string, path: string, status: number | null, message: string): void {
+  clientErrorEntries.push({ at: Date.now(), method, path, status, message })
+  if (clientErrorEntries.length > CLIENT_ERROR_LOG_LIMIT) {
+    clientErrorEntries.splice(0, clientErrorEntries.length - CLIENT_ERROR_LOG_LIMIT)
+  }
+  if (typeof console !== 'undefined') {
+    console.warn(`[auto-team] 面板请求失败（${method} ${path}）：${message}`)
+  }
+}
+
+/**
+ * 非 2xx 响应的错误详情：`response.text()` 只读一次。
+ *
+ * 优先取 JSON 顶层 string 且非空的 `error`，否则回退到折叠空白后的纯文本；
+ * 两者都先折叠空白（连续空白变一个空格、去首尾）再截到 300 字符。
+ * 空体或读取失败返回空串，由调用方给出不含详情的错误文案。
+ */
+async function readFailureDetail(response: Response): Promise<string> {
+  let raw = ''
+  try {
+    raw = await response.text()
+  } catch {
+    return ''
+  }
+  const plain = collapseDetail(raw)
+  if (plain === '') return ''
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed !== null && typeof parsed === 'object') {
+      const candidate = (parsed as { error?: unknown }).error
+      if (typeof candidate === 'string') {
+        const detail = collapseDetail(candidate)
+        if (detail !== '') return detail
+      }
+    }
+  } catch {
+    // 不是合法 JSON：使用纯文本回退（下方返回 plain）。
+  }
+  return plain
+}
+
 export function createPanelApi(options: ApiOptions = {}): PanelApi {
   const base = (options.baseUrl ?? '').replace(/\/+$/, '')
   const doFetch = options.fetchImpl ?? (typeof fetch === 'function' ? fetch.bind(globalThis) : undefined)
 
   /** 全项目唯一解包点：HTTP 响应 → `{ data }` / `{ error }`。 */
   async function request<T>(path: string, init?: RequestInit): Promise<Result<T>> {
-    if (!doFetch) return { error: '当前环境没有 fetch，无法读取自动团队面板数据' }
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const displayPath = errorPathOf(path)
+    const fail = (message: string, status: number | null): Result<T> => {
+      recordClientError(method, displayPath, status, message)
+      return { error: message }
+    }
+
+    if (!doFetch) return fail('当前环境没有 fetch，无法读取自动团队面板数据', null)
     try {
       const response = await doFetch(`${base}${path}`, {
         ...init,
         headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
       })
-      if (!response.ok) return { error: `面板接口失败：HTTP ${response.status}` }
+      if (!response.ok) {
+        const detail = await readFailureDetail(response)
+        const headline = `面板接口失败：HTTP ${response.status}（${method} ${displayPath}）`
+        return fail(detail === '' ? headline : `${headline}：${detail}`, response.status)
+      }
 
       let payload: { data?: T; error?: string } | null
       try {
         payload = (await response.json()) as { data?: T; error?: string } | null
       } catch {
-        return { error: '面板接口返回的不是合法 JSON（宿主版本可能不一致）' }
+        return fail('面板接口返回的不是合法 JSON（宿主版本可能不一致）', response.status)
       }
       if (payload === null || typeof payload !== 'object') {
-        return { error: '面板接口返回了空数据（契约不一致）' }
+        return fail('面板接口返回了空数据（契约不一致）', response.status)
       }
       const failure = (payload as { error?: unknown }).error
-      if (typeof failure === 'string' && failure !== '') return { error: failure }
+      if (typeof failure === 'string' && failure !== '') return fail(failure, response.status)
       const data = (payload as { data?: unknown }).data
-      if (data === undefined) return { error: '面板接口返回了空数据（契约不一致）' }
+      if (data === undefined) return fail('面板接口返回了空数据（契约不一致）', response.status)
       return { data: data as T }
     } catch (error) {
-      return { error: `面板接口不可达：${error instanceof Error ? error.message : String(error)}` }
+      return fail(
+        `面板接口不可达（${method} ${displayPath}）：${error instanceof Error ? error.message : String(error)}`,
+        null,
+      )
     }
   }
 

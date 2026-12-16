@@ -9,11 +9,11 @@
  * r14 的两种形态：
  *  - 默认（历史页/抽屉等宽容器）：`[data-task-head]` 表头 + 单一 `ul`；
  *  - `grouped`（右栏任务总览 220px 列表）：**去掉 sticky 表头**（220px 塞不下 r13 的
- *    `1fr 76px 84px` 网格，硬留会把 token 截断），改成两个分组 `未完成 · N` / `已完成 · N`，
+ *    `1fr 76px 84px` 网格，硬留会把 token 截断），改成两个分组 `进行中 · N` / `最近完成 · N`，
  *    组头 sticky 24px。分组与进度环**同源**：都调 `taskOverviewOf`（AC-11 的同帧一致）。
- *    r18b：分组内容是**全量**任务（用户要求；r18 的「只列进行中/只留最近完成一个」已回滚），
- *    本组件不再二次过滤内容 —— 否则列表与环会分叉。但**空组整组不渲染**（含组头，
- *    两组都空时整块列表不渲染）：全部完成时只有「已完成 · N」，不会出现「未完成 · 0」。
+ *    r74：列表只列进行中任务，只有没有进行中任务时才放最近完成的一个（过滤全部发生在
+ *    `taskOverviewOf`，本组件不做二次过滤 —— 否则列表与环会分叉）；**空组整组不渲染**
+ *    （含组头，两组都空时整块列表不渲染）：全部完成时只有「最近完成 · N」，不会出现「进行中 · 0」。
  *
  * 交互：整行是一个按钮（点击展开/收起），`aria-expanded` + `aria-controls` 指向详情块；
  * 展开是内联的（DESIGN §3.2），不做抽屉 —— 抽屉会把面板里的其它任务全遮住。
@@ -59,12 +59,12 @@ export interface TaskTableProps {
 }
 
 /**
- * 组头文案（r18b 恢复）：两组都是全量任务，`open` 含所有非 done 状态。
+ * 组头文案（r74）：`open` 是进行中任务，`done` 是没有进行中任务时选出的最近完成一个。
  * 文案只允许出现在这里（TaskTable 是 props 驱动，历史详情页也用同一个组件）。
  */
 const GROUP_LABEL: Record<'open' | 'done', string> = {
-  open: '未完成',
-  done: '已完成',
+  open: '进行中',
+  done: '最近完成',
 }
 
 function TaskRow(props: {
@@ -224,6 +224,12 @@ function TaskRow(props: {
             取消原因：{row.cancelReason}
           </span>
         ) : null}
+        {row.plainSummary ? (
+          // r71：终态任务的一句话总结（单行截断由现有样式承担）。
+          <span data-task-line="note" data-task-plain-summary title={row.plainSummary}>
+            总结：{row.plainSummary}
+          </span>
+        ) : null}
       </button>
       {onJump !== undefined ? (
         // 与展开按钮是**兄弟**而不是父子：点击不会冒泡到 data-task-toggle，
@@ -264,6 +270,9 @@ function TaskRow(props: {
       ) : null}
       {panel ? (
         <div id={detailId} data-task-detail>
+          {panel.plainSummary ? (
+            <p data-detail-plain-summary>一句话总结：{panel.plainSummary}</p>
+          ) : null}
           <dl data-task-detail-grid>
             <dt>验收</dt>
             <dd>
@@ -359,6 +368,31 @@ function TaskRow(props: {
                     <span data-gate-artifacts>{panel.evidence.artifacts.join(' · ')}</span>
                   ) : null}
                   <span data-gate-at>{panel.evidence.atText}</span>
+                </dd>
+              </>
+            ) : null}
+            {panel.requireRedProof || panel.redProof ? (
+              // r72：先红证明（先红后绿）—— 紧跟绿门禁证据显示「无修复时新测试失败的一条证据」。
+              // 有红证才展示命令/退出码/输出尾；任务要求先红证明却缺红证时只显示缺失提示，
+              // 既不伪造红证也不占位；旧快照（两个字段都缺席）整行不渲染。
+              <>
+                <dt>红证</dt>
+                <dd
+                  data-detail-red-proof
+                  data-red-proof-missing={panel.requireRedProof && !panel.redProof ? 'true' : 'false'}
+                >
+                  {panel.redProof ? (
+                    <>
+                      <span data-red-proof-exit data-exit-ok={String(panel.redProof.exitOk)}>
+                        {panel.redProof.exitText}
+                      </span>
+                      <code data-red-proof-command>{panel.redProof.command}</code>
+                      <pre data-red-proof-tail>{panel.redProof.tail}</pre>
+                      <span data-red-proof-at>{panel.redProof.atText}</span>
+                    </>
+                  ) : (
+                    <span data-red-proof-missing>未提交先红证明</span>
+                  )}
                 </dd>
               </>
             ) : null}
@@ -502,9 +536,9 @@ export function TaskTable(props: TaskTableProps): React.ReactElement {
     // 与进度环同一派生函数（AC-11）：环的比例与两个分组的计数不可能分叉。
     const overview = taskOverviewOf(tasks, expandedTaskId)
     const byId = new Map(tasks.map((task) => [task.id, task]))
-    // r18b：分组数据已是全量；空组（含组头）依旧整组不渲染 —— 全部完成时只出
-    // 「已完成 · N」，不会出现「未完成 · 0」。过滤只发生在**渲染层**，环仍由
-    // taskOverviewOf 按全量任务算，不受影响。
+    // r74：分组数据已由 taskOverviewOf 过滤（只列进行中；没有进行中时只放最近完成一个）；
+    // 空组（含组头）依旧整组不渲染 —— 全部完成时只出「最近完成 · N」，不会出现「进行中 · 0」。
+    // 组件不做二次过滤；环仍由 taskOverviewOf 按全量任务算，不受影响。
     const groups = (['open', 'done'] as const)
       .map((key) => ({ key, rows: overview.groups[key] }))
       .filter((group) => group.rows.length > 0)

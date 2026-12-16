@@ -17,10 +17,14 @@ import type {
   MemberBinding,
   Plan,
   PlanTask,
+  RedProofEvidence,
   RejectionCode,
   Role,
   RoleModelRoute,
 } from '../../shared/types.ts'
+import { TERMINAL_TASK_STATUSES as SHARED_TERMINAL_TASK_STATUSES } from '../../shared/task-actions.ts'
+import { normalizePlainSummary, plainSummaryOf } from '../../shared/plain-summary.ts'
+import { normalizeRedProof, redProofRejectionOf, redProofRejectText } from '../../shared/red-proof.ts'
 import type { RunState } from '../store.ts'
 import type { RunsStore } from '../store.ts'
 import type { TaskTimeRecord } from '../store.ts'
@@ -1364,6 +1368,10 @@ export function applyReceipt(
   receipt: {
     verdict: 'done' | 'review' | 'rework' | 'failed'
     note?: string
+    /** r71：成员自述的「大白话总结」；空串/纯空白按没给处理。 */
+    plainSummary?: string
+    /** r72：成员提交的先红证明（形状与有效性只在这里判；缺失时回退 task.redProof）。 */
+    redProof?: RedProofEvidence
     evidence?: import('../../shared/types.ts').GateEvidence
   },
   now?: number,
@@ -1384,15 +1392,32 @@ export function applyReceipt(
 
   const attempts = task.attempts ?? 0
   const evidence = receipt.evidence ?? task.evidence
+
+  // r72 反假绿门禁：任务标注 requireRedProof 时，done/review 必须带一份有效红证
+  // （规格见 docs/teamflow/2026-12-16-r72-evolution-loop/01-design.md §3 R1–R11）。
+  // R1：本次提交了 redProof 就只认本次（无效即拒，不回退到 task.redProof）；未提交才回退。
+  const redProofGuarded = task.requireRedProof === true && (receipt.verdict === 'done' || receipt.verdict === 'review')
+  const pendingProof = receipt.redProof !== undefined ? receipt.redProof : task.redProof
+  const redProofRejection = redProofGuarded ? redProofRejectionOf(task.requireRedProof, pendingProof, at) : null
+  const redProofReason = redProofRejection === null ? undefined : redProofRejectText(redProofRejection, task.id)
+  // R7/R8：红证被拒等价于门禁失败（rework/failed 分支），未标注的任务 verdict 原样不动。
+  const verdict = redProofReason !== undefined ? 'rework' : receipt.verdict
+  // R9：只落盘「本次提交且有效」的红证（归一化后）；无效提交永不覆盖已有的 task.redProof。
+  const submittedProof = receipt.redProof
+  const proofToStore =
+    submittedProof !== undefined && redProofRejectionOf(true, submittedProof, at) === null
+      ? normalizeRedProof(submittedProof)
+      : undefined
+
   let next = state
   let body = ''
   /** r64：本次回执是否把任务推到「返工用尽 → failed」，用于补一条可见的用户通知。 */
   let exhausted = false
 
-  if (receipt.verdict === 'done') {
+  if (verdict === 'done') {
     next = patchTask(next, taskId, { status: 'done', evidence })
     body = gateSummary(task, evidence, '门禁通过')
-  } else if (receipt.verdict === 'review') {
+  } else if (verdict === 'review') {
     // r42：门禁通过但等人工验收。**review 不是终态** —— isTerminalTaskStatus 不含它，
     // 因此下面「进入终态才释放写域」与「done 才解锁下游」两段都不会碰它：
     // 写域继续占着（别人拿不走）、下游继续 blocked。验收结论先记门禁这一票。
@@ -1407,7 +1432,7 @@ export function applyReceipt(
       },
     })
     body = gateSummary(task, evidence, '门禁通过，等待人工验收')
-  } else if (receipt.verdict === 'failed') {
+  } else if (verdict === 'failed') {
     next = patchTask(next, taskId, { status: 'failed', attempts: attempts + 1, evidence })
     body = gateSummary(task, evidence, '已被判定失败')
   } else {
@@ -1419,9 +1444,15 @@ export function applyReceipt(
       attempts: nextAttempts,
       evidence,
     })
+    // 红证被拒时，可见原因就是红证拒绝文案（替代成员备注作为主因）；旧路径逐字不变。
+    const reason = redProofReason ?? receipt.note ?? ''
     body = giveUp
-      ? `返工已达上限（${nextAttempts}/${limit} 次）：任务 ${task.id}「${taskLabelOf(task)}」已转人工，下游保持阻塞。${receipt.note ?? ''}`.trim()
-      : `返工第 ${nextAttempts}/${limit} 次：任务 ${task.id}「${taskLabelOf(task)}」未通过门禁，请按证据修改后再次回报。${receipt.note ?? ''}`.trim()
+      ? `返工已达上限（${nextAttempts}/${limit} 次）：任务 ${task.id}「${taskLabelOf(task)}」已转人工，下游保持阻塞。${reason}`.trim()
+      : `返工第 ${nextAttempts}/${limit} 次：任务 ${task.id}「${taskLabelOf(task)}」未通过门禁，请按证据修改后再次回报。${reason}`.trim()
+  }
+
+  if (proofToStore !== undefined) {
+    next = patchTask(next, taskId, { redProof: proofToStore })
   }
 
   // r33：回执一落，任务就离开 running（done / rework / failed 三条都算）⇒「待回执」观察事实失效。
@@ -1431,6 +1462,19 @@ export function applyReceipt(
       ...next.plan,
       tasks: next.plan.tasks.map((item) => (item.id === taskId ? withoutSilentFinish(item) : item)),
     },
+  }
+
+  // r71：任务大白话总结落盘。取「本次回执的总结 → 任务已有的总结（归一化后非空）→
+  // 任务此刻已是终态则按状态合成模板」；任一有值就写入 task.plainSummary，其它回执字段、
+  // 账本与门禁一概不动。已存值优先保证幂等（重放同一回执结果一致），并且 review→done 的
+  // 人工复核路径不带 plainSummary 时保留已有总结，不会被合成的 note 覆盖。
+  const summaryTask = next.plan.tasks.find((item) => item.id === taskId) ?? task
+  const plainSummary =
+    normalizePlainSummary(receipt.plainSummary) ??
+    normalizePlainSummary(task.plainSummary) ??
+    plainSummaryOf(summaryTask)
+  if (plainSummary !== undefined) {
+    next = patchTask(next, taskId, { plainSummary })
   }
 
   // r64：返工用尽 → failed 不能只在成员账本里留一条「member → captain」。
@@ -1443,7 +1487,12 @@ export function applyReceipt(
       mark: REWORK_EXHAUSTED_MARK,
       body:
         `${REWORK_EXHAUSTED_MARK}任务 ${taskId}「${taskLabelOf(task)}」返工已达上限（${attempts + 1}/${limit} 次），已转 failed，下游保持阻塞。` +
-        (receipt.note ? `成员备注：${receipt.note}。` : '') +
+        (redProofReason !== undefined
+          ? `原因：${redProofReason}`
+          : receipt.note
+            ? `成员备注：${receipt.note}。`
+            : '') +
+        (redProofReason !== undefined && receipt.note ? `成员备注：${receipt.note}。` : '') +
         '下一步：改验收后重跑 / 在面板上重派 / 取消。',
     })
   }
@@ -1471,7 +1520,7 @@ export function applyReceipt(
 
   // done 后解锁下游：blocked → pending，让下一轮 dispatch 自然取到。
   // skipped 也算满足（AC-26）：用户显式跳过一条任务，下游必须能继续，否则整条计划被卡死。
-  if (receipt.verdict === 'done') {
+  if (verdict === 'done') {
     next = {
       ...next,
       plan: {
@@ -1492,7 +1541,7 @@ export function applyReceipt(
   // `from: 'peer'` 的交接。放在「解锁下游」之后，让这段看到的是解锁后的同一份快照。
   // **只落账、不实发**：applyReceipt 是纯函数（无 IO），把 body 送进成员会话的唯一入口是
   // `bridge.act('receipt')` —— 两条投递路径是不可接受的（AC-4a 的逐字一致会立刻分叉）。
-  if (receipt.verdict === 'done' && evidence && evidence.exitCode === 0) {
+  if (verdict === 'done' && evidence && evidence.exitCode === 0) {
     const upstreamTask = next.plan.tasks.find((item) => item.id === taskId) ?? task
     const existingIds = next.messages.flatMap((message) =>
       message.messageId === undefined ? [] : [message.messageId],
@@ -1501,7 +1550,7 @@ export function applyReceipt(
     for (const message of handoffMessages({
       upstream: upstreamTask,
       evidence,
-      upstreamVerdict: receipt.verdict,
+      upstreamVerdict: verdict,
       downstream,
       at,
       existingIds,
@@ -1951,18 +2000,13 @@ export async function conveneReviewers(
 }
 
 /**
- * 终态集合（r11 AC-15）：进入即释放写域。
+ * 终态集合（r11 AC-15）：进入即释放写域。唯一来源在 `shared/task-actions.ts`
+ * （r70 P1-3），这里只是转出给同模块与测试用。
  *
  * `interrupted` 也在里面：成员进程已死，它不会再改文件，占着写域只会让等待者永远等下去。
  * 但它**不**让计划收口（见 SETTLED_PLAN_STATUSES）——中断的任务还能被续聊救回来。
  */
-const TERMINAL_TASK_STATUSES: ReadonlySet<PlanTask['status']> = new Set<PlanTask['status']>([
-  'done',
-  'failed',
-  'cancelled',
-  'skipped',
-  'interrupted',
-])
+export const TERMINAL_TASK_STATUSES: ReadonlySet<PlanTask['status']> = SHARED_TERMINAL_TASK_STATUSES
 
 /** 计划可以收口的任务状态（done/failed/cancelled/skipped）：interrupted 不算。 */
 const SETTLED_PLAN_STATUSES: ReadonlySet<PlanTask['status']> = new Set<PlanTask['status']>([

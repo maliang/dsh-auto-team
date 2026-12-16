@@ -66,7 +66,7 @@ import {
   type PromptInput,
   type SpawnPort,
 } from './team/dispatch.ts'
-import { createMemberWatcher, recordSilentFinish } from './team/watcher.ts'
+import { createMemberWatcher, recordSilentFinish, summaryIsSettled } from './team/watcher.ts'
 import { createDeviationRecorder } from './team/deviation.ts'
 import { touchProgress } from './team/stall.ts'
 import { auditRoute } from './team/route.ts'
@@ -369,6 +369,11 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
   async function runAutoReceipt(job: AutoReceiptJob): Promise<void> {
     const { sessionId, runId, taskId, memberId, memberName, at, key } = job
     try {
+      // r70 ③：先记下本次 act 之前的任务事实与时刻。act 返回成功但任务没推进
+      // （例如任务已被别的路落成 done → act 幂等返回 accept），或只剩上一轮的陈旧
+      // evidence，都不能算本次代跑成功。
+      const beforeTask = store.load(runId)?.plan.tasks.find((item) => item.id === taskId)
+      const startedAt = now()
       const result = await bridge.act(sessionId, { type: 'receipt', taskId }, runId)
       // 计划暂停是**暂时**拒绝：解除暂停后应允许重新代跑，否则这个 key 会把任务永久钉住。
       if (result.rejected?.code === 'PAUSED') autoReceiptRan.delete(key)
@@ -376,11 +381,24 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
       const fresh = store.load(runId)
       const task = fresh?.plan.tasks.find((item) => item.id === taskId)
       const exitCode = task?.evidence?.exitCode ?? undefined
+      const previous = beforeTask?.status
+      // 本次 act 后任务真的从非终态推进到 done/review，且 evidence 是本次门禁新写的
+      // （at >= 进入 act 的时刻）才叫成功 —— 只按「有 evidence 且 status !== running」
+      // 会把陈旧 evidence（例如上一次门禁的）当成本次成功。
+      // 本次 act 真的跑了门禁：notices[0] 为「门禁通过/未通过 …」；任务已完成时 act 幂等
+      // 返回的是「任务 tN 已完成，不重复跑门禁」，不算本次代跑成功。
+      const gateRanNow = /^门禁(通过|未通过)/.test(result.notices?.[0] ?? '')
+      const settledBefore = new Set(['done', 'review', 'rework', 'failed', 'cancelled', 'skipped'])
       const succeeded =
         result.rejected === undefined &&
         task !== undefined &&
         task.evidence !== undefined &&
-        task.status !== 'running'
+        gateRanNow &&
+        previous !== undefined &&
+        !settledBefore.has(previous) &&
+        task.status !== 'running' &&
+        task.status !== 'gate' &&
+        task.evidence.at >= startedAt
       if (fresh !== null && task !== undefined && succeeded) {
         const marked = withAutoReceipt(task, { at: now(), exitCode: exitCode ?? -1 })
         const next = appendMessage(
@@ -458,6 +476,9 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
       return
     }
     for (const summary of summaries) {
+      // P0-2（r70）：已收口（terminated/cancelled 且 active===false）的 run 不推进、也不可能有
+      // 待回执任务，先跳过再 load —— 旧实现对全部 351 个 run 逐个解析后才在 paused 处继续。
+      if (summaryIsSettled(summary)) continue
       const state = store.load(summary.runId)
       if (state === null) continue
       if (state.plan.status === 'paused') continue
@@ -1032,7 +1053,7 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
 
   /**
    * 队长作用域的事件补订（r36③）：`subagent/end` / `agent/error` 在宿主里是**带 scope carrier 的
-   * 定向派发**，只挂 `ctx.root + {global:true}` 在真机上可能一条都收不到（r36 取证：handler 从未被有效调用）。
+   * 定向派发**，只挂通用的 `ctx.on + {global:true}` 订阅在真机上可能一条都收不到（r36 取证：handler 从未被有效调用）。
    * 这里在队长自己的 `agent.ctx` 上再订一份，判定复用同一个 `handleTriggerEvent`（同源，不写第二套）。
    *
    * apply 期通常拿不到队长 agent（`currentInitiator` 只在工具执行链里有值），所以先试一次，

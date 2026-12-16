@@ -13,6 +13,8 @@ export interface PlanDraftTask {
   acceptance?: string
   /** 写域：本任务预计改动的路径（文件或目录）。冲突判定见 plan/scope.ts。 */
   writeScopes?: string[]
+  /** r72：是否要求先红证明（仅严格 true 生效）。 */
+  requireRedProof?: boolean
 }
 
 export interface PlanDraft {
@@ -49,6 +51,7 @@ export function buildPlan(draft: PlanDraft, runId: string, now: number): { ok: t
     }
     // 可选字段只在真的声明了写域时才出现：老计划文件里不会平白多一个空数组。
     if (writeScopes.length > 0) built.writeScopes = writeScopes
+    if (task.requireRedProof === true) built.requireRedProof = true
     return built
   })
 
@@ -205,6 +208,7 @@ export function extendPlan(plan: Plan, inputs: readonly PlanDraftTask[], now: nu
       status: 'pending' as TaskStatus,
     }
     if (writeScopes.length > 0) task.writeScopes = writeScopes
+    if (input.requireRedProof === true) task.requireRedProof = true
 
     taken.add(id)
     known.set(fingerprint, id)
@@ -352,12 +356,15 @@ export function revisePlan(plan: Plan, input: RevisionInput, now: number): Revis
       const dependsOn = item.dependsOn === undefined ? [...existing.dependsOn] : [...new Set(item.dependsOn)]
       const acceptance = item.acceptance === undefined ? existing.acceptance : (item.acceptance ?? '').trim()
       const writeScopes = item.writeScopes === undefined ? existing.writeScopes : scopesOf(item.writeScopes)
+      const requireRedProof =
+        item.requireRedProof === undefined ? existing.requireRedProof === true : item.requireRedProof === true
       const unchanged =
         title === existing.title &&
         roleId === existing.roleId &&
         acceptance === existing.acceptance &&
         JSON.stringify(dependsOn) === JSON.stringify(existing.dependsOn) &&
-        JSON.stringify(writeScopes ?? []) === JSON.stringify(existing.writeScopes ?? [])
+        JSON.stringify(writeScopes ?? []) === JSON.stringify(existing.writeScopes ?? []) &&
+        requireRedProof === (existing.requireRedProof === true)
       if (unchanged) {
         skipped.push(id)
         continue
@@ -380,6 +387,8 @@ export function revisePlan(plan: Plan, input: RevisionInput, now: number): Revis
       }
       if (writeScopes !== undefined && writeScopes.length > 0) patched.writeScopes = writeScopes
       if (writeScopes !== undefined && writeScopes.length === 0) delete patched.writeScopes
+      if (requireRedProof) patched.requireRedProof = true
+      else delete patched.requireRedProof
       nextById.set(id, patched)
       const at = nextTasks.findIndex((task) => task.id === id)
       nextTasks[at] = patched
@@ -413,6 +422,7 @@ export function revisePlan(plan: Plan, input: RevisionInput, now: number): Revis
       status: 'pending' as TaskStatus,
     }
     if (writeScopes.length > 0) task.writeScopes = writeScopes
+    if (item.requireRedProof === true) task.requireRedProof = true
     nextById.set(taskId, task)
     nextTasks.push(task)
     taken.add(taskId)

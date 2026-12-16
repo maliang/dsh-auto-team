@@ -186,20 +186,18 @@ export interface HostContext {
    * `options.global === true` 会跳过宿主的作用域过滤（cordis `dispatch()` 里
    * `hook.global || !filter || filter.call(thisArg, hook.ctx)`）。我们观测的是跨作用域的
    * 宿主事实（谁在调工具、哪个会话产出了用量），必须带这个开关 —— 见 subscribeHostEvent。
+   *
+   * r13 真机事故（2026-11-04）：插件 `apply` 时在自己的 ctx 上不带 global 订阅服务事件，宿主
+   * 按作用域过滤后一条都送不到（真机上 `usage`/`routeAudits`/`progress`/`triggers` 全空）。
+   * Cordis 4.2.0（DSH 0.3.0-rc.2）起插件 ctx 读 `root` 直接抛
+   * `cannot get property "root" without inject`，所以**没有 root 可登**：订阅宿主事件统一走
+   * `subscribeHostEvent()` 的 `ctx.on(event, listener, { global: true })`。
    */
   on?: (
     event: string,
     listener: (...args: unknown[]) => void,
     options?: { global?: boolean },
   ) => (() => void) | void
-  /**
-   * Cordis 的根上下文（子 ctx 靠原型链继承同一个 root）。
-   *
-   * r13 真机事故（2026-11-04）：插件 `apply` 时在自己的 ctx 上订阅服务事件，宿主按作用域
-   * 过滤后一条都送不到（真机上 `usage`/`routeAudits`/`progress`/`triggers` 全空；单测的
-   * fake ctx 从不带过滤，所以一直是绿的）。订阅宿主事件请统一走 `subscribeHostEvent()`。
-   */
-  root?: HostContext
 }
 
 /**
@@ -569,32 +567,29 @@ function projectionTotalsOf(state: unknown): TokenTotals | undefined {
  * 会话日志里 assistant/message 带着 usage，而 run JSON 里 `usage`/`routeAudits`/`progress`/
  * `triggers` 全空 —— 单测的 fake ctx 不实现过滤，所以一直绿。
  *
- * 两条路一起走，任一可用即可：
- *  1. 在 `ctx.root` 上注册（root 是所有作用域的公共祖先，过滤必通过）；
- *  2. 注册时置 `{ global: true }`，按 cordis 的语义直接跳过过滤。
- * 拿不到 root 又没有 global 选项时退回普通订阅（至少与旧行为等价，不会更差）。
+ * 修法：统一在本插件自己的 ctx 上用 `ctx.on(event, listener, { global: true })` 注册 ——
+ * `global: true` 让 cordis 的 dispatch 跳过作用域过滤。Cordis 4.2.0（DSH 0.3.0-rc.2）起
+ * 插件 ctx 读 `root` 直接抛 `cannot get property "root" without inject`，不要再去拿 root。
+ * 宿主不接受第三参（老版本）时退回两参普通订阅（至少与旧行为等价，不会更差）。
  */
 export function subscribeHostEvent(
   ctx: HostContext,
   event: string,
   listener: (...args: unknown[]) => void,
 ): (() => void) | void {
-  const root = ctx.root
-  const target =
-    root && typeof root.on === 'function' && root !== ctx ? root : ctx
-  const on = target.on
+  const on = ctx.on
   if (typeof on !== 'function') {
     // 拿不到 on 是宿主不支持事件（不是我们传错），交给调用方降级。
     return undefined
   }
   try {
-    return on.call(target, event, listener, { global: true })
+    return on.call(ctx, event, listener, { global: true })
   } catch (error) {
     // 有些宿主/老版本不接受第三参：退回两参订阅（至少与旧行为等价）。
     // 两次都失败说明订阅本身有问题，交给调用方 degrade —— 这里不吞异常，否则调用方
     // 分不清「宿主没有事件能力」和「订阅被拒绝」（r5 的三档降级就靠这个区分）。
     try {
-      return on.call(target, event, listener)
+      return on.call(ctx, event, listener)
     } catch {
       throw error
     }
@@ -1866,7 +1861,7 @@ export function onMemberProgress(
   ctx: HostContext,
   handler: (info: { agent: unknown; at: number }) => void,
 ): { stop: () => void } {
-  if (typeof ctx.on !== 'function' && typeof ctx.root?.on !== 'function') {
+  if (typeof ctx.on !== 'function') {
     ctx.logger?.warn?.('[auto-team] 宿主未提供 ctx.on：停滞判定降级为「以派发时间为基线」')
     return { stop() {} }
   }
@@ -2210,12 +2205,12 @@ export function registerAgentCreated(
   ctx: HostContext,
   handler: (payload: AgentCreatedEvent) => void,
 ): boolean {
-  if (!ctx.on && !ctx.root?.on) {
+  if (typeof ctx.on !== 'function') {
     ctx.logger?.warn?.('[auto-team] 宿主未提供事件订阅，成员将按 provider 默认模型运行')
     return false
   }
   try {
-    // 事件订阅统一走 subscribeHostEvent（root + global），详见该函数注释里的 r13 真机事故。
+    // 事件订阅统一走 subscribeHostEvent（ctx.on + global），详见该函数注释里的 r13 真机事故。
     // 这里不再保存 disposer：宿主随 entry 卸载一起回收，单测里用 fake ctx 也不做清理断言。
     subscribeHostEvent(ctx, 'agent/created', (payload: unknown) => {
       const parsed = parseAgentCreated(payload)
@@ -2356,7 +2351,7 @@ export function registerToolGuard(
   ctx: HostContext,
   decide: (request: ToolGuardRequest) => GuardVerdict,
 ): () => void {
-  const hasEvents = typeof ctx.on === 'function' || typeof ctx.root?.on === 'function'
+  const hasEvents = typeof ctx.on === 'function'
   if (!hasEvents) {
     // L3：宿主没有事件订阅能力 → 守卫装不上，只剩提示词里的硬约束。
     ctx.logger?.warn?.('[auto-team] 宿主未提供 ctx.on：noWait 守卫未装配，队长仍可能前台同步长等待')
@@ -2394,7 +2389,7 @@ export function registerToolGuard(
   }
 
   try {
-    // 统一走 subscribeHostEvent（root + global）：作用域过滤会让我们收不到队长的工具执行
+    // 统一走 subscribeHostEvent（ctx.on + global）：作用域过滤会让我们收不到队长的工具执行
     // （r13 真机事故：守卫在真机上一次都没触发）。global 后成员调用也会进来，
     // 但 listener 里的 agentId 非空即放行，不会影响成员。
     const dispose = subscribeHostEvent(ctx, 'tools/execute', listener)
@@ -2447,7 +2442,7 @@ export type TriggerEventName = (typeof TRIGGER_EVENT_NAMES)[number]
  * r36③：**只在队长 agent 自己的作用域**上补订的两类「成员终结」事件。
  *
  * 宿主对 `subagent/end` / `agent/error` 做的是带 scope carrier 的定向派发
- * （见 r36 ROOT-CAUSE §2），只挂在 `ctx.root + {global:true}` 上在真机上可能一条都收不到。
+ * （见 r36 ROOT-CAUSE §2），只挂通用的 `ctx.on + {global:true}` 订阅在真机上可能一条都收不到。
  * 这里在队长的 `agent.ctx` 上再订一份：作用域正是 carrier 的比对对象，判定仍复用同一个 handler。
  */
 export const CAPTAIN_TRIGGER_EVENT_NAMES = ['subagent/end', 'agent/error'] as const
@@ -2482,7 +2477,7 @@ export function onHostTriggerEvents(
   ctx: HostContext,
   handler: (name: TriggerEventName, payload: unknown) => void,
 ): TriggerEventSubscription {
-  if (typeof ctx.on !== 'function' && typeof ctx.root?.on !== 'function') {
+  if (typeof ctx.on !== 'function') {
     ctx.logger?.warn?.('[auto-team] 宿主未提供 ctx.on：Trigger 事件源不可用，四类推进退回轮询兜底')
     return { stop() {}, degraded: true }
   }
@@ -2491,7 +2486,7 @@ export function onHostTriggerEvents(
 
   for (const name of TRIGGER_EVENT_NAMES) {
     try {
-      // 统一走 subscribeHostEvent（root + global）：见 r13 真机事故注释。
+      // 统一走 subscribeHostEvent（ctx.on + global）：见 r13 真机事故注释。
       const dispose = subscribeHostEvent(ctx, name, (...args: unknown[]) => {
         try {
           handler(name, payloadOfEvent(name, args))
@@ -2586,13 +2581,13 @@ export function onSessionEvents(
   ctx: HostContext,
   handler: (payload: unknown) => void,
 ): SessionEventSubscription {
-  if (typeof ctx.on !== 'function' && typeof ctx.root?.on !== 'function') {
+  if (typeof ctx.on !== 'function') {
     ctx.logger?.warn?.('[auto-team] 宿主未提供 ctx.on：session/event 不可用，token 用量显示「不可得」')
     return { stop() {}, degraded: true }
   }
   let dispose: (() => void) | void
   try {
-    // 统一走 subscribeHostEvent（root + global）：r13 真机事故的正面修复。
+    // 统一走 subscribeHostEvent（ctx.on + global）：r13 真机事故的正面修复。
     dispose = subscribeHostEvent(ctx, 'session/event', (...args: unknown[]) => {
       try {
         handler(args.length <= 1 ? args[0] : args)

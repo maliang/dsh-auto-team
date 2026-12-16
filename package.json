@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-team",
-  "version": "0.2.26",
+  "version": "0.3.0",
   "description": "自动团队：把当前 DSH 会话变成队长，创建可续聊成员、按依赖并行执行任务、门禁把关，并带角色/模型/双轨记忆与输入框下开关",
   "type": "module",
   "main": "./lib/index.js",
@@ -11,8 +11,8 @@
     "./locale/*.json": "./locale/*.json"
   },
   "engines": {
-    "node": ">=22.18",
-    "dsh": ">=0.2.1-alpha.2 <0.3.0"
+    "node": "^24.22.3 || >=26.13.1",
+    "dsh": ">=0.3.0-rc.2 <0.4.0"
   },
   "dsh": {
     "manifestVersion": 1,
@@ -38,7 +38,9 @@
     "build:client": "tsdown -c tsdown.config.ts",
     "build:host": "tsdown -c tsdown.host.config.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/*.test.ts"
+    "test": "node --test test/*.test.ts",
+    "smoke": "node scripts/real-host-smoke.mjs --dry-run",
+    "smoke:real": "node scripts/real-host-smoke.mjs --execute"
   },
   "files": [
     "lib",
@@ -68,8 +70,9 @@
     "access": "public"
   },
   "devDependencies": {
-    "@types/node": "^22.10.2",
-    "@types/react": "^18.3.12",
+    "@types/node": "^24",
+    "@types/react": "~19.3.1",
+    "react": "^19.3.1",
     "tsdown": "^0.23.4",
     "typescript": "^5.7.2"
   },
@@ -81,7 +84,7 @@
     "@deepseek-ai/dsh-client-ui-sidebar": "*",
     "@deepseek-ai/dsh-client-ui-sidebar-right": "*",
     "@deepseek-ai/dsh-client-ui-slots": "*",
-    "react": "^18.2.0"
+    "react": "^19.3.1"
   },
   "peerDependenciesMeta": {
     "@deepseek-ai/dsh-client-locale": {

@@ -152,7 +152,7 @@ teammates」，探针停在那一步；而单测里的假宿主从不校验 prov
 - `agent/error` 的 `error: unknown` 在本宿主上的实际形态（是否总是 Error 实例）。
 - 工具调用在**成员 session**里是否同样触发 `tools/result`（真机未接线验证，需要把插件装进 profile 才能测）。
 
-### 3.4 插件 ctx 订阅服务事件收不到：必须 `root` + `{ global: true }`（r13 真机事故 2026-11-04）
+### 3.4 插件 ctx 订阅服务事件收不到：必须 `ctx.on(..., { global: true })`（r13 真机事故 2026-11-04）
 
 **症状**：成员在真机上正常跑、会话日志里 `assistant/message` 明确带 `usage`，但 run JSON 里
 `usage`/`routeAudits`/`progress`/`triggers` 全空 —— token 用量恒「不可得」、路由审计空、
@@ -171,9 +171,12 @@ return (this._hooks[name] || []).filter((hook) => hook.global || !filter || filt
 
 **修法**（本仓库唯一入口：`src/host/adapters.ts` 的 `subscribeHostEvent`）：
 
-1. 在 `ctx.root` 上注册（root 是所有作用域的公共祖先，过滤必通过）；
-2. 同时传第三参 `{ global: true }`（cordis 见到 `hook.global` 直接跳过过滤）；
-3. 拿不到 root 时退回 `ctx.on`（至少与旧行为等价，不会更差）。
+1. 在本插件自己的 `ctx` 上注册：`ctx.on(event, listener, { global: true })`（cordis 见到
+   `hook.global` 直接跳过过滤）；
+2. 宿主不接受第三参时退回两参订阅 `ctx.on(event, listener)`（至少与旧行为等价，不会更差）；
+3. **不要再读 `ctx.root`**：Cordis 4.2.0（DSH 0.3.0-rc.2）起插件 ctx 读 `root` 直接抛
+   `cannot get property "root" without inject`，r70 前的 `const root = ctx.root` 让 7 处订阅
+   在第一行就抛错并被调用方 catch 成静默降级；各调用点的守卫也只判 `typeof ctx.on === 'function'`。
 
 **注意**：`installMemberRoute` 用 **成员自己的 `agent.ctx.on`** 是有意为之（它只该改写该成员的
 请求），不要一起改成 root —— 那样会把队长的模型路由也改掉。

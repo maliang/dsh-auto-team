@@ -85,6 +85,12 @@ import {
   type TaskActionName,
 } from '../shared/task-actions.ts'
 import {
+  isValidRedProof,
+  normalizeRedProof,
+  redProofRejectionOf,
+  redProofRejectText,
+} from '../shared/red-proof.ts'
+import {
   DEVIATION_SNAPSHOT_LIMIT,
   ENTRIES_PER_FILE,
   MAX_CONCURRENT_LIMIT,
@@ -107,6 +113,8 @@ import {
 import { selectMemoryEntries } from './memory/inject.ts'
 import { memoryLocationOf, usableWorkspaceOf } from './memory/locate.ts'
 import type { MemoryLocation } from './memory/locate.ts'
+import { PROMOTE_LEDGER_FILE, serializePromoteLedger, transitionPromote } from './memory/promote.ts'
+import { GC_IDLE_DAYS, reclaimDue } from './memory/gc.ts'
 import {
   deleteMemory,
   isLegacyMemoryFile,
@@ -168,6 +176,10 @@ export interface ReceiptInput {
   /** r42：门禁通过且 `reviewPolicy` 要求人工验收时写 `review`（转「待验收」，不是 done）。 */
   verdict: 'done' | 'review' | 'rework' | 'failed'
   note?: string
+  /** r71：成员自述的大白话总结（可选；缺失/空白由 applyReceipt 归一化与兜底）。 */
+  plainSummary?: string
+  /** r72：成员提交的先红证明（可选；形状与有效性由 applyReceipt 判）。 */
+  redProof?: import('../shared/types.ts').RedProofEvidence
   evidence?: GateEvidence
 }
 
@@ -724,6 +736,14 @@ export function createBridge(deps: BridgeDeps): Bridge {
   let messageSeq = 0
   let gateQueueDepth = 0
   let gateChain: Promise<unknown> = Promise.resolve()
+  /**
+   * r70：同一任务的回执在途去重（key = runId + taskId）。
+   *
+   * 门禁是异步的，会 await 期间任务落盘为 `gate`；成员回执与宿主自动代跑可能先后进入
+   * （`withRunLock` 可重入 / 测试桩 store 无锁时两路真的并行）。第二路再跑一遍门禁只会
+   * 用陈旧快照和调用时的状态把状态机搅乱 —— 后到的一路直接拒绝，等第一路的结果落盘。
+   */
+  const receiptInflight = new Set<string>()
 
   function flagsPath(): string {
     return `${deps.dataRoot}/sessions.json`
@@ -768,6 +788,27 @@ export function createBridge(deps: BridgeDeps): Bridge {
   /** 指定 run 找不到时的统一文案（工具侧与桥侧同一句，不各写一份）。 */
   function runNotFoundText(runId: string): string {
     return `找不到运行 ${runId}（会话里没有这个 run）`
+  }
+
+  /**
+   * r72 三振晋升账本：读失败按空账本继续（parsePromoteLedger(null) 同样回落空账本），
+   * 写失败向上抛给 recordRunMemory 外层 catch（fail-open，memorySunkAt 不写，下次 saveState 重试）。
+   */
+  function readPromoteLedgerText(roots: MemoryRoots): string | null {
+    const path = `${roots.projectDir}/${PROMOTE_LEDGER_FILE}`
+    try {
+      return existsSync(path) ? readFileSync(path, 'utf8') : null
+    } catch {
+      return null
+    }
+  }
+
+  function writePromoteLedgerText(roots: MemoryRoots, text: string): void {
+    mkdirSync(roots.projectDir, { recursive: true })
+    const path = `${roots.projectDir}/${PROMOTE_LEDGER_FILE}`
+    const tmp = `${path}.tmp`
+    writeFileSync(tmp, text, 'utf8')
+    renameSync(tmp, path)
   }
 
   /**
@@ -829,12 +870,51 @@ export function createBridge(deps: BridgeDeps): Bridge {
         entriesByTrack[draft.track] = outcome.entries
         for (const file of outcome.changedFiles) changed[draft.track].add(file)
       }
+      // r72 三振晋升（01-design §4.4）：纯模块 transitionPromote 在既有自动沉淀之后运行，
+      // 同一失败指纹跨 ≥3 个不同本地日期才产出项目轨 P0；public 轨不参与。
+      // finishedAt 缺失时显式用 now 兜底（runObservationOf 的 localDateOf 不读入参 now）。
+      const finishedAt = Number.isFinite(state.finishedAt) ? (state.finishedAt as number) : Date.now()
+      const promoted = transitionPromote({
+        entries: entriesByTrack.project,
+        ledgerText: readPromoteLedgerText(location.roots),
+        run: {
+          runId: state.plan.runId,
+          status: state.plan.status,
+          finishedAt,
+          tasks: state.plan.tasks.map((task) => ({
+            id: task.id,
+            status: task.status,
+            evidence:
+              task.evidence === undefined
+                ? undefined
+                : {
+                    command: task.evidence.command,
+                    exitCode: task.evidence.exitCode,
+                    tail: task.evidence.tail,
+                  },
+          })),
+        },
+        now: finishedAt,
+        maxPerFile: ENTRIES_PER_FILE,
+      })
+      entriesByTrack.project = promoted.entries
+      if (promoted.entriesChanged) changed.project.add('pitfalls.md')
+      // r72 约束回收（01-design §6.3）：时间驱动的 GC 在晋升之后运行，只把项目轨 pitfalls.md
+      // 里带托管尾注、仍 active 且无配对回归测试的 P0 原地降级为 P1（state=reclaimed）。
+      // 手写 / 非托管 P0 与 public 轨一律不动；只有 changed 才标脏 pitfalls.md 走既有写回路径。
+      const reclaimed = reclaimDue(entriesByTrack.project, { at: finishedAt, idleDays: GC_IDLE_DAYS })
+      entriesByTrack.project = reclaimed.entries
+      if (reclaimed.changed) changed.project.add('pitfalls.md')
       for (const track of ['project', 'public'] as const) {
         for (const file of changed[track]) {
           const written = writeMemoryFile(track, file, entriesByTrack[track], location.roots)
           // 写失败必须抛出去：吞掉的话幂等键会被写上，这一轮教训就永久丢了。
           if (!written.ok) throw new Error(written.error)
         }
+      }
+      // 先写条目再写账本：条目写成、账本写失败 → 下次按「已有托管条目」分支收敛并清掉孤儿候选。
+      if (promoted.ledgerChanged) {
+        writePromoteLedgerText(location.roots, serializePromoteLedger(promoted.ledger))
       }
       state.memorySunkAt = Date.now()
     } catch {
@@ -2433,6 +2513,27 @@ export function createBridge(deps: BridgeDeps): Bridge {
   }
 
   /**
+   * r70：门禁异常 / 空验收时的回退 —— **只认最新落盘状态**。
+   *
+   * 回执 A 在门禁 await 期间，任务可能已被另一路回执/验收推进到 review/done。
+   * 拿进入时的 `gateState` 快照 + 调用时的 task.status 回退会把终态写回 gate
+   * （r70 实测 t12 悬空 7 分钟）。这里重新读盘：任务已离开 gate 就一字不改；
+   * 仍在 gate 才用**最新**状态退回进入前的状态。
+   */
+  function revertGateIfStillHeld(
+    sessionId: string,
+    state: RunState,
+    taskId: string,
+    previousStatus: TaskStatus,
+  ): void {
+    const latest = stateOf(sessionId, state.plan.runId)
+    if (latest === null) return
+    const current = latest.plan.tasks.find((item) => item.id === taskId)
+    if (current === undefined || current.status !== 'gate') return
+    saveState(withTask(latest, taskId, (item) => ({ ...item, status: previousStatus })))
+  }
+
+  /**
    * 执行体入口：**按 runId 串行**（可重入，`act` 已经持锁时直接进入）。
    *
    * `receipt` / `reviewTask` / `dispatch` / `confirmPending` 都从 `act` 进来，因此
@@ -2444,9 +2545,29 @@ export function createBridge(deps: BridgeDeps): Bridge {
     runId?: string,
     caller?: ActCaller,
   ): Promise<ActResult> {
-    return withRunLockOf(lockKeyOf(sessionId, action, runId), () =>
-      executeActionUnlocked(sessionId, action, runId, caller),
-    )
+    if (action.type !== 'receipt') {
+      return withRunLockOf(lockKeyOf(sessionId, action, runId), () =>
+        executeActionUnlocked(sessionId, action, runId, caller),
+      )
+    }
+    // r70 ①：回执入口对同一任务在途去重（整段含 gate await 都在 claim 内，异常也释放）。
+    const lockKey = lockKeyOf(sessionId, action, runId)
+    const claim = `${lockKey ?? `session:${sessionId}`}\u0000${action.taskId}`
+    if (receiptInflight.has(claim)) {
+      return reject(
+        'BAD_REQUEST',
+        `任务 ${action.taskId} 正在执行门禁（另一条回执尚未结束）：不会重复跑门禁，等这次结果落盘`,
+        sessionId,
+        undefined,
+        runId,
+      )
+    }
+    receiptInflight.add(claim)
+    try {
+      return await withRunLockOf(lockKey, () => executeActionUnlocked(sessionId, action, runId, caller))
+    } finally {
+      receiptInflight.delete(claim)
+    }
   }
 
   /** 执行体：所有 Action 的唯一实现（确认闸确认后也回到这里）。 */
@@ -3194,7 +3315,18 @@ export function createBridge(deps: BridgeDeps): Bridge {
           const empty = task.acceptance.trim() === ''
           // settings 一次读：门禁超时与返工上限来自同一次读（否则一次回执会用到两个版本的设置）。
           const settings = settingsOf()
-          const gateState = withTask(state, action.taskId, (item) => ({ ...item, status: 'gate' }))
+          const submittedRedProof = action.redProof
+          const gateAt = now()
+          // r72：进入门禁前先把本次提交的有效红证（归一化）落盘；悬空 gate 兜底与
+          // review→done 都不带 redProof，届时由 applyReceipt 回退到 task.redProof。
+          // 无效/缺失/exit 0 一律不写，且不得覆盖任务已有的合法红证。
+          const gateState = withTask(state, action.taskId, (item) => ({
+            ...item,
+            status: 'gate',
+            ...(submittedRedProof !== undefined && isValidRedProof(submittedRedProof, gateAt)
+              ? { redProof: normalizeRedProof(submittedRedProof) }
+              : {}),
+          }))
           saveState(gateState)
           const gateContext = gateContextOf(sessionId)
 
@@ -3215,7 +3347,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
             )
           } catch (error) {
             // 队列满等：任务回到原状态，避免卡在 gate 上永远不动。
-            saveState(withTask(gateState, action.taskId, (item) => ({ ...item, status: task.status })))
+            // r70 ②：回退基于最新落盘状态；任务已离开 gate 时不得覆盖。
+            revertGateIfStillHeld(sessionId, gateState, action.taskId, task.status)
             return reject(
               'BAD_REQUEST',
               `门禁执行失败：${error instanceof Error ? error.message : String(error)}`,
@@ -3227,8 +3360,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
           const evidence = outcome.evidence
           if (!outcome.ok && empty) {
-            const reverted = withTask(gateState, action.taskId, (item) => ({ ...item, status: task.status }))
-            saveState(reverted)
+            revertGateIfStillHeld(sessionId, gateState, action.taskId, task.status)
             return reject(GATE_FAILED, '该任务没有验收命令，需要人工确认后放行', sessionId, [
               `门禁未执行：${action.taskId} 的 acceptance 为空（退出码 ${evidence.exitCode}）`,
             ], runId)
@@ -3238,26 +3370,46 @@ export function createBridge(deps: BridgeDeps): Bridge {
           // 只有门禁 exit 0 才有资格进 review；失败照旧转返工。
           const reviewRequired = outcome.ok && needsReviewOf(task, settings.reviewPolicy)
           const verdict: ReceiptInput['verdict'] = outcome.ok ? (reviewRequired ? 'review' : 'done') : 'rework'
+          const at = now()
+          // r72：状态判定只在 applyReceipt 里做；这里用同一纯函数预判红证拒绝，
+          // 只为通知与返工消息生成真实文案（不写状态、不改 verdict）。
+          const redProofPending = submittedRedProof !== undefined ? submittedRedProof : task.redProof
+          const redProofRejection =
+            verdict === 'done' || verdict === 'review'
+              ? redProofRejectionOf(task.requireRedProof, redProofPending, at)
+              : null
+          const redProofReason =
+            redProofRejection === null ? undefined : redProofRejectText(redProofRejection, action.taskId)
           let next = deps.applyReceipt(
             gateState,
             action.taskId,
-            { verdict, note: action.note, evidence },
-            now(),
+            { verdict, note: action.note, plainSummary: action.plainSummary, evidence, redProof: submittedRedProof },
+            at,
             // AC-13 生效点：返工上限可配（缺省 = config.MAX_ATTEMPTS，值不变）。
             settings.maxAttempts,
           )
+          const settledAfterApply = next.plan.tasks.find((item) => item.id === action.taskId)
+          const redProofRejected =
+            redProofReason !== undefined &&
+            (settledAfterApply?.status === 'rework' || settledAfterApply?.status === 'failed')
           const notices: string[] = [
-            !outcome.ok
-              ? `门禁未通过（退出码 ${evidence.exitCode}）：${action.taskId} 转返工`
-              : verdict === 'review'
-                ? `门禁通过（退出码 ${evidence.exitCode}）：${action.taskId} 转待验收（写域保持占用、下游保持阻塞，等人工验收）`
-                : `门禁通过（退出码 ${evidence.exitCode}）：${action.taskId} 已完成`,
+            redProofRejected
+              ? settledAfterApply?.status === 'failed'
+                ? `先红证明未通过：${action.taskId} 返工次数用尽转人工处理（第 ${attemptsOf(settledAfterApply)} 次）：${redProofReason}`
+                : `先红证明未通过：${action.taskId} 转返工（第 ${attemptsOf(settledAfterApply ?? task)} 次）：${redProofReason}`
+              : !outcome.ok
+                ? `门禁未通过（退出码 ${evidence.exitCode}）：${action.taskId} 转返工`
+                : verdict === 'review'
+                  ? `门禁通过（退出码 ${evidence.exitCode}）：${action.taskId} 转待验收（写域保持占用、下游保持阻塞，等人工验收）`
+                  : `门禁通过（退出码 ${evidence.exitCode}）：${action.taskId} 已完成`,
           ]
 
-          if (verdict === 'rework') {
+          if (verdict === 'rework' || redProofRejected) {
             const binding = bindingFor(next, action.taskId)
             if (binding) {
-              const text = `门禁未通过（退出码 ${evidence.exitCode}）：请按以下证据返工\n${evidence.tail}`
+              const text = redProofRejected
+                ? `先红证明未通过：${redProofReason}\n请补齐红证后重新回执（不要重跑门禁前就删掉失败证据）。`
+                : `门禁未通过（退出码 ${evidence.exitCode}）：请按以下证据返工\n${evidence.tail}`
               const sent = await deps.sendMessage(binding.memberId, text, next.plan.sessionId)
               if (!sent.ok) {
                 notices.push(`证据回发失败：${sent.error ?? '未知原因'}`)
@@ -3291,7 +3443,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
           // receipt 是本任务的状态机出口（done / review / rework / failed）→ `task-terminal`，
           // 下游被解锁后自动派发应立即补位（不必等 3s tick）。
           // r42：review 不是终态、不解锁下游，别推 `task-terminal`（推了也只是空扫一遍）。
-          if (verdict === 'review') {
+          // r72：review 分支按 applyReceipt 之后的真实状态判断 —— 红证被拒时
+          // verdict 原本是 review，但任务实际已转 rework/failed，不能触发验收召集。
+          if (updated?.status === 'review') {
             saveState(next)
             // t2：出现待验收任务 → 立即自动召集验收成员。为什么必须显式推这一把：
             // auto-dispatch 的 kick 只在「有就绪任务」时才调 dispatchReady，而「只剩 review」

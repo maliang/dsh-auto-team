@@ -9,17 +9,7 @@
 
 export { PLUGIN_ID, BRIDGE_ROUTE, PANEL_ACTIVE_MS, PANEL_IDLE_MS } from '../shared/const.ts'
 
-import { PANEL_ACTIVE_MS } from '../shared/const.ts'
 import type { AutoTeamSettings, TriggerKind } from '../shared/types.ts'
-
-/**
- * 面板轮询间隔的**兼容别名**（= 活跃档 2000ms）。
- *
- * 旧实现（固定间隔轮询）用这个名字；新的单 timer store 按「有运行中任务 2000 / 空闲 5000」
- * 两档取值，请直接用 `PANEL_ACTIVE_MS` / `PANEL_IDLE_MS`。别名刻意取活跃档（而不是旧的 5000）：
- * 这样即使旧代码还在用，AC-18 的预算（watcher 1500 + 轮询 2000 = 3500 ≤ 5000）依然成立。
- */
-export const PANEL_POLL_MS = PANEL_ACTIVE_MS
 
 /** 默认并发上限（PRD：默认 3，可被计划显式覆盖，硬上限 8）。 */
 export const DEFAULT_MAX_CONCURRENT = 3

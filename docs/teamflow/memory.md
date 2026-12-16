@@ -9,7 +9,7 @@
 ## 安装与运行
 - 本机 `dsh` 不在 PATH：装/卸走 `cd ~/.dsh/profiles/desktop && pnpm add file:<repo>` / `pnpm remove <pkg>`，并同步 `package.json` 的 `dsh.profile.bundles`；profile=desktop。
 - 安装只能由主 agent 执行（流水线子代理权限固定在工作区内，写不了 profile）。
-- 数据落点：运行状态 `~/.dsh/auto-team/runs/`、会话开关 `~/.dsh/auto-team/sessions.json`、**可配参数 `~/.dsh/auto-team/settings.json`（r7 起唯一写入点，由 `src/host/paths.ts settingsPath(home)=globalDataRoot(home)+'/settings.json'` 派生；`globalDataRoot` 已含 `.dsh`，再拼一层会落到 `~/.dsh/.dsh/` 且「保存成功、重启全丢」；旧 `<dataRoot>/captain.json` 仅迁移期只读回落）**、角色 `~/.dsh/auto-team/roles/*.md`、公共记忆 `~/.dsh/auto-team/memory/public/`、项目记忆 `<workspace>/.auto-team/memory/`、门禁日志 `<workspace>/.auto-team/artifacts/`、队长写文件留痕 `~/.dsh/auto-team/deviations.jsonl`（append-only，写失败只 warn，绝不阻断工具）。
+- 数据落点：运行状态 `~/.dsh/auto-team/runs/`、会话开关 `~/.dsh/auto-team/sessions.json`、**可配参数 `~/.dsh/auto-team/settings.json`（r7 起唯一写入点，由 `src/host/paths.ts settingsPath(home)=globalDataRoot(home)+'/settings.json'` 派生；`globalDataRoot` 已含 `.dsh`，再拼一层会落到 `~/.dsh/.dsh/` 且「保存成功、重启全丢」；旧 `<dataRoot>/captain.json` 仅迁移期只读回落）**、角色 `~/.dsh/auto-team/roles/*.json`、公共记忆 `~/.dsh/auto-team/memory/public/`、项目记忆 `<workspace>/.auto-team/memory/`、门禁日志 `<workspace>/.auto-team/artifacts/`、队长写文件留痕 `~/.dsh/auto-team/deviations.jsonl`（append-only，写失败只 warn，绝不阻断工具）。
 
 ## 工程约定（脚手架已落地，详见 docs/teamflow/architecture/ARCHITECTURE.md）
 - 分层：`src/shared` 纯类型 ← `src/host`（node）/ `src/client`（浏览器）；**host 与 client 零直接 import**，只走 `GET|POST /api/auto-team`。

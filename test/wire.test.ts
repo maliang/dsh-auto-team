@@ -618,7 +618,7 @@ test('形态冻结：apply 后 3 面板接口 / 1 条 prefix 路由 / 4 项 inje
     ),
     `工具面冻结为 9 个（r46 加 review），实际 ${h.tools.map((tool) => tool.name).join(', ')}`,
   )
-  assert.equal(h.routes.length, 1, '宿主只注册 1 条 prefix 路由（3 条内部路由合成 1 条）')
+  assert.equal(h.routes.length, 1, '宿主只注册 1 条 prefix 路由（4 条内部路由合成 1 条）')
   assert.equal(h.routes[0]?.path, BRIDGE_ROUTE, `prefix 必须是 ${BRIDGE_ROUTE}`)
   assert.equal(h.routes[0]?.kind, 'prefix')
 

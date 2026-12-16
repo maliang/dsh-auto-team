@@ -12,8 +12,8 @@
  *     于是同一任务被建出两个成员 —— 这是并发路径上唯一真正危险的竞态。
  *  2. **幂等**：派发前重新 `store.load`，并以「就绪任务还没有未退役 binding」为最低判据；
  *     真正的判重仍由 `dispatchReady` 完成（它已有 binding→ALREADY_RUNNING 的既有逻辑）。
- *  3. **退避**：连续失败到 `AUTO_DISPATCH_RETRY_LIMIT` 就停手并留下可见状态，
- *     否则 watcher 每 1.5s 的 tick 会把同一失败重放到宿主日志/配额被烧穿。
+ *  3. **退避**：连续失败到 `AUTO_DISPATCH_RETRY_LIMIT` 后进入冷却（`AUTO_DISPATCH_COOLDOWN_MS`），
+ *     到期自动重试一次并留下可见状态；否则 watcher 每 1.5s 的 tick 会把同一失败重放到宿主日志/配额被烧穿。
  *
  * 状态**刻意不落盘**：失败计数与单飞表都是「本进程此刻」的事实，写进 RunState 会跨重启残留，
  * 让一次旧失败永久掐死新进程里的自动派发（用户看不到任何原因）。

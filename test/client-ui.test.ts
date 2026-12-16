@@ -1142,7 +1142,7 @@ test('TaskTable：两行式任务行、token/用时 data-cell、展开详情与�
   assert.equal(code.includes('toLocaleString'), false, 'token 文案只能来自 viewmodel.tokenTextOf（动态单位）')
 })
 
-test('FlowCanvas：可平移视口 + rAF 直写 transform，角色列头 + tN 节点（r16）', () => {
+test('FlowCanvas：可平移视口 + rAF 直写 transform，时间轴 + 角色泳道 + 未开始区（r70）', () => {
   const code = viewCode('FlowCanvas')
   assert.match(code, /data-region="task-flow"/)
   assert.match(code, /data-flow-canvas/)
@@ -1151,25 +1151,57 @@ test('FlowCanvas：可平移视口 + rAF 直写 transform，角色列头 + tN �
   assert.match(code, /data-flow-edge/)
   assert.match(code, /data-upstream-done=/)
   assert.match(code, /data-flow-node=/)
-  assert.match(code, /data-flow-column=/)
+  // r70：r16 AC-12 的「角色分列」被时间轴取代，旧 data-flow-column / data-flow-stage* / stageLinks 已删除；
+  // 节点归属改由 lane-index + zone + row 表达。
+  assert.match(code, /data-flow-lane-index=/)
+  assert.match(code, /data-flow-zone=/)
   assert.match(code, /data-flow-row=/)
-  // r16 AC-12：列头 = 01/02 徽标 + 角色名 + ×N，列间箭头单独一条 path
-  assert.match(code, /data-flow-stage\b/)
-  assert.match(code, /data-flow-stage-badge/)
-  assert.match(code, /data-flow-stage-name/)
-  assert.match(code, /data-flow-stage-count/)
-  assert.match(code, /data-flow-stage-link/)
-  assert.match(code, /layout\.stageLinks\.map/)
-  // r16 AC-13：节点第一行 tN + 标题 + 状态胶囊；角色名只由列头承载
+  assert.equal(code.includes('data-flow-column'), false, '旧「列」钩子应已删除')
+  assert.equal(code.includes('data-flow-stage'), false, '旧角色列头 / 列间箭头钩子应已删除')
+  assert.equal(code.includes('layout.stageLinks'), false, '不再渲染旧列间箭头')
+  // 泳道头 = 角色名 + ×N，按 layout.lanes 首次出现顺序渲染
+  assert.match(code, /layout\.lanes\.map/)
+  assert.match(code, /data-flow-lane\b/)
+  assert.match(code, /data-lane-index=\{String\(lane\.index\)\}/)
+  assert.match(code, /data-role-id=\{lane\.roleId\}/)
+  assert.match(code, /data-flow-lane-head/)
+  assert.match(code, /data-flow-lane-name/)
+  assert.match(code, /data-flow-lane-count/)
+  assert.match(code, /×\$\{lane\.count\}/)
+  assert.match(code, /角色泳道 \$\{lane\.name\}，\$\{lane\.count\} 个任务/)
+  // 时间轴只消费 layout.axis（null 不渲染），刻度由 axis.ticks 派生
+  assert.match(code, /axis === null \? null :/)
+  assert.match(code, /data-flow-axis/)
+  assert.match(code, /data-flow-tick\b/)
+  assert.match(code, /data-tick-align=\{tick\.align\}/)
+  assert.match(code, /data-tick-at=\{String\(tick\.at\)\}/)
+  assert.match(code, /data-flow-tick-line/)
+  assert.match(code, /axis\.ticks\.map/)
+  // 未开始 / 无时间记录区
+  assert.match(code, /data-flow-backlog/)
+  assert.match(code, /data-flow-backlog-head/)
+  assert.match(code, /data-flow-backlog-count/)
+  assert.match(code, /未开始 \/ 无时间记录，\$\{backlog\.count\} 个任务/)
+  // r16 AC-13：节点第一行 tN + 标题 + 状态胶囊；r71 起角色名同时进泳道头与节点角色行
   assert.match(code, /data-flow-node-id/)
   assert.match(code, /data-flow-node-title/)
   assert.match(code, /data-flow-status data-tone=\{cell\.tone\}/)
-  assert.equal(code.includes('data-flow-node-role'), false, '节点内不再渲染角色名（角色名只在列头）')
+  assert.equal(code.includes('data-flow-node-role'), true, '节点内渲染角色名（与泳道头同源）')
+  assert.match(code, /data-flow-line="role"/)
+  assert.match(code, /data-flow-node-role title=\{cell\.roleText\}/)
   assert.match(code, /data-flow-line="meta"/)
+  // r70 新图例：线型表达「上游是否完成」，不是任务自身的完成态
   assert.match(code, /data-flow-legend/)
-  assert.match(code, /实线 = 已完成/)
-  assert.match(code, /虚线 = 未完成/)
+  assert.match(code, /data-legend-line="solid"/)
+  assert.match(code, /data-legend-line="dashed"/)
+  assert.match(code, /实线 = 上游已完成/)
+  assert.match(code, /虚线 = 上游未完成/)
+  assert.equal(code.includes('实线 = 已完成'), false, '旧任务状态图例已改写')
+  assert.equal(code.includes('虚线 = 未完成'), false, '旧任务状态图例已改写')
   assert.match(code, /data-canvas-reset/)
+  // 新无障碍名：横向时间轴 / 纵向角色泳道 / 键盘操作；有压缩空档时追加省略说明
+  assert.match(code, /任务流转图，横向时间轴，纵向角色泳道，可拖动平移，方向键移动，R 键重置/)
+  assert.match(code, /时间轴省略了 \$\{axis\.gaps\.length\} 段空白/)
   assert.match(code, /flowLayoutOf\(/)
   // 拖动只写 transform + rAF 合帧 + 4px 累计阈值（AC-22：60 帧不来 60 次重排）
   assert.match(code, /requestAnimationFrame\(/)

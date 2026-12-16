@@ -1724,7 +1724,7 @@ export const AUTO_TEAM_CSS = `
   white-space: nowrap;
   cursor: pointer;
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  transition: background-color 120ms ease, color 120ms ease;
+  transition: color 160ms ease, background-color 160ms ease;
 }
 [data-region="run-head"] [data-auto-team-pause]:hover {
   color: var(--dsw-alias-label-primary, inherit);
@@ -2114,7 +2114,8 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-label-tertiary, inherit);
 }
 [data-task-detail] [data-detail-acceptance],
-[data-task-detail] [data-gate-command] {
+[data-task-detail] [data-gate-command],
+[data-task-detail] [data-red-proof-command] {
   display: block;
   margin: 0;
   padding: 4px 6px;
@@ -2127,7 +2128,8 @@ export const AUTO_TEAM_CSS = `
   font-size: 11px;
   line-height: 16px;
 }
-[data-task-detail] [data-gate-tail] {
+[data-task-detail] [data-gate-tail],
+[data-task-detail] [data-red-proof-tail] {
   max-height: 96px;
   margin: 4px 0 0;
   padding: 4px 6px;
@@ -2141,7 +2143,8 @@ export const AUTO_TEAM_CSS = `
   font-size: 11px;
   line-height: 16px;
 }
-[data-task-detail] [data-gate-exit] {
+[data-task-detail] [data-gate-exit],
+[data-task-detail] [data-red-proof-exit] {
   display: inline-flex;
   align-items: center;
   box-sizing: border-box;
@@ -2153,13 +2156,19 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
-[data-task-detail] [data-gate-exit][data-exit-ok="true"] {
+[data-task-detail] [data-gate-exit][data-exit-ok="true"],
+[data-task-detail] [data-red-proof-exit][data-exit-ok="true"] {
   color: var(--dsw-alias-state-success-primary, currentColor);
   border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary, currentColor) 45%, transparent);
 }
-[data-task-detail] [data-gate-exit][data-exit-ok="false"] {
+[data-task-detail] [data-gate-exit][data-exit-ok="false"],
+[data-task-detail] [data-red-proof-exit][data-exit-ok="false"] {
   color: var(--dsw-alias-state-error-primary, currentColor);
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, currentColor) 45%, transparent);
+}
+/* r72：先红证明缺失提示 —— 警示色，与门禁失败的红区分开。 */
+[data-task-detail] span[data-red-proof-missing] {
+  color: var(--dsw-alias-state-warn-primary, currentColor);
 }
 /* r17：六项用量指标（2 列 × 3 行，标签与数字同宽容器；不可得项用三级色区分） */
 /* t46：宿主代跑门禁 —— 紧跟在门禁证据后，字号与证据同档；用二级色，不与「待回执」蓝抢语义。 */
@@ -2220,7 +2229,8 @@ export const AUTO_TEAM_CSS = `
   font-weight: 400;
 }
 [data-task-detail] [data-gate-artifacts],
-[data-task-detail] [data-gate-at] {
+[data-task-detail] [data-gate-at],
+[data-task-detail] [data-red-proof-at] {
   display: block;
   margin-top: 4px;
   color: var(--dsw-alias-label-tertiary, inherit);
@@ -2237,6 +2247,7 @@ export const AUTO_TEAM_CSS = `
   /* r14 D4：viewport 与「重置视图」都是 position:absolute，画布本身必须成为它们的定位上下文，
      否则会锚到宿主 pane 上、浮出画布框并遮挡面板标题与页签（真机截图一眼可见的 P1）。 */
   position: relative;
+  isolation: isolate;
   height: 600px;
   overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l1, currentColor);
@@ -2259,6 +2270,7 @@ export const AUTO_TEAM_CSS = `
   position: absolute;
   top: 0;
   left: 0;
+  isolation: isolate;
   will-change: transform;
   transform: translate3d(0, 0, 0);
 }
@@ -2294,107 +2306,180 @@ export const AUTO_TEAM_CSS = `
   position: absolute;
   top: 0;
   left: 0;
+  z-index: 2;
   overflow: visible;
   pointer-events: none;
 }
 [data-region="task-flow"] [data-flow-edge] {
-  stroke: var(--dsw-alias-border-l3, currentColor);
-  stroke-width: 1;
-  /* 默认降噪：任务边是背景信息，节点才是主体；--dsw 系列没有透明度 token，用固定档位。 */
-  stroke-opacity: 0.45;
+  stroke: var(--dsw-alias-label-secondary, currentColor);
+  stroke-width: 2;
+  stroke-opacity: 1;
   opacity: 1;
   transition: stroke-opacity 160ms ease, opacity 160ms ease, stroke-width 160ms ease;
 }
-/* 悬停/键盘聚焦某节点：其余边退到 0.12（元素级 opacity 连箭头一起压暗），
-   该节点的入边/出边回到 1 并加粗到 1.75；档位由 FlowCanvas 的 data-edge-focus 决定。 */
+/* 悬停/键盘聚焦某节点：其余边退到 0.2（元素级 opacity 连箭头一起压暗），
+   该节点的入边/出边回到 1 并加粗到 2.5；档位由 FlowCanvas 的 data-edge-focus 决定。 */
 [data-region="task-flow"] [data-flow-edge][data-edge-focus="off"] {
   stroke-opacity: 1;
-  opacity: 0.12;
-  stroke-width: 1;
+  opacity: 0.2;
+  stroke-width: 2;
 }
 [data-region="task-flow"] [data-flow-edge][data-edge-focus="on"] {
   stroke-opacity: 1;
   opacity: 1;
-  stroke-width: 1.75;
+  stroke-width: 2.5;
 }
 [data-region="task-flow"] [data-flow-edge][data-upstream-done="false"] {
-  stroke: var(--dsw-alias-label-tertiary, currentColor);
-  stroke-dasharray: 4 3;
+  stroke: var(--dsw-alias-label-secondary, currentColor);
+  stroke-dasharray: 6 4;
 }
 [data-region="task-flow"] [data-flow-edge][data-upstream-done="true"] {
   stroke: var(--dsw-alias-state-business-primary, currentColor);
 }
-[data-region="task-flow"] [data-flow-arrow] {
-  fill: var(--dsw-alias-border-l3, currentColor);
+[data-region="task-flow"] [data-flow-arrow="done"] {
+  fill: var(--dsw-alias-state-business-primary, currentColor);
 }
-/* r16 角色列头（180×32）：编号徽标 + 角色名 + ×N；平面表头，不是卡片也不是按钮 */
-[data-region="task-flow"] [data-flow-stage] {
+[data-region="task-flow"] [data-flow-arrow="undone"] {
+  fill: var(--dsw-alias-label-secondary, currentColor);
+}
+/* r70 时间轴：角色泳道背景带 + 泳道头（角色名 + ×N）；平面表头，不是卡片也不是按钮 */
+[data-region="task-flow"] [data-flow-lane] {
   position: absolute;
-  z-index: 1;
+  z-index: 0;
+  left: 12px;
+  border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor);
+  pointer-events: none;
+}
+[data-region="task-flow"] [data-flow-lane-head] {
+  position: absolute;
+  left: 0;
+  width: 128px;
+  height: 32px;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 6px;
-  box-sizing: border-box;
-  width: 180px;
-  height: 32px;
   padding: 0 8px;
   overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l1, currentColor);
   border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-2, transparent);
-  color: inherit;
-  cursor: inherit;
-  user-select: none;
+  font: var(--dsw-font-xs-13, 13px/20px sans-serif);
 }
-[data-region="task-flow"] [data-flow-stage-badge] {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  box-sizing: border-box;
-  width: 18px;
-  height: 18px;
-  border: 1px solid var(--dsw-alias-border-l2, currentColor);
-  border-radius: 999px;
-  background: var(--dsw-alias-bg-layer-1, transparent);
-  color: var(--dsw-alias-label-primary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
-[data-region="task-flow"] [data-flow-stage-name] {
+[data-region="task-flow"] [data-flow-lane-name] {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--dsw-alias-label-primary, inherit);
+  color: var(--dsw-alias-label-primary, currentColor);
   font: var(--dsw-font-xs-13, 13px/20px sans-serif);
   font-weight: 600;
 }
-[data-region="task-flow"] [data-flow-stage-count] {
+[data-region="task-flow"] [data-flow-lane-count] {
   flex: 0 0 auto;
-  color: var(--dsw-alias-label-secondary, inherit);
-  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary, currentColor);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-/* 列间箭头：颜色/虚实由组件按「左列是否全 done」写在 SVG 属性上，CSS 只管不吃指针 */
-[data-region="task-flow"] [data-flow-stage-link] {
+/* 时间轴上带：刻度标签 + 垂到泳道底的网格线；整体 aria-hidden，读屏靠画布 aria-label */
+[data-region="task-flow"] [data-flow-axis] {
+  position: absolute;
+  z-index: 1;
+  height: 32px;
+  border-bottom: 1px solid var(--dsw-alias-border-l2, currentColor);
   pointer-events: none;
 }
-/* r16 节点：180×64 两行（tN + 标题 + 状态胶囊 / token · 用时）；角色名只在列头 */
+[data-region="task-flow"] [data-flow-tick] {
+  position: absolute;
+  top: 0;
+  height: 20px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-secondary, currentColor);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+}
+[data-region="task-flow"] [data-flow-tick][data-tick-align="center"] {
+  transform: translateX(-50%);
+}
+[data-region="task-flow"] [data-flow-tick][data-tick-align="end"] {
+  transform: translateX(-100%);
+}
+[data-region="task-flow"] [data-flow-tick-line] {
+  position: absolute;
+  top: 28px;
+  width: 1px;
+  background: var(--dsw-alias-border-l1, currentColor);
+  opacity: 0.5;
+  pointer-events: none;
+}
+/* r71 断轴带：压缩空档固定 96px，左右虚线边 + 带内文案；pointer-events 只为 title hover */
+[data-region="task-flow"] [data-flow-gap] {
+  position: absolute;
+  top: 0;
+  height: 32px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 0 4px;
+  border-left: 1px dashed var(--dsw-alias-border-l2, currentColor);
+  border-right: 1px dashed var(--dsw-alias-border-l2, currentColor);
+  background: var(--dsw-alias-bg-layer-2, transparent);
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  user-select: none;
+  pointer-events: auto;
+  cursor: default;
+}
+/* 未开始 / 无时间记录固定区：不透明底盖住其下泳道线，节点仍在其上 */
+[data-region="task-flow"] [data-flow-backlog] {
+  position: absolute;
+  z-index: 1;
+  border: 1px solid var(--dsw-alias-border-l2, currentColor);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  pointer-events: none;
+}
+[data-region="task-flow"] [data-flow-backlog-head] {
+  height: 32px;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary, currentColor);
+  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
+  font-weight: 600;
+}
+[data-region="task-flow"] [data-flow-backlog-count] {
+  margin-left: auto;
+  color: var(--dsw-alias-label-secondary, currentColor);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+/* r16 节点：180×64 三行（tN + 标题 + 状态胶囊 / token · 用时 / 角色名）；角色名同时进泳道头与节点 */
 [data-region="task-flow"] [data-flow-node] {
   position: absolute;
+  z-index: 3;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  gap: 4px;
+  gap: 2px;
   box-sizing: border-box;
   width: 180px;
   height: 64px;
   margin: 0;
-  padding: 8px 10px;
+  padding: 4px 10px;
   overflow: hidden;
   border-radius: var(--dsw-radius-sm, 8px);
   border: 1px solid var(--dsw-alias-border-l2, currentColor);
@@ -2403,7 +2488,7 @@ export const AUTO_TEAM_CSS = `
   text-align: left;
   cursor: pointer;
   user-select: none;
-  transition: background-color 120ms ease, border-color 120ms ease;
+  transition: background-color 160ms ease, border-color 160ms ease;
 }
 [data-region="task-flow"] [data-flow-node]:hover {
   background: var(--dsw-alias-interactive-bg-hover, transparent);
@@ -2420,10 +2505,10 @@ export const AUTO_TEAM_CSS = `
   display: flex;
   align-items: center;
   gap: 4px;
-  height: 20px;
+  height: 18px;
   min-width: 0;
 }
-/* r16 节点首行：tN 徽标 + 标题 + 状态胶囊（角色名只在列头，节点内不再渲染角色名） */
+/* r16 节点首行：tN 徽标 + 标题 + 状态胶囊（角色名同时进泳道头与节点角色行） */
 [data-region="task-flow"] [data-flow-node-id] {
   flex: 0 0 auto;
   box-sizing: border-box;
@@ -2523,6 +2608,24 @@ export const AUTO_TEAM_CSS = `
 [data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"][data-duration-state="not-started"] {
   color: var(--dsw-alias-label-tertiary, inherit);
 }
+[data-region="task-flow"] [data-flow-line="role"] {
+  display: block;
+  flex: 0 0 auto;
+  height: 16px;
+  min-width: 0;
+  overflow: hidden;
+}
+[data-region="task-flow"] [data-flow-node-role] {
+  display: block;
+  width: 100%;
+  height: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 500;
+}
 /* 图例是画布左下角的浮层胶囊（r14）——不占布局高度，画布高度固定 300 */
 [data-region="task-flow"] [data-flow-legend] {
   position: absolute;
@@ -2532,10 +2635,12 @@ export const AUTO_TEAM_CSS = `
   display: flex;
   align-items: center;
   gap: 6px;
+  max-width: calc(100% - 16px);
+  flex-wrap: wrap;
   margin: 0;
   padding: 4px 8px;
   border: 1px solid var(--dsw-alias-border-l1, currentColor);
-  border-radius: 999px;
+  border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-2, transparent);
   color: var(--dsw-alias-label-secondary, inherit);
   pointer-events: none;
@@ -3546,7 +3651,7 @@ export const AUTO_TEAM_CSS = `
   font-variant-numeric: tabular-nums;
 }
 
-/* 分组：未完成在前、已完成在后，组头 sticky 24px（计数由 taskOverviewOf 给） */
+/* 分组：进行中在前、最近完成在后，组头 sticky 24px（计数由 taskOverviewOf 给） */
 [data-region="task-list"] [data-task-group] {
   display: block;
 }
@@ -3564,7 +3669,7 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-label-secondary, inherit);
   letter-spacing: 0.02em;
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  /* r18b：「未完成 · N」/「已完成 · N」的计数是同一位置的两个数字，等宽才不会跳动 */
+  /* r74：「进行中 · N」/「最近完成 · N」的计数是同一位置的两个数字，等宽才不会跳动 */
   font-variant-numeric: tabular-nums;
 }
 [data-region="task-list"] [data-task-group="done"] [data-group-head] {

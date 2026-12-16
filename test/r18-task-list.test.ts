@@ -1,15 +1,14 @@
 /**
- * r18b · 右栏任务列表「全量」口径的单测。
+ * r74 · 右栏任务列表「只列进行中 / 空时只放最近完成一个」口径的单测。
  *
- * 背景：r18 曾把列表过滤成「只列进行中任务；全部完成时只留最近完成的一个」，
- * 用户 2026-11-05 明确要求「角色卡区域下方的任务列表要显示全部任务」，故回滚过滤。
- * 现在 `taskOverviewOf` 的分组与环都按全量任务派生：
- *  - `groups.open`  = 所有 `status !== 'done'`（cancelled / skipped 也在内，保持计划顺序）
- *  - `groups.done`  = 所有 done 任务（保持计划顺序）
- *  - 环仍是 done/total（cancelled/skipped 计入分母、不计入分子）
- *
- * 空组不渲染的逻辑**保留在 TaskTable 的渲染层**（rows.length === 0 跳过组与组头；
- * 两组都空时整块不渲染），所以「全部完成时没有『未完成 · 0』组头」仍然成立。
+ * 口径（docs/teamflow/2026-11-05-r18-panel-refine/t1-task-list.md §3）：
+ *  - 进行中 = status ∉ { done, cancelled, skipped }：pending/blocked/ready/running/paused/gate/
+ *    review/rework/waiting/failed/interrupted 都算，保持计划顺序；
+ *  - 有进行中任务时 `groups.open` 只列进行中，`groups.done = []`；
+ *  - 只有 `groups.open` 为空且存在 done 时，`groups.done` 才放最近完成的一个：
+ *    evidence.at 为有限正数者优先、都有时大者胜；相等或都缺失时按计划索引靠后者胜；
+ *  - cancelled / skipped 两组都不出现；
+ *  - 环仍按全量 `runProgressOf` 口径（done/total/ratio 不受列表过滤影响）。
  *
  * 判据落在纯函数 + 组件源码契约上：本仓没有 react-dom，DOM 断言抓不住分组归属。
  */
@@ -20,6 +19,8 @@ import { readFileSync } from 'node:fs'
 import {
   PROGRESS_RING_CIRCUMFERENCE,
   buildTaskDetail,
+  isOngoingTaskStatus,
+  recentCompletedTaskOf,
   taskOverviewOf,
 } from '../src/client/viewmodel.ts'
 import type { GateEvidence, PlanTask, TaskDetailView, TaskStatus } from '../src/shared/types.ts'
@@ -49,27 +50,36 @@ function taskOf(id: string, status: TaskStatus, extra: Partial<PlanTask> = {}): 
   }
 }
 
-function detailOf(id: string, status: TaskStatus, evidenceAt?: number): TaskDetailView {
+/** `evidenceAt` 允许传坏值（0 / 负数 / NaN / Infinity / 非数字），验证「视为没有门禁时间」。 */
+function detailOf(id: string, status: TaskStatus, evidenceAt?: unknown): TaskDetailView {
   const extra: Partial<PlanTask> = {}
-  if (evidenceAt !== undefined) extra.evidence = gateAt(evidenceAt)
+  if (evidenceAt !== undefined) {
+    extra.evidence = { ...gateAt(0), taskId: id, at: evidenceAt as number }
+  }
   return buildTaskDetail(taskOf(id, status, extra), { roleName: 'dev', messageCount: 0 })
 }
 
-const ALL_STATUSES: readonly TaskStatus[] = [
-  'pending',
-  'ready',
-  'running',
-  'gate',
-  'rework',
-  'waiting',
-  'blocked',
-  'failed',
-  'interrupted',
-  'paused',
-  'done',
-  'cancelled',
-  'skipped',
-]
+/**
+ * 全部 TaskStatus（现共 14 态，含 r42 的 review）→ 归属。
+ * 用 `Record<TaskStatus, …>` 让类型检查负责「一态不漏」。
+ */
+const EXPECTED_GROUP: Record<TaskStatus, 'open' | 'done' | 'none'> = {
+  pending: 'open',
+  blocked: 'open',
+  ready: 'open',
+  running: 'open',
+  paused: 'open',
+  gate: 'open',
+  review: 'open',
+  rework: 'open',
+  failed: 'open',
+  interrupted: 'open',
+  waiting: 'open',
+  done: 'done',
+  cancelled: 'none',
+  skipped: 'none',
+}
+const ALL_STATUSES = Object.keys(EXPECTED_GROUP) as TaskStatus[]
 
 const VIEWS_DIR = new URL('../src/client/views/', import.meta.url)
 const VIEWMODEL = readFileSync(new URL('../src/client/viewmodel.ts', import.meta.url), 'utf8')
@@ -80,9 +90,35 @@ function viewCode(name: string): string {
     .replace(/^\s*\/\/.*$/gm, '')
 }
 
-/* ────────────────────────── 全量分组口径 ────────────────────────── */
+/* ────────────────────────── 状态归属 ────────────────────────── */
 
-test('混合状态：全部任务都出现在列表里（open 保计划顺序、done 保计划顺序）', () => {
+test('全部 TaskStatus 的归属：11 个进行中态 / done / cancelled / skipped 两组都不出现', () => {
+  assert.equal(ALL_STATUSES.length, 14)
+  for (const status of ALL_STATUSES) {
+    const expected = EXPECTED_GROUP[status]
+    assert.equal(isOngoingTaskStatus(status), expected === 'open', `${status} 的 isOngoingTaskStatus 口径错误`)
+    const overview = taskOverviewOf([detailOf('t1', status)])
+    assert.deepEqual(
+      overview.groups.open.map((row) => row.id),
+      expected === 'open' ? ['t1'] : [],
+      `${status} 的 open 归属错误`,
+    )
+    assert.deepEqual(
+      overview.groups.done.map((row) => row.id),
+      expected === 'done' ? ['t1'] : [],
+      `${status} 的 done 归属错误`,
+    )
+    assert.equal(overview.done, status === 'done' ? 1 : 0, `${status} 的分子口径错误`)
+    const expectedText =
+      status === 'done' ? '1/1' : status === 'cancelled' ? '取消 1' : status === 'skipped' ? '0/0' : '0/1'
+    assert.equal(overview.text, expectedText, `${status} 的圆心文本口径错误`)
+  }
+  // 未知/缺省状态按进行中处理（与「非 done/cancelled/skipped」字面一致）
+  assert.equal(isOngoingTaskStatus(undefined), true)
+  assert.equal(isOngoingTaskStatus('something-unknown'), true)
+})
+
+test('混合状态：只列进行中任务（保持计划顺序），有进行中时 done 组为空；cancelled/skipped 不出现', () => {
   const overview = taskOverviewOf([
     detailOf('t1', 'done', 100),
     detailOf('t2', 'running'),
@@ -90,48 +126,53 @@ test('混合状态：全部任务都出现在列表里（open 保计划顺序、
     detailOf('t4', 'done', 200),
     detailOf('t5', 'cancelled'),
     detailOf('t6', 'skipped'),
+    detailOf('t7', 'review'),
+    detailOf('t8', 'failed'),
   ])
   assert.deepEqual(
     overview.groups.open.map((row) => row.id),
-    ['t2', 't3', 't5', 't6'],
-    '所有非 done（含 cancelled/skipped）都进未完成组，且保持计划顺序',
+    ['t2', 't3', 't7', 't8'],
+    'open 组只列进行中，且保持计划顺序',
   )
-  assert.deepEqual(
-    overview.groups.done.map((row) => row.id),
-    ['t1', 't4'],
-    '所有 done 都进已完成组，且保持计划顺序（不按 evidence.at 重排）',
-  )
-  // 全量口径下「列表行数 = 任务总数」，这是用户要求的核心
-  assert.equal(overview.groups.open.length + overview.groups.done.length, 6)
+  assert.deepEqual(overview.groups.done, [], '有进行中任务时 done 组必须为空')
+  // 环仍按全量：done = 2，total = 8 - 2（取消/跳过不计分母）= 6
+  assert.equal(overview.done, 2)
+  assert.equal(overview.total, 6)
+  assert.equal(overview.text, '2/6')
+  // 列表里绝不会出现 cancelled / skipped
+  const listed = [...overview.groups.open, ...overview.groups.done].map((row) => row.id)
+  assert.equal(listed.includes('t5'), false)
+  assert.equal(listed.includes('t6'), false)
 })
 
-test('13 种 TaskStatus 的归属：只有 done 进已完成组，其余一律进未完成组', () => {
-  for (const status of ALL_STATUSES) {
-    const overview = taskOverviewOf([detailOf('t1', status)])
-    const completed = status === 'done'
-    assert.equal(overview.groups.done.length, completed ? 1 : 0, `${status} 落错分组`)
-    assert.equal(overview.groups.open.length, completed ? 0 : 1, `${status} 落错分组`)
-    assert.equal(overview.done, completed ? 1 : 0, `${status} 的分子口径错误`)
-    const expectedText =
-      status === 'done' ? '1/1' : status === 'cancelled' ? '取消 1' : status === 'skipped' ? '0/0' : '0/1'
-    assert.equal(overview.text, expectedText, `${status} 的圆心文本口径错误`)
-  }
-  // cancelled / skipped 是终态但既不是完成也不需要关注 —— 现在仍留在未完成组里可见
+test('cancelled / skipped：两个分组都不出现；环仍按 r65 口径', () => {
   const both = taskOverviewOf([detailOf('t1', 'cancelled'), detailOf('t2', 'skipped')])
-  assert.deepEqual(both.groups.open.map((row) => row.id), ['t1', 't2'])
-  assert.equal(both.groups.done.length, 0)
+  assert.deepEqual(both.groups.open, [])
+  assert.deepEqual(both.groups.done, [])
   assert.equal(both.done, 0)
+  assert.equal(both.total, 0)
   assert.equal(both.text, '取消 1', 'r65：total 排除取消/跳过，全取消时写取消数而不是 0/0')
+  assert.equal(both.ratio, 0)
+  // done 与 cancelled/skipped 混排：没有进行中任务 → 最近完成组只放那一个 done
+  const mixed = taskOverviewOf([
+    detailOf('c1', 'cancelled'),
+    detailOf('t1', 'done', 50),
+    detailOf('s1', 'skipped'),
+  ])
+  assert.deepEqual(mixed.groups.open, [])
+  assert.deepEqual(mixed.groups.done.map((row) => row.id), ['t1'])
+  assert.equal(mixed.total, 1)
+  assert.equal(mixed.text, '1/1')
 })
 
-test('全部 done：done 组回全部任务（不再只留最近完成的一个）', () => {
+test('全部 done：done 组只放最近完成的一个（evidence.at 最大的）', () => {
   const overview = taskOverviewOf([
     detailOf('t1', 'done', 300),
     detailOf('t2', 'done', 200),
     detailOf('t3', 'done', 500),
   ])
   assert.equal(overview.groups.open.length, 0)
-  assert.deepEqual(overview.groups.done.map((row) => row.id), ['t1', 't2', 't3'])
+  assert.deepEqual(overview.groups.done.map((row) => row.id), ['t3'])
   assert.equal(overview.done, 3, '环的分子仍是全量 done 数')
   assert.equal(overview.total, 3)
   assert.equal(overview.text, '3/3')
@@ -139,7 +180,7 @@ test('全部 done：done 组回全部任务（不再只留最近完成的一个�
 
 /* ────────────────────────── 环仍按全量任务算 ────────────────────────── */
 
-test('环仍按全量任务算：2 done + 1 running → 2/3，列表 3 行', () => {
+test('环仍按全量任务算：2 done + 1 running → 2/3，列表只列 running 一行', () => {
   const overview = taskOverviewOf([
     detailOf('t1', 'done', 100),
     detailOf('t2', 'done', 200),
@@ -151,7 +192,8 @@ test('环仍按全量任务算：2 done + 1 running → 2/3，列表 3 行', () 
   assert.equal(overview.ariaLabel, '已完成 2 / 共 3')
   assert.equal(Math.abs(overview.ratio - 2 / 3) < 1e-9, true)
   assert.equal(Math.abs(overview.dashOffset - PROGRESS_RING_CIRCUMFERENCE / 3) < 1e-9, true)
-  assert.equal(overview.groups.open.length + overview.groups.done.length, 3)
+  assert.deepEqual(overview.groups.open.map((row) => row.id), ['t3'])
+  assert.deepEqual(overview.groups.done, [])
 })
 
 test('空任务列表：0/0、两组都空、不出现 NaN / Infinity', () => {
@@ -165,16 +207,78 @@ test('空任务列表：0/0、两组都空、不出现 NaN / Infinity', () => {
   assert.equal(overview.dashOffset, PROGRESS_RING_CIRCUMFERENCE)
   assert.deepEqual(overview.groups.open, [])
   assert.deepEqual(overview.groups.done, [])
+  assert.equal(recentCompletedTaskOf([]), undefined)
+})
+
+/* ────────────────────────── 最近完成 tie-break ────────────────────────── */
+
+test('最近完成 tie-break：evidence.at 大者胜（胜过更靠后的计划索引）', () => {
+  const picked = recentCompletedTaskOf([detailOf('t1', 'done', 999), detailOf('t2', 'done', 100)])
+  assert.equal(picked?.id, 't1', '时间更大者胜，哪怕计划索引靠前')
+  const overview = taskOverviewOf([detailOf('t1', 'done', 100), detailOf('t2', 'done', 200)])
+  assert.deepEqual(overview.groups.done.map((row) => row.id), ['t2'])
+})
+
+test('最近完成 tie-break：没有 evidence.at 时按计划索引，靠后者胜', () => {
+  const overview = taskOverviewOf([
+    detailOf('t1', 'done'),
+    detailOf('t2', 'done'),
+    detailOf('t3', 'done'),
+  ])
+  assert.deepEqual(overview.groups.done.map((row) => row.id), ['t3'])
+})
+
+test('最近完成 tie-break：有 evidence.at 的优先于没有的；缺失/非正/非有限/非数字一律当「没有」', () => {
+  const badValues: unknown[] = [
+    0,
+    -1,
+    -100,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '100',
+    null,
+  ]
+  for (const bad of badValues) {
+    // 带坏 at 的任务在更靠后的索引上，也不能胜过一个带有效 at 的靠前任务
+    const picked = recentCompletedTaskOf([detailOf('t1', 'done', 5), detailOf('t2', 'done', bad)])
+    assert.equal(picked?.id, 't1', `at=${String(bad)} 应视为没有门禁时间`)
+    // 两个都没有有效 at 时回退计划索引，靠后者胜
+    const both = recentCompletedTaskOf([detailOf('t1', 'done'), detailOf('t2', 'done', bad)])
+    assert.equal(both?.id, 't2', `at=${String(bad)} 时两边都按「没有」回退索引`)
+  }
+  // 有效 evidence.at 优先于缺失（缺失的更靠后也不胜）
+  const withAt = recentCompletedTaskOf([
+    detailOf('t1', 'done', 1),
+    detailOf('t2', 'done'),
+  ])
+  assert.equal(withAt?.id, 't1')
+})
+
+test('最近完成 tie-break：evidence.at 相等回退计划索引，靠后者胜', () => {
+  const overview = taskOverviewOf([detailOf('t1', 'done', 500), detailOf('t2', 'done', 500)])
+  assert.deepEqual(overview.groups.done.map((row) => row.id), ['t2'])
+})
+
+test('最近完成只在 done 里挑：running / cancelled / skipped 有更大时间也不参与', () => {
+  const picked = recentCompletedTaskOf([
+    detailOf('t1', 'done', 100),
+    detailOf('t2', 'running', 999),
+    detailOf('t3', 'cancelled', 999),
+    detailOf('t4', 'skipped', 999),
+    detailOf('t5', 'done', 200),
+  ])
+  assert.equal(picked?.id, 't5')
 })
 
 /* ────────────────────────── 组件契约 ────────────────────────── */
 
-test('TaskTable：组头文案恢复「未完成」/「已完成」，r18 文案不再残留', () => {
+test('TaskTable：组头文案是「进行中」/「最近完成」，旧文案不得残留', () => {
   const code = viewCode('TaskTable')
-  assert.match(code, /open: '未完成'/)
-  assert.match(code, /done: '已完成'/)
-  assert.equal(code.includes('进行中'), false, '组件里不能再残留 r18 组头文案')
-  assert.equal(code.includes('最近完成'), false, '组件里不能再残留 r18 组头文案')
+  assert.match(code, /open: '进行中'/)
+  assert.match(code, /done: '最近完成'/)
+  assert.equal(/open: '未完成'/.test(code), false, '旧组头文案「未完成」不得回流')
+  assert.equal(/done: '已完成'/.test(code), false, '旧组头文案「已完成」不得回流')
   // 分组行直接消费 overview.groups（组件不做二次过滤）
   assert.match(code, /overview\.groups\[key\]/)
   assert.match(code, /taskOverviewOf\(/)
@@ -223,24 +327,27 @@ test('TaskTable grouped：两组都空时整块分组列表不渲染（环不受
   )
 })
 
-test('真实场景：全部完成只渲染「已完成」组；有未完成任务时两组都渲染', () => {
+test('真实场景：全完成只出「最近完成」组；有进行中时只出「进行中」组；只剩取消/跳过两组都空', () => {
   const visibleKeys = (overview: ReturnType<typeof taskOverviewOf>): readonly ('open' | 'done')[] =>
     (['open', 'done'] as const).filter((key) => overview.groups[key].length > 0)
 
   const allDone = taskOverviewOf([detailOf('t1', 'done', 100), detailOf('t2', 'done', 200)])
-  assert.deepEqual(visibleKeys(allDone), ['done'], '全部完成时不能出现「未完成 · 0」组头')
-  assert.equal(allDone.groups.done.length, 2, '已完成组回全部 done 任务')
+  assert.deepEqual(visibleKeys(allDone), ['done'], '全部完成时不能出现「进行中 · 0」组头')
+  assert.equal(allDone.groups.done.length, 1, '最近完成组只放一个')
+  assert.deepEqual(allDone.groups.done.map((row) => row.id), ['t2'])
 
   const mixed = taskOverviewOf([detailOf('t1', 'done', 100), detailOf('t2', 'running')])
-  assert.deepEqual(visibleKeys(mixed), ['open', 'done'], '有未完成任务时两组都渲染')
+  assert.deepEqual(visibleKeys(mixed), ['open'], '有进行中任务时 done 组为空，只渲染进行中组')
 
   const none = taskOverviewOf([detailOf('t1', 'cancelled'), detailOf('t2', 'skipped')])
-  assert.deepEqual(visibleKeys(none), ['open'], 'cancelled/skipped 现在留在未完成组，列表不为空')
+  assert.deepEqual(visibleKeys(none), [], 'cancelled/skipped 两个分组都不出现')
 })
 
-test('r18 的过滤助手已删除（taskOverviewOf 不再引用）', () => {
-  assert.equal(VIEWMODEL.includes('isOngoingTaskStatus'), false, '未使用且无导出的旧助手应删除')
-  assert.equal(VIEWMODEL.includes('recentCompletedTaskOf'), false, '未使用且无导出的旧助手应删除')
+test('导出契约：isOngoingTaskStatus / recentCompletedTaskOf 已导出并被 taskOverviewOf 使用', () => {
+  assert.match(VIEWMODEL, /export function isOngoingTaskStatus\(/)
+  assert.match(VIEWMODEL, /export function recentCompletedTaskOf</)
+  assert.match(VIEWMODEL, /isOngoingTaskStatus\(task\.status\)/)
+  assert.match(VIEWMODEL, /recentCompletedTaskOf\(tasks\)/)
 })
 
 test('TaskOverview：环与列表仍是同一次 taskOverviewOf 派生', () => {

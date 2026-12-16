@@ -36,6 +36,8 @@ import type {
   UsageCell,
 } from '../shared/types.ts'
 import { roleStateOf, roleUsageCellOf } from '../shared/role-view.ts'
+import { plainSummaryOf } from '../shared/plain-summary.ts'
+import { isValidRedProof } from '../shared/red-proof.ts'
 // 只 import **类型**：adapters 是宿主 API 的唯一入口，library 不该在装配层之外碰 ctx。
 // host→host 的类型 import 不产生运行期依赖，也不会成环（adapters 不 import library）。
 import type { HostWorkspaceEntry } from './adapters.ts'
@@ -493,6 +495,14 @@ function taskDetailOf(
   if (task.cancelledBy !== undefined) view.cancelledBy = task.cancelledBy
   // r33：待回执是宿主现算的展示事实；只有真的有待回执事实时才出现该键。
   if (task.silentFinish !== undefined) view.awaitingReceipt = true
+  // r71：大白话总结投影与落盘/模板同一来源 plainSummaryOf：终态必有值（含历史 run 的
+  // 模板合成），非终态只在已有真实总结时给值，不伪造。
+  const plainSummary = plainSummaryOf(task)
+  if (plainSummary !== undefined) view.plainSummary = plainSummary
+  // r72：先红证明按 shared 的单一判定投影 —— 只有存在且合法才出现，缺席/非法都不补字段，
+  // 旧快照与未标注任务保持原样。
+  if (task.requireRedProof === true) view.requireRedProof = true
+  if (task.redProof !== undefined && isValidRedProof(task.redProof, at)) view.redProof = { ...task.redProof }
   return view
 }
 
