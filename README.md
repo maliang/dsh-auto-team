@@ -4,7 +4,7 @@
 
 把当前 DeepSeek Harness 会话变成队长：目标拆成**带依赖的任务图**，按角色**并行**派出可续聊的子 Agent，完成必须过**质量门禁**，全过程在输入框左侧开关与右栏面板里可见可改。
 
-当前版本 `dsh-auto-team@0.2.26`（`package.json`），兼容 Node `^24.22.3 || >=26.13.1`、DSH `>=0.3.0-rc.2 <0.4.0`，client 运行时要求 React 19（peer `^19.3.1`，由宿主提供）；已验证插件在宿主 `0.3.0-rc.2` 上激活且工具可用。
+当前版本 `dsh-auto-team@0.3.1`（`package.json`），兼容 Node `^24.22.3 || >=26.13.1`、DSH `>=0.3.0-rc.2 <0.4.0`，client 运行时要求 React 19（peer `^19.3.1`，由宿主提供）；已验证插件在宿主 `0.3.0-rc.2` 上激活且工具可用。
 
 ## 特色
 
@@ -178,7 +178,7 @@ npm pack --dry-run --cache /tmp/npm-pack-cache
 export REPO="$(git rev-parse --show-toplevel)" && cd "$REPO" && pnpm typecheck && pnpm test && pnpm build && node --input-type=module -e "await import('./lib/index.js')" && node --input-type=module -e "await import('./lib/client.js')" && npm pack --dry-run --cache /tmp/npm-pack-cache
 ```
 
-- 基线（2026-12-16 实测，本机 Node `v26.11.1`）：`pnpm test` 退出码 0，**1878 通过 / 0 失败 / 2 skipped**（共 1880 例；跳过的是 `R24_REAL_RUN`、`R65_REAL_RUN` 两个真机可选钩子，缺省不跑，门禁不依赖本机实盘数据）；`npm pack --dry-run` 9 个文件（`package.json`、`LICENSE`、中英两份 README、`cordis.patch.yml`、两份 `lib/`、`locale/en.json`、`locale/zh.json`），`LICENSE` 由 npm 自动收录。
+- 基线（2026-12-16 实测，本机 Node `v26.11.1`）：`pnpm test` 退出码 0，**1899 通过 / 0 失败 / 2 skipped**（共 1901 例；跳过的是 `R24_REAL_RUN`、`R65_REAL_RUN` 两个真机可选钩子，缺省不跑，门禁不依赖本机实盘数据）；`npm pack --dry-run` 9 个文件（`package.json`、`LICENSE`、中英两份 README、`cordis.patch.yml`、两份 `lib/`、`locale/en.json`、`locale/zh.json`），`LICENSE` 由 npm 自动收录。
 - 不要绕过：`lib/` 必须入库（`pnpm add file:` 的安装源）；本地 import 带 `.ts` 扩展名；host 与 client 零直接 import，只走 `GET/POST /api/auto-team`；宿主服务读取集中在 `src/host/adapters.ts`。
 
 ## 文档索引

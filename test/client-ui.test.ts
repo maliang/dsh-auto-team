@@ -1142,72 +1142,66 @@ test('TaskTable：两行式任务行、token/用时 data-cell、展开详情与�
   assert.equal(code.includes('toLocaleString'), false, 'token 文案只能来自 viewmodel.tokenTextOf（动态单位）')
 })
 
-test('FlowCanvas：可平移视口 + rAF 直写 transform，时间轴 + 角色泳道 + 未开始区（r70）', () => {
+test('FlowCanvas：r75 竖向阶段流程——阶段头（序号/图标/名称/×N）+ 卡片 + 自上而下连接线', () => {
   const code = viewCode('FlowCanvas')
   assert.match(code, /data-region="task-flow"/)
   assert.match(code, /data-flow-canvas/)
   assert.match(code, /data-flow-viewport/)
   assert.match(code, /data-flow-edges/)
-  assert.match(code, /data-flow-edge/)
+  assert.match(code, /data-flow-stage-link=/)
   assert.match(code, /data-upstream-done=/)
   assert.match(code, /data-flow-node=/)
-  // r70：r16 AC-12 的「角色分列」被时间轴取代，旧 data-flow-column / data-flow-stage* / stageLinks 已删除；
-  // 节点归属改由 lane-index + zone + row 表达。
-  assert.match(code, /data-flow-lane-index=/)
-  assert.match(code, /data-flow-zone=/)
+  // r75：新钩子——阶段块、阶段头四件套、卡片行列；旧 r70/r71 钩子全部退场。
+  assert.match(code, /data-flow-stage=\{stage\.key\}/)
+  assert.match(code, /data-flow-stage-index=/)
   assert.match(code, /data-flow-row=/)
-  assert.equal(code.includes('data-flow-column'), false, '旧「列」钩子应已删除')
-  assert.equal(code.includes('data-flow-stage'), false, '旧角色列头 / 列间箭头钩子应已删除')
-  assert.equal(code.includes('layout.stageLinks'), false, '不再渲染旧列间箭头')
-  // 泳道头 = 角色名 + ×N，按 layout.lanes 首次出现顺序渲染
-  assert.match(code, /layout\.lanes\.map/)
-  assert.match(code, /data-flow-lane\b/)
-  assert.match(code, /data-lane-index=\{String\(lane\.index\)\}/)
-  assert.match(code, /data-role-id=\{lane\.roleId\}/)
-  assert.match(code, /data-flow-lane-head/)
-  assert.match(code, /data-flow-lane-name/)
-  assert.match(code, /data-flow-lane-count/)
-  assert.match(code, /×\$\{lane\.count\}/)
-  assert.match(code, /角色泳道 \$\{lane\.name\}，\$\{lane\.count\} 个任务/)
-  // 时间轴只消费 layout.axis（null 不渲染），刻度由 axis.ticks 派生
-  assert.match(code, /axis === null \? null :/)
-  assert.match(code, /data-flow-axis/)
-  assert.match(code, /data-flow-tick\b/)
-  assert.match(code, /data-tick-align=\{tick\.align\}/)
-  assert.match(code, /data-tick-at=\{String\(tick\.at\)\}/)
-  assert.match(code, /data-flow-tick-line/)
-  assert.match(code, /axis\.ticks\.map/)
-  // 未开始 / 无时间记录区
-  assert.match(code, /data-flow-backlog/)
-  assert.match(code, /data-flow-backlog-head/)
-  assert.match(code, /data-flow-backlog-count/)
-  assert.match(code, /未开始 \/ 无时间记录，\$\{backlog\.count\} 个任务/)
-  // r16 AC-13：节点第一行 tN + 标题 + 状态胶囊；r71 起角色名同时进泳道头与节点角色行
-  assert.match(code, /data-flow-node-id/)
-  assert.match(code, /data-flow-node-title/)
-  assert.match(code, /data-flow-status data-tone=\{cell\.tone\}/)
-  assert.equal(code.includes('data-flow-node-role'), true, '节点内渲染角色名（与泳道头同源）')
-  assert.match(code, /data-flow-line="role"/)
+  assert.match(code, /data-flow-col=/)
+  for (const retired of [
+    'data-flow-lane-index',
+    'data-flow-lane',
+    'data-flow-zone',
+    'data-flow-backlog',
+    'data-flow-axis',
+    'data-flow-tick',
+    'data-flow-column',
+    'data-canvas-reset',
+    'requestAnimationFrame',
+    'translate3d',
+    'clientHeight',
+  ]) {
+    assert.equal(code.includes(retired), false, `旧 r70/r16 钩子应已删除：${retired}`)
+  }
+  assert.match(code, /layout\.stageLinks\.map/)
+  assert.match(code, /data-flow-stage-head/)
+  assert.match(code, /data-flow-stage-badge/)
+  assert.match(code, /stage\.displayIndex/)
+  assert.match(code, /data-flow-stage-icon/)
+  assert.match(code, /STAGE_ICON_PATHS\[stage\.icon\]/)
+  assert.match(code, /data-flow-stage-name title=\{stage\.name\}/)
+  assert.match(code, /×\$\{stage\.count\}/)
+  assert.match(code, /阶段 \$\{stage\.displayIndex\}：\$\{stage\.name\}，共 \$\{stage\.count\} 个任务/)
+  // 卡片：首行 角色 · 标题，第二行 时长 / 上游 / 状态 / 跳转箭头。
+  assert.match(code, /data-flow-line="title"/)
   assert.match(code, /data-flow-node-role title=\{cell\.roleText\}/)
+  assert.match(code, /data-flow-node-title title=\{node\.title\}/)
   assert.match(code, /data-flow-line="meta"/)
-  // r70 新图例：线型表达「上游是否完成」，不是任务自身的完成态
+  assert.match(code, /data-flow-status/)
+  assert.match(code, /data-flow-dep/)
+  assert.match(code, /data-flow-node-jump/)
+  // 图例：线型表达「上一阶段是否全部完成」。
   assert.match(code, /data-flow-legend/)
   assert.match(code, /data-legend-line="solid"/)
   assert.match(code, /data-legend-line="dashed"/)
-  assert.match(code, /实线 = 上游已完成/)
-  assert.match(code, /虚线 = 上游未完成/)
-  assert.equal(code.includes('实线 = 已完成'), false, '旧任务状态图例已改写')
-  assert.equal(code.includes('虚线 = 未完成'), false, '旧任务状态图例已改写')
-  assert.match(code, /data-canvas-reset/)
-  // 新无障碍名：横向时间轴 / 纵向角色泳道 / 键盘操作；有压缩空档时追加省略说明
-  assert.match(code, /任务流转图，横向时间轴，纵向角色泳道，可拖动平移，方向键移动，R 键重置/)
-  assert.match(code, /时间轴省略了 \$\{axis\.gaps\.length\} 段空白/)
+  assert.match(code, /实线 = 上一阶段全部完成/)
+  assert.match(code, /虚线 = 上一阶段未全部完成/)
+  // 无障碍名 + 稳定 id + 宽度量测。
+  assert.match(code, /阶段流程，共 \$\{layout\.stages\.length\} 个阶段、\$\{layout\.nodes\.length\} 个任务，自上而下/)
+  assert.match(code, /实线箭头表示上一阶段全部完成，虚线表示未全部完成/)
+  assert.match(code, /useId\(/)
+  assert.match(code, /ResizeObserver/)
+  assert.match(code, /clientWidth/)
   assert.match(code, /flowLayoutOf\(/)
-  // 拖动只写 transform + rAF 合帧 + 4px 累计阈值（AC-22：60 帧不来 60 次重排）
-  assert.match(code, /requestAnimationFrame\(/)
-  assert.match(code, /style\.transform = /)
-  assert.match(code, /FLOW_DRAG_THRESHOLD/)
-  // 不引图形库（零运行时依赖）
+  // 不引图形库（零运行时依赖）。
   assert.equal(/from '(d3|mermaid|reactflow|cytoscape)/.test(code), false)
 })
 
@@ -1330,15 +1324,15 @@ test('样式：r13 新块只用宿主 token，关键尺寸来自设计稿', () =
   assert.equal(/font-size:\s*var\(--dsw-font/.test(block), false, '不许写 font-size: var(--dsw-font-*)')
   // 2) 新块不写 16 进制色值（旧块的历史兜底不复制过来）
   assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(block), false, 'r13 新块不许出现 #hex 色值')
-  // 3) 关键尺寸：任务行 56、表头 24、run 头 64、节点 180×76、画布 600、弹窗 402、
+  // 3) 关键尺寸：任务行 56、表头 24、run 头 64、弹窗 402；r75 阶段头徽标 26×18、卡片内边距 8/10/8/14；
   //    项目列表列宽走 --lib-list-w 变量（AC-13 要能拖动，所以不能再写死 220px）
   for (const snippet of [
     'min-height: 56px',
     'height: 24px',
     'min-height: 64px',
-    'width: 180px',
-    'height: 76px',
-    'height: 600px',
+    'min-width: 26px',
+    'height: 18px',
+    'padding: 8px 10px 8px 14px',
     'width: 402px',
     '--lib-list-w',
     'flex: 0 0 var(--lib-list-w',

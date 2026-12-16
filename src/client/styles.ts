@@ -2237,258 +2237,165 @@ export const AUTO_TEAM_CSS = `
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
 
-/* ── 流转图：148×56 节点、188/72 步进、画布 600px 双层滚动 ───────────────── */
+/* ── 阶段流程画布（r75）：阶段头 + 任务卡 + 阶段间连接线；高度由内容决定 ───────────── */
 [data-region="task-flow"] {
   padding: 8px 12px 10px;
   border-top: 1px solid var(--dsw-alias-border-l1, currentColor);
 }
 [data-region="task-flow"] [data-flow-canvas] {
-  box-sizing: border-box;
-  /* r14 D4：viewport 与「重置视图」都是 position:absolute，画布本身必须成为它们的定位上下文，
-     否则会锚到宿主 pane 上、浮出画布框并遮挡面板标题与页签（真机截图一眼可见的 P1）。 */
   position: relative;
   isolation: isolate;
-  height: 600px;
-  overflow: hidden;
+  box-sizing: border-box;
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
   border: 1px solid var(--dsw-alias-border-l1, currentColor);
   border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-base, transparent);
-  cursor: grab;
-  touch-action: none;
 }
-/* r14：画布从「滚动容器」变成「固定视口 + 可平移层」——overflow 必须 hidden（平移层会移出
-   可视区，滚动条没有意义）；touch-action:none 只挂在这里，页面其余部分照常滚动。 */
 [data-region="task-flow"] [data-flow-canvas]:focus-visible {
   outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);
   outline-offset: -2px;
 }
-[data-region="task-flow"] [data-flow-canvas][data-dragging="true"] {
-  cursor: grabbing;
-  user-select: none;
-}
 [data-region="task-flow"] [data-flow-viewport] {
-  position: absolute;
-  top: 0;
-  left: 0;
-  isolation: isolate;
-  will-change: transform;
-  transform: translate3d(0, 0, 0);
-}
-[data-region="task-flow"] [data-flow-canvas][data-resetting="true"] [data-flow-viewport] {
-  transition: transform 180ms ease;
-}
-[data-region="task-flow"] [data-canvas-reset] {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 2;
-  box-sizing: border-box;
-  height: 28px;
-  margin: 0;
-  padding: 0 8px;
-  border: 1px solid var(--dsw-alias-border-l2, currentColor);
-  border-radius: var(--dsw-radius-xs, 4px);
-  background: var(--dsw-alias-bg-layer-2, transparent);
-  color: var(--dsw-alias-label-secondary, inherit);
-  cursor: pointer;
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  transition: background-color 120ms ease, color 120ms ease;
-}
-[data-region="task-flow"] [data-canvas-reset]:hover {
-  color: var(--dsw-alias-label-primary, inherit);
-  background: var(--dsw-alias-interactive-bg-hover, transparent);
-}
-[data-region="task-flow"] [data-canvas-reset]:focus-visible {
-  outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);
-  outline-offset: -2px;
+  position: relative;
 }
 [data-region="task-flow"] [data-flow-edges] {
   position: absolute;
-  top: 0;
-  left: 0;
+  inset: 0;
   z-index: 2;
   overflow: visible;
   pointer-events: none;
 }
-[data-region="task-flow"] [data-flow-edge] {
-  stroke: var(--dsw-alias-label-secondary, currentColor);
+[data-region="task-flow"] [data-flow-stage-link] {
+  fill: none;
   stroke-width: 2;
-  stroke-opacity: 1;
-  opacity: 1;
-  transition: stroke-opacity 160ms ease, opacity 160ms ease, stroke-width 160ms ease;
-}
-/* 悬停/键盘聚焦某节点：其余边退到 0.2（元素级 opacity 连箭头一起压暗），
-   该节点的入边/出边回到 1 并加粗到 2.5；档位由 FlowCanvas 的 data-edge-focus 决定。 */
-[data-region="task-flow"] [data-flow-edge][data-edge-focus="off"] {
-  stroke-opacity: 1;
-  opacity: 0.2;
-  stroke-width: 2;
-}
-[data-region="task-flow"] [data-flow-edge][data-edge-focus="on"] {
-  stroke-opacity: 1;
-  opacity: 1;
-  stroke-width: 2.5;
-}
-[data-region="task-flow"] [data-flow-edge][data-upstream-done="false"] {
   stroke: var(--dsw-alias-label-secondary, currentColor);
   stroke-dasharray: 6 4;
+  stroke-linecap: round;
 }
-[data-region="task-flow"] [data-flow-edge][data-upstream-done="true"] {
-  stroke: var(--dsw-alias-state-business-primary, currentColor);
+[data-region="task-flow"] [data-flow-stage-link][data-upstream-done="true"] {
+  stroke: var(--dsw-alias-state-success-primary, currentColor);
+  stroke-dasharray: none;
 }
 [data-region="task-flow"] [data-flow-arrow="done"] {
-  fill: var(--dsw-alias-state-business-primary, currentColor);
+  fill: var(--dsw-alias-state-success-primary, currentColor);
+  stroke: none;
 }
 [data-region="task-flow"] [data-flow-arrow="undone"] {
   fill: var(--dsw-alias-label-secondary, currentColor);
+  stroke: none;
 }
-/* r70 时间轴：角色泳道背景带 + 泳道头（角色名 + ×N）；平面表头，不是卡片也不是按钮 */
-[data-region="task-flow"] [data-flow-lane] {
+[data-region="task-flow"] [data-flow-stage] {
   position: absolute;
-  z-index: 0;
-  left: 12px;
-  border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor);
-  pointer-events: none;
 }
-[data-region="task-flow"] [data-flow-lane-head] {
+[data-region="task-flow"] [data-flow-stage-head] {
   position: absolute;
   left: 0;
-  width: 128px;
-  height: 32px;
+  top: 0;
+  z-index: 1;
   box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 8px;
+  padding: 0 10px;
   overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l1, currentColor);
   border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-2, transparent);
-  font: var(--dsw-font-xs-13, 13px/20px sans-serif);
 }
-[data-region="task-flow"] [data-flow-lane-name] {
+[data-region="task-flow"] [data-flow-stage-badge] {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  min-width: 26px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 4px;
+  overflow: hidden;
+  white-space: nowrap;
+  border: 1px solid var(--dsw-alias-border-l1, currentColor);
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+[data-region="task-flow"] [data-flow-stage-icon] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  color: var(--dsw-alias-label-secondary, inherit);
+}
+[data-region="task-flow"] [data-flow-stage-name] {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--dsw-alias-label-primary, currentColor);
+  color: var(--dsw-alias-label-primary, inherit);
   font: var(--dsw-font-xs-13, 13px/20px sans-serif);
   font-weight: 600;
 }
-[data-region="task-flow"] [data-flow-lane-count] {
+[data-region="task-flow"] [data-flow-stage-count] {
   flex: 0 0 auto;
-  color: var(--dsw-alias-label-secondary, currentColor);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
-}
-/* 时间轴上带：刻度标签 + 垂到泳道底的网格线；整体 aria-hidden，读屏靠画布 aria-label */
-[data-region="task-flow"] [data-flow-axis] {
-  position: absolute;
-  z-index: 1;
-  height: 32px;
-  border-bottom: 1px solid var(--dsw-alias-border-l2, currentColor);
-  pointer-events: none;
-}
-[data-region="task-flow"] [data-flow-tick] {
-  position: absolute;
-  top: 0;
-  height: 20px;
-  line-height: 20px;
-  color: var(--dsw-alias-label-secondary, currentColor);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  pointer-events: none;
-}
-[data-region="task-flow"] [data-flow-tick][data-tick-align="center"] {
-  transform: translateX(-50%);
-}
-[data-region="task-flow"] [data-flow-tick][data-tick-align="end"] {
-  transform: translateX(-100%);
-}
-[data-region="task-flow"] [data-flow-tick-line] {
-  position: absolute;
-  top: 28px;
-  width: 1px;
-  background: var(--dsw-alias-border-l1, currentColor);
-  opacity: 0.5;
-  pointer-events: none;
-}
-/* r71 断轴带：压缩空档固定 96px，左右虚线边 + 带内文案；pointer-events 只为 title hover */
-[data-region="task-flow"] [data-flow-gap] {
-  position: absolute;
-  top: 0;
-  height: 32px;
   box-sizing: border-box;
-  display: flex;
+  height: 18px;
+  padding: 0 6px;
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  padding: 0 4px;
-  border-left: 1px dashed var(--dsw-alias-border-l2, currentColor);
-  border-right: 1px dashed var(--dsw-alias-border-l2, currentColor);
-  background: var(--dsw-alias-bg-layer-2, transparent);
-  color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  font-weight: 500;
   white-space: nowrap;
-  text-overflow: ellipsis;
-  user-select: none;
-  pointer-events: auto;
-  cursor: default;
-}
-/* 未开始 / 无时间记录固定区：不透明底盖住其下泳道线，节点仍在其上 */
-[data-region="task-flow"] [data-flow-backlog] {
-  position: absolute;
-  z-index: 1;
-  border: 1px solid var(--dsw-alias-border-l2, currentColor);
-  border-radius: var(--dsw-radius-sm, 8px);
+  border: 1px solid var(--dsw-alias-border-l1, currentColor);
+  border-radius: 999px;
   background: var(--dsw-alias-bg-layer-1, transparent);
-  pointer-events: none;
-}
-[data-region="task-flow"] [data-flow-backlog-head] {
-  height: 32px;
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 0 8px;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-secondary, currentColor);
+  color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
-  font-weight: 600;
-}
-[data-region="task-flow"] [data-flow-backlog-count] {
-  margin-left: auto;
-  color: var(--dsw-alias-label-secondary, currentColor);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
-/* r16 节点：180×64 三行（tN + 标题 + 状态胶囊 / token · 用时 / 角色名）；角色名同时进泳道头与节点 */
 [data-region="task-flow"] [data-flow-node] {
   position: absolute;
   z-index: 3;
+  box-sizing: border-box;
+  margin: 0;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
   gap: 2px;
-  box-sizing: border-box;
-  width: 180px;
-  height: 64px;
-  margin: 0;
-  padding: 4px 10px;
+  padding: 8px 10px 8px 14px;
   overflow: hidden;
-  border-radius: var(--dsw-radius-sm, 8px);
   border: 1px solid var(--dsw-alias-border-l2, currentColor);
+  border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-layer-1, transparent);
   color: inherit;
   text-align: left;
   cursor: pointer;
   user-select: none;
   transition: background-color 160ms ease, border-color 160ms ease;
+}
+[data-region="task-flow"] [data-flow-node]::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--dsw-alias-label-tertiary, currentColor);
+}
+[data-region="task-flow"] [data-flow-node][data-tone="business"]::before {
+  background: var(--dsw-alias-state-business-primary, currentColor);
+}
+[data-region="task-flow"] [data-flow-node][data-tone="success"]::before {
+  background: var(--dsw-alias-state-success-primary, currentColor);
+}
+[data-region="task-flow"] [data-flow-node][data-tone="warn"]::before {
+  background: var(--dsw-alias-state-warn-primary, currentColor);
+}
+[data-region="task-flow"] [data-flow-node][data-tone="danger"]::before {
+  background: var(--dsw-alias-state-error-primary, currentColor);
 }
 [data-region="task-flow"] [data-flow-node]:hover {
   background: var(--dsw-alias-interactive-bg-hover, transparent);
@@ -2504,56 +2411,83 @@ export const AUTO_TEAM_CSS = `
 [data-region="task-flow"] [data-flow-line="title"] {
   display: flex;
   align-items: center;
-  gap: 4px;
-  height: 18px;
+  height: 20px;
   min-width: 0;
-}
-/* r16 节点首行：tN 徽标 + 标题 + 状态胶囊（角色名同时进泳道头与节点角色行） */
-[data-region="task-flow"] [data-flow-node-id] {
-  flex: 0 0 auto;
-  box-sizing: border-box;
-  min-width: 24px;
-  height: 18px;
-  padding: 0 4px;
-  overflow: hidden;
-  border: 1px solid var(--dsw-alias-border-l1, currentColor);
-  border-radius: var(--dsw-radius-xs, 4px);
-  background: var(--dsw-alias-bg-layer-2, transparent);
-  color: var(--dsw-alias-label-primary, inherit);
-  text-align: center;
   white-space: nowrap;
-  font: 600 11px/18px var(--ds-font-family-code, ui-monospace, monospace);
-  font-variant-numeric: tabular-nums;
+  font: var(--dsw-font-xs-13, 13px/20px sans-serif);
 }
-[data-region="task-flow"] [data-flow-node-title] {
-  display: block;
-  flex: 1 1 auto;
+[data-region="task-flow"] [data-flow-node-role] {
+  flex: 0 0 auto;
+  max-width: 45%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 500;
 }
-/* 状态胶囊：18 高、999、11/500；5 个 tone 统一 10% 底 + 40% 边（文字永远在，颜色只是冗余通道） */
-[data-region="task-flow"] [data-flow-status] {
-  display: inline-flex;
+[data-region="task-flow"] [data-flow-line="title"] [data-flow-sep] {
   flex: 0 0 auto;
+  white-space: pre;
+  color: var(--dsw-alias-label-tertiary, inherit);
+}
+[data-region="task-flow"] [data-flow-node-title] {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-primary, inherit);
+  font-weight: 500;
+}
+[data-region="task-flow"] [data-flow-line="meta"] {
+  display: flex;
   align-items: center;
-  justify-content: center;
+  gap: 6px;
+  height: 18px;
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
+  font-variant-numeric: tabular-nums;
+}
+[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"] {
+  flex: 0 0 auto;
+}
+[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"][data-duration-state]:not([data-duration-state="running"]) {
+  color: var(--dsw-alias-label-tertiary, inherit);
+}
+[data-region="task-flow"] [data-flow-dep] {
+  flex: 0 0 auto;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+[data-region="task-flow"] [data-flow-dep][data-pending]:not([data-pending="0"]) {
+  color: var(--dsw-alias-state-warn-primary, currentColor);
+}
+[data-region="task-flow"] [data-flow-line="meta"] [data-flow-status] {
+  flex: 0 0 auto;
+  margin-left: auto;
   box-sizing: border-box;
   height: 18px;
-  max-width: 48px;
-  padding: 0 5px;
+  max-width: 76px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 6px;
   overflow: hidden;
   border: 1px solid var(--dsw-alias-border-l1, currentColor);
   border-radius: 999px;
   background: var(--dsw-alias-bg-layer-2, transparent);
   color: var(--dsw-alias-label-secondary, inherit);
-  text-overflow: ellipsis;
   white-space: nowrap;
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
   font-weight: 500;
+}
+[data-region="task-flow"] [data-flow-status-icon] {
+  flex: 0 0 auto;
 }
 [data-region="task-flow"] [data-flow-status][data-tone="business"] {
   color: var(--dsw-alias-state-business-primary, currentColor);
@@ -2580,70 +2514,28 @@ export const AUTO_TEAM_CSS = `
   border-color: var(--dsw-alias-border-l1, currentColor);
   background: var(--dsw-alias-bg-layer-2, transparent);
 }
-[data-region="task-flow"] [data-flow-line="meta"] {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  height: 16px;
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
+[data-region="task-flow"] [data-flow-node-jump] {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 18px;
+  line-height: 18px;
+  text-align: center;
   color: var(--dsw-alias-label-secondary, inherit);
-  text-overflow: ellipsis;
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  font-variant-numeric: tabular-nums;
+  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
 }
-[data-region="task-flow"] [data-flow-line="meta"] [data-cell="token"],
-[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"] {
-  flex: 0 0 auto;
-  white-space: nowrap;
-  text-align: left;
+[data-region="task-flow"] [data-flow-node][data-member-jump="unavailable"] [data-flow-node-jump] {
+  visibility: hidden;
 }
-[data-region="task-flow"] [data-flow-sep] {
-  flex: 0 0 auto;
-  color: var(--dsw-alias-label-tertiary, inherit);
-}
-[data-region="task-flow"] [data-flow-line="meta"] [data-cell="token"][data-usage-source="unavailable"],
-[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"][data-duration-state="unavailable"],
-[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"][data-duration-state="not-started"] {
-  color: var(--dsw-alias-label-tertiary, inherit);
-}
-[data-region="task-flow"] [data-flow-line="role"] {
-  display: block;
-  flex: 0 0 auto;
-  height: 16px;
-  min-width: 0;
-  overflow: hidden;
-}
-[data-region="task-flow"] [data-flow-node-role] {
-  display: block;
-  width: 100%;
-  height: 16px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  font-weight: 500;
-}
-/* 图例是画布左下角的浮层胶囊（r14）——不占布局高度，画布高度固定 300 */
 [data-region="task-flow"] [data-flow-legend] {
-  position: absolute;
-  left: 8px;
-  bottom: 8px;
-  z-index: 2;
   display: flex;
   align-items: center;
-  gap: 6px;
-  max-width: calc(100% - 16px);
   flex-wrap: wrap;
-  margin: 0;
-  padding: 4px 8px;
-  border: 1px solid var(--dsw-alias-border-l1, currentColor);
-  border-radius: var(--dsw-radius-sm, 8px);
-  background: var(--dsw-alias-bg-layer-2, transparent);
+  gap: 6px;
+  margin: 8px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
   color: var(--dsw-alias-label-secondary, inherit);
-  pointer-events: none;
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
 [data-region="task-flow"] [data-flow-legend] [data-legend-line] {
@@ -2651,8 +2543,11 @@ export const AUTO_TEAM_CSS = `
   width: 14px;
   height: 0;
   margin-right: 4px;
-  border-top: 1px solid var(--dsw-alias-border-l3, currentColor);
+  border-top: 2px solid var(--dsw-alias-label-secondary, currentColor);
   vertical-align: middle;
+}
+[data-region="task-flow"] [data-flow-legend] [data-legend-line="solid"] {
+  border-top-color: var(--dsw-alias-state-success-primary, currentColor);
 }
 [data-region="task-flow"] [data-flow-legend] [data-legend-line="dashed"] {
   border-top-style: dashed;
@@ -2663,6 +2558,7 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-label-tertiary, inherit);
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
 }
+
 
 /* ── 记忆列表：44px 两行 + 展开正文 ──────────────────────────────────────── */
 [data-memory-list] {
@@ -5443,7 +5339,6 @@ export const AUTO_TEAM_CSS = `
 
 @media (prefers-reduced-motion: reduce) {
   [data-progress-ring] [data-ring-arc],
-  [data-region="task-flow"] [data-flow-canvas][data-resetting="true"] [data-flow-viewport],
   [data-region="project-detail"] [data-run-row],
   [data-run-drawer],
   [data-run-drawer-mask],

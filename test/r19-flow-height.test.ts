@@ -1,7 +1,8 @@
 /**
  * r19 样式契约：右侧面板流转图画布高度 300px → 600px（需求原话「高度增加为当前的两倍」）。
  *
- * 为什么只改 CSS：FlowCanvas 用 `clientHeight` 做「重置居中」与平移边界的计算
+ * r75 起改为竖向阶段流程：画布不再有固定像素高度与平移视口，高度由内容撑开（stage 自上而下堆叠），
+ * 视口只保留 `position: relative`（SVG 连接线绝对定位的锚点）与 `isolation: isolate`（层级不外泄）。
  * （见 src/client/views/FlowCanvas.tsx），画布自己多高它就按多高算，没有写死的 300 依赖；
  * 节点 148×56、步进 188/72、字号全部不动——本次只改 `[data-flow-canvas]` 的静态高度。
  *
@@ -93,41 +94,36 @@ function canvasRules(): Rule[] {
 const CANVAS = '[data-region="task-flow"] [data-flow-canvas]'
 const REGION = '[data-region="task-flow"]'
 
-test('r19 画布高度翻倍：基础规则 height: 600px，全仓不再有 height: 300px', () => {
+test('r19→r75 画布高度由内容撑开：无固定高度声明、无 600/300px', () => {
   const decls = declsFor(CANVAS)
-  assert.ok(decls.includes('height: 600px'), `画布高度必须是 600px；实际为：${decls.join('; ')}`)
-  assert.equal(
-    decls.some((decl) => /^height: 300px$/.test(decl)),
-    false,
-    '画布规则不得再出现 height: 300px',
-  )
-
-  // 所有命中画布的规则里只允许一条 height 声明，且就是 600px（状态变体不许偷偷改高度）。
   const heights = canvasRules()
     .flatMap((rule) => declsOf(rule.body))
-    .filter((decl) => /^height:/.test(decl))
-  assert.deepEqual(heights, ['height: 600px'], `画布高度声明应唯一且为 600px；实际为：${heights.join('; ')}`)
+    .filter((decl) => /^(height|max-height|min-height):/.test(decl))
+  assert.deepEqual(heights, [], `r75 画布不得再写死高度（由阶段块撑开）：实际为：${heights.join('; ')}`)
 
-  // 区块横幅注释也要同步（避免后人照着旧注释把 300px 改回去）。
-  const banner = /\/\*[^*]*流转图[\s\S]*?\*\//.exec(SOURCE)
-  assert.ok(banner !== null, 'styles.ts 缺少流转图区块注释')
-  assert.equal(banner[0].includes('300px'), false, `流转图注释不得再留 300px：${banner[0]}`)
+  assert.ok(decls.includes('width: 100%'), `画布宽度占满容器；实际为：${decls.join('; ')}`)
+  assert.equal(decls.some((decl) => /^height: (300|600)px$/.test(decl)), false, '画布规则不得再出现 height: 300px/600px')
+
+  // 区块横幅注释不得引导后人改回固定高度。
+  const banner = /\/\*[^*]*阶段流程画布[\s\S]*?\*\//.exec(SOURCE)
+  assert.ok(banner !== null, 'styles.ts 缺少阶段流程画布区块注释')
+  assert.equal(banner[0].includes('600px'), false, `阶段流程画布注释不得留固定高度：${banner[0]}`)
 })
 
-test('r19 高度只有一处：外层 task-flow 不再给画布设固定高度 / max-height', () => {
+test('r19→r75 高度只有一处：外层 task-flow 不给画布设固定高度 / max-height', () => {
   const regionDecls = declsFor(REGION)
   assert.equal(
     regionDecls.some((decl) => /^(height|max-height|min-height):/.test(decl)),
     false,
-    `外层 ${REGION} 不得设置高度类声明（会与画布 600px 打架）；实际为：${regionDecls.join('; ')}`,
+    `外层 ${REGION} 不得设置高度类声明；实际为：${regionDecls.join('; ')}`,
   )
 
   for (const rule of canvasRules()) {
     const decls = declsOf(rule.body)
     assert.equal(
-      decls.some((decl) => /^max-height:/.test(decl)),
+      decls.some((decl) => /^(height|max-height|min-height):/.test(decl)),
       false,
-      `画布规则不得出现 max-height（高度由 height 一处定义）：${rule.selectors.join(', ')}`,
+      `画布规则不得出现高度类声明（高度由 SVG/阶段块撑开）：${rule.selectors.join(', ')}`,
     )
   }
 
@@ -138,18 +134,21 @@ test('r19 高度只有一处：外层 task-flow 不再给画布设固定高度 /
   assert.equal(/\b(100vh|100dvh)\b/.test(canvasBodies), false, '画布高度不得使用视口单位')
 })
 
-test('r19 视口契约：overflow: hidden 与 position: relative 都不能动', () => {
+test('r19→r75 视口契约：overflow-x auto + overflow-y hidden + position relative + isolation isolate', () => {
   const decls = declsFor(CANVAS)
-  assert.ok(decls.includes('overflow: hidden'), `画布必须保持 overflow: hidden；实际为：${decls.join('; ')}`)
-  assert.equal(
-    decls.some((decl) => /^overflow(-x|-y)?: (auto|scroll)$/.test(decl)),
-    false,
-    'overflow 不许改成 auto/scroll（r14 固定视口 + 可平移层依赖 hidden）',
-  )
+  assert.ok(decls.includes('overflow-x: auto'), `画布必须允许横向滚动（320px 窄宽）；实际为：${decls.join('; ')}`)
+  assert.ok(decls.includes('overflow-y: hidden'), `画布不得纵向滚动（高度由内容撑开）；实际为：${decls.join('; ')}`)
+  assert.equal(decls.includes('overflow: hidden'), false, '画布不得写 overflow: hidden（会裁掉纵向内容）')
   assert.ok(decls.includes('position: relative'), `画布必须保持 position: relative；实际为：${decls.join('; ')}`)
+  assert.ok(decls.includes('isolation: isolate'), `画布必须 isolation: isolate 隔离层级；实际为：${decls.join('; ')}`)
 
-  // 组件侧不得对画布高度有任何假设：平移是纯 pointer 增量、重置只是把 translate 归零，
-  // 所以本次只改 CSS 就够（若将来有人在组件里写死 300/画布高度，这里会先红）。
-  assert.equal(CANVAS_SOURCE.includes('300'), false, 'FlowCanvas 不得出现写死的 300（高度只由 CSS 决定）')
-  assert.equal(/clientHeight/.test(CANVAS_SOURCE), false, 'FlowCanvas 不读 clientHeight，画布多高与组件逻辑无关')
+  // 组件侧不得对画布高度有任何假设：不再有 clientHeight / 平移层。
+  assert.equal(CANVAS_SOURCE.includes('300'), false, 'FlowCanvas 不得出现写死的 300')
+  assert.equal(CANVAS_SOURCE.includes('600'), false, 'FlowCanvas 不得出现写死的 600')
+  assert.equal(/clientHeight/.test(CANVAS_SOURCE), false, 'FlowCanvas 不读 clientHeight')
+  assert.equal(/translate3d|scrollTop/.test(CANVAS_SOURCE), false, 'FlowCanvas 不再有平移视口')
+  // 挂载面唯一：FlowCanvas 渲染 data-flow-canvas 且带 data-flow-stage-count 供宿主/QA 定位。
+  assert.match(CANVAS_SOURCE, /data-flow-canvas/)
+  assert.ok(CANVAS_SOURCE.includes('data-flow-stage-count'), 'FlowCanvas 应输出 data-flow-stage-count')
+  assert.ok(CANVAS_SOURCE.includes('data-flow-viewport'), 'FlowCanvas 应渲染内联宽高的 data-flow-viewport 内容层')
 })

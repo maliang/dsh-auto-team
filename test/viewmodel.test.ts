@@ -765,23 +765,16 @@ test('计划状态：5 态全映射为中文，无计划走「未启用」', () 
  * ══════════════════════════════════════════════════════════════════════════ */
 
 import {
-  FLOW_AXIS_HEIGHT,
-  FLOW_AXIS_TOP,
-  FLOW_BACKLOG_PAD,
-  FLOW_BACKLOG_WIDTH,
-  FLOW_EDGE_SOURCE_STUB,
-  FLOW_EDGE_TARGET_STUB,
-  FLOW_EDGE_TIP_GAP,
-  FLOW_LANE_HEAD_WIDTH,
-  FLOW_NODE_HEIGHT,
-  FLOW_NODE_TOP,
-  FLOW_NODE_WIDTH,
+  FLOW_CARD_GAP,
+  FLOW_CARD_HEIGHT,
+  FLOW_CARD_MIN_WIDTH,
+  FLOW_CONNECTOR_INSET,
+  FLOW_MIN_WIDTH,
   FLOW_PADDING,
   FLOW_ROLE_FALLBACK,
-  FLOW_ROW_STEP,
-  FLOW_TICK_SPACING,
-  FLOW_TIMELINE_MIN_WIDTH,
-  FLOW_ZONE_GAP,
+  FLOW_STAGE_GAP,
+  FLOW_STAGE_HEAD_GAP,
+  FLOW_STAGE_HEAD_HEIGHT,
   GOAL_TITLE_MAX,
   LIB_LIST_DEFAULT,
   LIB_LIST_MAX,
@@ -802,6 +795,7 @@ import {
   durationTitleOf,
   flowLayoutOf,
   flowNodeViewOf,
+  flowStageIconOf,
   goalTitleOf,
   inflightOf,
   memoryRowOf,
@@ -1102,7 +1096,7 @@ test('buildFlow：环形依赖不死循环，仍能产出完整节点', () => {
   for (const node of flow.nodes) assert.equal(Number.isFinite(node.column), true)
 })
 
-/** r70 时间轴布局夹具：startMin / endMin 是相对 FLOW_T0 的分钟数；null = 没有可用的 startAt。 */
+/** r75 竖向阶段流程夹具：startMin / endMin 是相对 FLOW_T0 的分钟数；null = 没有可用的 startAt。 */
 const FLOW_T0 = Date.parse('2026-12-15T10:00:00+08:00')
 const FLOW_MIN = 60_000
 function timedFlowNode(
@@ -1129,344 +1123,217 @@ function timedFlowNode(
   }
 }
 
-test('flowLayoutOf：时间轴 × 角色泳道（180×64、行距 80），泳道按首次出现、startAt→x 单调、未开始进固定区', () => {
-  const flow: FlowView = {
-    nodes: [
-      timedFlowNode('t1', 'dev', 0, 20),
-      timedFlowNode('t2', 'qa', 25, 30),
-      timedFlowNode('t3', 'dev', null),
-      timedFlowNode('t4', 'dev', 20, 30),
-      timedFlowNode('t5', 'dev', 10, 15),
-    ],
+function flowOfRuns(specs: Array<[string, string, number | null, number?]>): FlowView {
+  return {
+    nodes: specs.map(([id, roleId, startMin, endMin]) => timedFlowNode(id, roleId, startMin, endMin)),
     edges: [],
     columns: 0,
     rows: 0,
   }
-  const layout = flowLayoutOf(flow)
-  // r70 §2.2：节点几何与行距不变；旧列距/列间箭头常量已删除，不再断言。
-  assert.equal(FLOW_NODE_WIDTH, 180)
-  assert.equal(FLOW_NODE_HEIGHT, 64)
-  assert.equal(FLOW_ROW_STEP, 80)
-  assert.equal(FLOW_NODE_TOP, 54)
-  assert.equal(FLOW_AXIS_TOP, 12)
-  assert.equal(FLOW_LANE_HEAD_WIDTH, 128)
-  assert.equal(FLOW_ZONE_GAP, 32)
-  assert.equal(FLOW_BACKLOG_WIDTH, 196)
-  assert.equal(FLOW_BACKLOG_PAD, 8)
+}
 
-  // 泳道按首次出现顺序（不是依赖深度、不排序）；count = 该角色全部任务数。
-  assert.deepEqual(layout.lanes.map((lane) => [lane.key, lane.index, lane.name, lane.count]), [
-    ['dev', 0, 'dev', 4],
-    ['qa', 1, 'qa', 1],
+test('flowLayoutOf：阶段自上而下（首次出现顺序），阶段内按 startAt 升序、无时间靠后；296 宽单列几何按公式', () => {
+  const flow = flowOfRuns([
+    ['t1', 'dev', 0, 20],
+    ['t2', 'qa', 25, 30],
+    ['t3', 'dev', null],
+    ['t4', 'dev', 20, 30],
+    ['t5', 'dev', 10, 15],
   ])
-  assert.deepEqual(layout.stages.map((stage) => stage.key), ['dev', 'qa'], 'stages 是泳道的兼容别名')
-  assert.deepEqual(layout.stageLinks, [], 'r70 没有列间箭头')
-
-  // dev：2 行（t1/t4 同行，t5 与 t1 时间重叠 → 子行 1）→ 泳道高 2*80-16；qa 1 行。
-  const dev = layout.lanes[0]!
-  const qa = layout.lanes[1]!
-  assert.deepEqual([dev.x, dev.y, dev.rows, dev.height], [FLOW_PADDING, FLOW_NODE_TOP, 2, 144])
-  assert.deepEqual([qa.y, qa.rows, qa.height], [FLOW_NODE_TOP + 2 * FLOW_ROW_STEP, 1, 64])
-  assert.equal(layout.height, qa.y + qa.height + FLOW_PADDING)
-
-  const byId = new Map(layout.nodes.map((entry) => [entry.node.id, entry]))
-  const t1 = byId.get('t1')!
-  const t2 = byId.get('t2')!
-  const t3 = byId.get('t3')!
-  const t4 = byId.get('t4')!
-  const t5 = byId.get('t5')!
-  // 有 startAt → timeline；无 startAt → backlog，与 status 无关。
-  assert.deepEqual([t1.zone, t1.laneIndex, t1.row], ['timeline', 0, 0])
-  assert.deepEqual([t2.zone, t2.laneIndex, t2.row], ['timeline', 1, 0])
-  assert.deepEqual([t4.zone, t4.laneIndex, t4.row], ['timeline', 0, 0])
-  assert.deepEqual([t5.zone, t5.laneIndex, t5.row], ['timeline', 0, 1])
-  assert.deepEqual([t3.zone, t3.laneIndex, t3.row], ['backlog', 0, 0])
-  // 旧 column 字段只作 laneIndex 兼容别名；旧夹具里的 column/row 不参与布局。
-  assert.equal(t2.column, t2.laneIndex)
-  assert.equal(t2.column, 1)
-  assert.equal(t3.column, 0)
-  assert.equal(t3.row, 0)
-
-  // startAt → x 单调不减；同一时刻同一 x（t4 与 t1 首尾相接仍排回 row 0）。
-  assert.equal(t1.x, FLOW_PADDING + FLOW_LANE_HEAD_WIDTH + FLOW_ZONE_GAP + FLOW_BACKLOG_WIDTH + FLOW_ZONE_GAP)
-  const timeX0 = FLOW_PADDING + FLOW_LANE_HEAD_WIDTH + FLOW_ZONE_GAP + FLOW_BACKLOG_WIDTH + FLOW_ZONE_GAP
-  assert.equal(t1.x, timeX0, '有固定区时 timeX0 = 12+128+32+196+32 = 400')
-  assert.deepEqual(
-    [t1.x, t5.x, t4.x, t2.x],
-    [t1.x, t5.x, t4.x, t2.x].slice().sort((a, b) => a - b),
-    '节点 x 必须随开始时刻单调不减',
-  )
-  assert.ok(t1.x < t5.x && t5.x < t4.x && t4.x < t2.x, '开始时刻 0 < 10 < 20 < 25 分钟 → x 严格递增')
-  assert.equal(t5.y, FLOW_NODE_TOP + FLOW_ROW_STEP)
-  assert.equal(t3.x, FLOW_PADDING + FLOW_LANE_HEAD_WIDTH + FLOW_ZONE_GAP + FLOW_BACKLOG_PAD)
-  assert.equal(t3.x, FLOW_PADDING + FLOW_LANE_HEAD_WIDTH + FLOW_ZONE_GAP + FLOW_BACKLOG_PAD)
-  assert.equal(t3.y, FLOW_NODE_TOP)
-
-  // 时间轴：时间域 0–30 分钟 → nice 5 分钟、6 个间隔、plotWidth = 6*112 = 672。
-  const axis = layout.axis!
-  assert.ok(axis, '存在带 startAt 的任务时必须画轴')
-  assert.deepEqual([axis.x, axis.y, axis.height, axis.width], [timeX0, FLOW_AXIS_TOP, FLOW_AXIS_HEIGHT, 6 * FLOW_TICK_SPACING])
-  assert.equal(axis.from, FLOW_T0)
-  assert.equal(axis.to, FLOW_T0 + 30 * FLOW_MIN)
-  assert.equal(axis.stepMs, 5 * FLOW_MIN)
-  assert.equal(axis.ticks.length, 7)
-  assert.deepEqual([axis.ticks[0]?.align, axis.ticks[axis.ticks.length - 1]?.align], ['start', 'end'])
-  assert.equal(axis.ticks[0]?.at, FLOW_T0)
-  assert.equal(axis.ticks[axis.ticks.length - 1]?.at, FLOW_T0 + 30 * FLOW_MIN)
-  assert.deepEqual(layout.ticks, axis.ticks)
-  assert.ok(FLOW_TIMELINE_MIN_WIDTH <= axis.width)
-
-  // 固定区：x=172、y=12、宽 196、高 = 画布高 - 12；画布宽 = timeX0 + plotWidth + 节点宽 + padding。
-  assert.deepEqual(layout.backlog, {
-    x: FLOW_PADDING + FLOW_LANE_HEAD_WIDTH + FLOW_ZONE_GAP,
-    y: FLOW_AXIS_TOP,
-    width: FLOW_BACKLOG_WIDTH,
-    height: layout.height - FLOW_AXIS_TOP,
-    count: 1,
-  })
-  assert.equal(layout.width, axis.x + axis.width + FLOW_NODE_WIDTH + FLOW_PADDING)
-  assert.equal(layout.width, timeX0 + 672 + FLOW_NODE_WIDTH + FLOW_PADDING)
+  const layout = flowLayoutOf(flow, 296)
+  assert.equal(layout.width, 296)
+  assert.equal(layout.height, 438, '12 + (286+28) + 100 + 12')
+  assert.deepEqual(layout.stages.map((s) => [s.key, s.index, s.displayIndex, s.name, s.count, s.allDone]), [
+    ['dev', 0, '01', 'dev', 4, false],
+    ['qa', 1, '02', 'qa', 1, true],
+  ])
+  const dev = layout.stages[0]!
+  const qa = layout.stages[1]!
+  // W=296：C=272, cols=1, cardW=272；dev 4 行 → 高 36+8+4*56+3*6 = 286；qa 1 行 → 100。
+  assert.deepEqual([dev.x, dev.y, dev.width, dev.height, dev.cols, dev.rows], [12, 12, 272, 286, 1, 4])
+  assert.deepEqual([qa.x, qa.y, qa.width, qa.height, qa.cols, qa.rows], [12, 326, 272, 100, 1, 1])
+  assert.deepEqual([dev.headWidth, dev.headHeight], [272, 36])
+  assert.deepEqual(dev.nodes.map((c) => c.node.id), ['t1', 't5', 't4', 't3'], '已计时按 startAt 升序；无时间 t3 排最后')
+  assert.deepEqual(dev.nodes.map((c) => [c.row, c.col]), [[0, 0], [1, 0], [2, 0], [3, 0]])
+  // 卡片 = (12, 12+44+row*62, 272×56)，行距 6 不重叠；阶段内 row/col 从 0 起。
+  assert.deepEqual(dev.nodes.map((c) => [c.x, c.y, c.width, c.height]), [
+    [12, 56, 272, 56],
+    [12, 118, 272, 56],
+    [12, 180, 272, 56],
+    [12, 242, 272, 56],
+  ])
+  assert.deepEqual([qa.nodes[0]!.x, qa.nodes[0]!.y, qa.nodes[0]!.row, qa.nodes[0]!.col], [12, 370, 0, 0])
+  assert.deepEqual(layout.nodes.map((c) => c.node.id), ['t1', 't5', 't4', 't3', 't2'], 'nodes 展平 = 阶段→显示顺序')
+  // 连接线只连相邻阶段：x = W/2，yStart = 阶段底 +4，yEnd = 下一阶段顶 −4；qa 全完成但它是末阶段，不影响首条线。
+  assert.deepEqual(layout.stageLinks, [
+    { key: 'dev->qa', fromIndex: 0, toIndex: 1, d: 'M 148 302 L 148 322', upstreamDone: false },
+  ])
 })
 
-test('flowLayoutOf：同泳道按时间+像素占用贪心分子行（重叠与像素相撞换行），无 barycenter 重排', () => {
-  // 设计 §3.2 示例：时间域 10:00–11:00 → step 10m、plotWidth = ceil(6*112) = 672。
+test('flowLayoutOf：设计算例 [1,3,2] 与 [1,1,3,1,1] @296 的阶段高/坐标/连接线逐项对齐', () => {
+  const layout = flowLayoutOf(flowOfRuns([
+    ['a1', 'a', 0],
+    ['b1', 'b', 1], ['b2', 'b', 2], ['b3', 'b', 3],
+    ['c1', 'c', 4], ['c2', 'c', 5],
+  ]), 296)
+  assert.deepEqual(layout.stages.map((s) => [s.key, s.y, s.height]), [
+    ['a', 12, 100],
+    ['b', 140, 224],
+    ['c', 392, 162],
+  ])
+  assert.equal(layout.height, 566)
+  assert.deepEqual(layout.stages[1]!.nodes.map((c) => c.x), [12, 12, 12])
+  assert.deepEqual(layout.stages[1]!.nodes.map((c) => c.y), [184, 246, 308])
+  assert.deepEqual(layout.stages[2]!.nodes.map((c) => c.y), [436, 498])
+  assert.deepEqual(layout.stageLinks.map((l) => l.d), [
+    'M 148 116 L 148 136',
+    'M 148 368 L 148 388',
+  ])
+
+  const five = flowLayoutOf(flowOfRuns([
+    ['t1', 's1', 0],
+    ['t2', 's2', 1],
+    ['t3', 's3', 2], ['t4', 's3', 3], ['t5', 's3', 4],
+    ['t6', 's4', 5],
+    ['t7', 's5', 6],
+  ]), 296)
+  assert.deepEqual(five.stages.map((s) => [s.y, s.height]), [[12, 100], [140, 100], [268, 224], [520, 100], [648, 100]])
+  assert.equal(five.height, 760)
+})
+
+test('flowLayoutOf：列数随宽（240/509 单列、510 双列、760/1000 三列），cardW 与坐标 round2、无重叠', () => {
+  const oneFlow = flowOfRuns([['t1', 'dev', 0]])
+  // W=240：C=216, cols=1, cardW=216, H=100, total=124。
+  const w240 = flowLayoutOf(oneFlow, 240)
+  assert.deepEqual([w240.width, w240.height, w240.stages[0]!.cols, w240.stages[0]!.rows], [240, 124, 1, 1])
+  assert.deepEqual([w240.stages[0]!.width, w240.nodes[0]!.x, w240.nodes[0]!.width], [216, 12, 216])
+
+  // W=509：C=485 仍单列；W=510：C=486 起双列、cardW=240。
+  const three = flowOfRuns([['t1', 'dev', 0], ['t2', 'dev', 1], ['t3', 'dev', 2]])
+  const w509 = flowLayoutOf(three, 509)
+  assert.deepEqual([w509.stages[0]!.cols, w509.stages[0]!.rows, w509.stages[0]!.height, w509.height], [1, 3, 224, 248])
+  assert.deepEqual(w509.nodes.map((c) => c.x), [12, 12, 12])
+  assert.equal(w509.nodes[0]!.width, 485)
+
+  const w510 = flowLayoutOf(three, 510)
+  assert.deepEqual([w510.stages[0]!.cols, w510.stages[0]!.rows, w510.stages[0]!.height, w510.height], [2, 2, 162, 186])
+  assert.deepEqual(w510.nodes.map((c) => [c.row, c.col, c.x, c.y, c.width]), [
+    [0, 0, 12, 56, 240],
+    [0, 1, 258, 56, 240],
+    [1, 0, 12, 118, 240],
+  ])
+  assert.equal(w510.nodes[0]!.x + w510.nodes[0]!.width <= w510.nodes[1]!.x, true, '并排卡不重叠')
+  assert.equal(w510.nodes[1]!.x + w510.nodes[1]!.width, 498, '右缘贴阶段块右缘 12+486')
+
+  // W=760：C=736, cols=3, cardW=241.33；4 张 → 2 行、H=162、总高 186；第 4 张换行左对齐。
+  const four = flowOfRuns([['t1', 'dev', 0], ['t2', 'dev', 1], ['t3', 'dev', 2], ['t4', 'dev', 3]])
+  const w760 = flowLayoutOf(four, 760)
+  assert.deepEqual([w760.stages[0]!.cols, w760.stages[0]!.rows, w760.nodes[0]!.width], [3, 2, 241.33])
+  assert.deepEqual(w760.nodes.map((c) => [c.row, c.col, c.x, c.y]), [
+    [0, 0, 12, 56],
+    [0, 1, 259.33, 56],
+    [0, 2, 506.66, 56],
+    [1, 0, 12, 118],
+  ])
+  assert.equal(w760.height, 186)
+
+  // W=1000：C=976, cols=3, cardW=321.33；3 张单行 → 总高 124。
+  const w1000 = flowLayoutOf(three, 1000)
+  assert.deepEqual([w1000.stages[0]!.cols, w1000.stages[0]!.rows, w1000.stages[0]!.height, w1000.height], [3, 1, 100, 124])
+  assert.deepEqual(w1000.nodes.map((c) => c.width), [321.33, 321.33, 321.33])
+
+  // 同阶段任意两张卡都不重叠（760 双行四张）。
+  for (const a of w760.nodes) {
+    for (const b of w760.nodes) {
+      if (a === b) continue
+      const overlap = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
+      assert.equal(overlap, false, `${a.node.id} 与 ${b.node.id} 不得重叠`)
+    }
+  }
+
+  // 非有限宽度（NaN / undefined / Infinity）→ 按 240 布局；空计划宽 W、高 0。
+  const nanFlow = flowOfRuns([['t1', 'dev', 0]])
+  assert.deepEqual(flowLayoutOf(nanFlow, Number.NaN), w240)
+  assert.deepEqual(flowLayoutOf(nanFlow, undefined as unknown as number), w240)
+  assert.deepEqual(flowLayoutOf(nanFlow, Number.POSITIVE_INFINITY), w240)
+  assert.deepEqual(flowLayoutOf(nanFlow, 100), w240)
+  const empty = flowLayoutOf(
+    { nodes: [], edges: [{ from: 'ghost', to: 'ghost2', upstreamDone: false }], columns: 0, rows: 0 },
+    296,
+  )
+  assert.deepEqual(empty, { width: 296, height: 0, nodes: [], stages: [], stageLinks: [] })
+})
+
+test('flowLayoutOf：key 分组（同 roleId 异名合并、同名异 roleId 拆分）、缺名落兜底；图标查表与 statusIcon 同源', () => {
+  const node = (id: string, extra: Partial<FlowNodeView>): FlowNodeView => ({
+    id,
+    title: `任务${id}`,
+    status: 'done',
+    column: 0,
+    row: 0,
+    usage: providerCell(0),
+    duration: { state: 'not-started', text: '未开始' },
+    ...extra,
+  })
   const flow: FlowView = {
     nodes: [
-      timedFlowNode('t1', 'dev', 0, 20),
-      timedFlowNode('t2', 'dev', 10, 30),
-      timedFlowNode('t3', 'dev', 30, 40),
-      timedFlowNode('t4', 'dev', 50, 55),
-      timedFlowNode('t5', 'dev', null),
-      timedFlowNode('t6', 'dev', 41, 42),
+      node('a', { roleId: 'dev', roleName: '开发' }),
+      node('b', { roleId: 'dev', roleName: '前端' }),
+      node('c', { roleId: 'qa', roleName: 'QA' }),
+      node('d', { roleName: '同名', status: 'cancelled' }),
+      node('e', { roleName: '同名' }),
+      node('f', {}),
     ],
     edges: [],
     columns: 0,
     rows: 0,
   }
-  const layout = flowLayoutOf(flow)
-  const byId = new Map(layout.nodes.map((entry) => [entry.node.id, entry]))
-  // 行序完全由计划序贪心决定（按首个可行行号），没有按依赖平均行号的重排。
-  assert.deepEqual(
-    flow.nodes.map((node) => [node.id, byId.get(node.id)!.row, byId.get(node.id)!.zone]),
-    [
-      ['t1', 0, 'timeline'],
-      ['t2', 1, 'timeline'],
-      ['t3', 0, 'timeline'],
-      ['t4', 0, 'timeline'],
-      ['t5', 0, 'backlog'],
-      ['t6', 1, 'timeline'],
-    ],
-  )
-  const t1 = byId.get('t1')!
-  const t2 = byId.get('t2')!
-  const t3 = byId.get('t3')!
-  const t4 = byId.get('t4')!
-  const t5 = byId.get('t5')!
-  const t6 = byId.get('t6')!
-  // 时间重叠（t1 10:00–10:20 与 t2 10:10–10:30）→ 子行 1。
-  assert.equal(t1.row, 0)
-  assert.equal(t2.row, 1)
-  // 首尾相接允许同行；t4 与 t1 同在 row 0。
-  assert.equal(t3.row, 0)
-  assert.equal(t4.row, 0)
-  assert.equal(t3.y, FLOW_NODE_TOP)
-  assert.equal(t2.y, FLOW_NODE_TOP + FLOW_ROW_STEP)
-  // t6 与 t4 时间不重叠（10:42 早于 10:50），但 t4 所在 row 0 的像素右缘 = x+180 越过 t6.x → 必须换到 row 1。
-  assert.equal(t4.x + FLOW_NODE_WIDTH > t6.x, true, 'row 0 的像素右缘确实越过 t6 的 x（否则下面一行测不到）')
-  assert.equal(t6.row, 1, '像素相撞必须换行（只按时间判定会错放 row 0）')
-  assert.equal(t6.y, t2.y)
-  // 固定区任务每任务占一行，x 固定，y 与泳道行坐标一致。
-  assert.equal(t5.zone, 'backlog')
-  assert.equal(t5.x, FLOW_PADDING + FLOW_LANE_HEAD_WIDTH + FLOW_ZONE_GAP + FLOW_BACKLOG_PAD)
-  assert.equal(t5.y, FLOW_NODE_TOP)
-  // 整条泳道 rows = max(1, 时间行数 2, 固定区行数 1) = 2，高度 2*80-16 = 144。
-  assert.equal(layout.lanes.length, 1)
-  assert.deepEqual([layout.lanes[0]!.rows, layout.lanes[0]!.height], [2, 144])
-  // 确定性：同一份快照重复派生，行序与坐标完全一致。
-  const keyed = (result: typeof layout) =>
-    result.nodes.map((entry) => [entry.node.id, entry.laneIndex, entry.row, entry.x, entry.y, entry.zone])
-  assert.deepEqual(keyed(flowLayoutOf(flow)), keyed(layout))
-  assert.deepEqual(flowLayoutOf(flow).lanes, layout.lanes)
-  assert.deepEqual(flowLayoutOf(flow).axis, layout.axis)
+  const layout = flowLayoutOf(flow, 296)
+  assert.deepEqual(layout.stages.map((s) => [s.key, s.name, s.roleId, s.count, s.allDone, s.icon]), [
+    ['dev', '开发', 'dev', 2, true, 'code'],
+    ['qa', 'QA', 'qa', 1, true, 'check'],
+    ['同名', '同名', undefined, 2, false, 'generic'],
+    [FLOW_ROLE_FALLBACK, FLOW_ROLE_FALLBACK, undefined, 1, true, 'generic'],
+  ])
+  assert.deepEqual(layout.stages[0]!.nodes.map((c) => c.node.id), ['a', 'b'], '同 roleId 不同 roleName 合并，阶段名取首节点')
+  assert.equal(layout.stages[1]!.nodes[0]!.cell.statusIcon, '✓', 'done = ✓（statusBadge 同一来源）')
+  assert.equal(layout.nodes.find((c) => c.node.id === 'd')!.cell.statusIcon, statusBadge('cancelled').icon)
+  assert.equal(layout.nodes.find((c) => c.node.id === 'd')!.cell.tone, statusBadge('cancelled').tone)
+  // 图标：已知 roleId 与未知回退；无 roleId 时用 stageKey 查表。
+  assert.equal(flowStageIconOf('prd-writing', 'anything'), 'doc')
+  assert.equal(flowStageIconOf('ui-ux-design', 'anything'), 'design')
+  assert.equal(flowStageIconOf('unknown-role', 'qa'), 'generic', '已给 roleId 时不再看 stageKey，未命中即 generic')
+  assert.equal(flowStageIconOf(undefined, 'review'), 'review')
+  assert.equal(flowStageIconOf(undefined, 'whatever'), 'generic')
 })
 
-test('flowLayoutOf：同泳道不同子行的依赖走自由走廊（源 stub、目标 stub、tip gap、不穿卡）', () => {
+test('flowLayoutOf：依赖只计数不改阶段顺序（跨阶段/上游未完成），自环与悬空边忽略；纯函数不改输入', () => {
   const flow: FlowView = {
     nodes: [
-      timedFlowNode('a', 'dev', 0, 20),
-      timedFlowNode('b', 'dev', 50, 55),
-      timedFlowNode('c', 'dev', 10, 20),
-    ],
-    edges: [{ from: 'a', to: 'c', upstreamDone: true }],
-    columns: 0,
-    rows: 0,
-  }
-  const layout = flowLayoutOf(flow)
-  const byId = new Map(layout.nodes.map((entry) => [entry.node.id, entry]))
-  const a = byId.get('a')!
-  const c = byId.get('c')!
-  // c 与 a 时间重叠 → 同泳道子行 1。
-  assert.deepEqual([a.row, c.row], [0, 1])
-  const edge = layout.edges.find((item) => item.key === 'a->c')!
-  const cyA = a.y + FLOW_NODE_HEIGHT / 2
-  const cyC = c.y + FLOW_NODE_HEIGHT / 2
-  // 水平重叠 → 从源节点右边出、绕到卡片自由空隙，竖移后从目标右边进（箭头距右缘 8px）。
-  assert.equal(edge.d.startsWith(`M ${a.x + FLOW_NODE_WIDTH} ${a.y + FLOW_NODE_HEIGHT / 2} L `), true)
-  assert.equal(
-    edge.d.startsWith(
-      `M ${a.x + FLOW_NODE_WIDTH} ${cyA} L ${a.x + FLOW_NODE_WIDTH + FLOW_EDGE_SOURCE_STUB - 4} ${cyA} Q `,
-    ),
-    true,
-    '源 stub 8px（首拐角半径 8 前留 4px 直线）',
-  )
-  assert.equal(
-    edge.d.endsWith(` L ${c.x + FLOW_NODE_WIDTH + FLOW_EDGE_TIP_GAP} ${cyC}`),
-    true,
-    '箭头尖端距目标右边 8px，不压目标卡',
-  )
-  // 竖移走廊 = path 中最右的 x（本夹具走廊全部在源/目标右侧）；它不得落在任何节点卡片的 x 区间里。
-  const points = edge.d.match(/[-\d.]+/g)!.map(Number)
-  const corridor = Math.max(...points.filter((_, index) => index % 2 === 0))
-  assert.ok(corridor >= c.x + FLOW_NODE_WIDTH + FLOW_EDGE_TARGET_STUB, '走廊在目标右侧 stub 之外')
-  for (const entry of layout.nodes) {
-    assert.ok(
-      corridor <= entry.x || corridor >= entry.x + FLOW_NODE_WIDTH,
-      `竖移走廊 x=${corridor} 不穿过节点 ${entry.node.id} 的卡片`,
-    )
-  }
-  // 只有正交段 + 8px 圆角，没有三次贝塞尔、没有非有限坐标。
-  assert.equal(edge.d.includes('C'), false)
-  assert.equal(/NaN|Infinity|undefined/.test(edge.d), false)
-  assert.equal(edge.upstreamDone, true)
-})
-
-test('flowLayoutOf：跨泳道多边走最近卡片自由走廊（同目标共道、不按边序分散、不穿卡）', () => {
-  const flow: FlowView = {
-    nodes: [
-      timedFlowNode('s1', 'dev', 0, 20),
-      timedFlowNode('s2', 'dev', 40, 50),
-      timedFlowNode('t1', 'qa', 60, 70),
-      timedFlowNode('t2', 'qa', 70, 80),
+      timedFlowNode('t1', 'dev', 0, 10),
+      timedFlowNode('t2', 'qa', 5, 15),
+      timedFlowNode('t3', 'dev', 10, 20),
     ],
     edges: [
-      { from: 's1', to: 't1', upstreamDone: true },
-      { from: 's2', to: 't1', upstreamDone: true },
-      { from: 's1', to: 't2', upstreamDone: true },
-      { from: 's2', to: 't2', upstreamDone: true },
+      { from: 't1', to: 't2', upstreamDone: true },
+      { from: 't1', to: 't3', upstreamDone: false },
+      { from: 'ghost', to: 't3', upstreamDone: false },
+      { from: 't3', to: 't3', upstreamDone: false },
     ],
     columns: 0,
     rows: 0,
   }
-  const layout = flowLayoutOf(flow)
-  const byId = new Map(layout.nodes.map((entry) => [entry.node.id, entry]))
-  const s1 = byId.get('s1')!
-  const s2 = byId.get('s2')!
-  assert.equal(layout.edges.length, 4)
-  for (const edge of layout.edges) {
-    const ends = edge.key.split('->')
-    const source = byId.get(ends[0]!)!
-    const target = byId.get(ends[1]!)!
-    assert.ok(target.x >= source.x + FLOW_NODE_WIDTH, '夹具：下游都在上游右侧')
-    const cyA = source.y + FLOW_NODE_HEIGHT / 2
-    const cyB = target.y + FLOW_NODE_HEIGHT / 2
-    assert.ok(edge.d.startsWith(`M ${source.x + FLOW_NODE_WIDTH} ${cyA} L `), `${edge.key} 从上游右边出`)
-    assert.ok(
-      edge.d.endsWith(` L ${target.x - FLOW_EDGE_TIP_GAP} ${cyB}`),
-      `${edge.key} 从目标左边进，箭头尖端距目标卡 8px`,
-    )
-    // 走廊（path 中最右的 x）不得穿过任何卡片。
-    const nums = edge.d.match(/[-\d.]+/g)!.map(Number)
-    const corridor = Math.max(...nums.filter((_, index) => index % 2 === 0))
-    for (const entry of layout.nodes) {
-      assert.ok(
-        corridor <= entry.x || corridor >= entry.x + FLOW_NODE_WIDTH,
-        `${edge.key} 的竖移走廊 x=${corridor} 不穿过节点 ${entry.node.id} 的卡片`,
-      )
-    }
-    assert.equal(edge.d.includes('C'), false)
-    assert.equal(/NaN|Infinity|undefined/.test(edge.d), false)
-  }
-  // 同一目标的两条边共用同一条走廊（到目标的空闲空隙是确定性候选，不按边序再分布）。
-  const corridorOf = (edge: { d: string }): number => {
-    const nums = edge.d.match(/[-\d.]+/g)!.map(Number)
-    return Math.max(...nums.filter((_, index) => index % 2 === 0))
-  }
-  const corridorsByTarget = new Map<string, Set<number>>()
-  for (const edge of layout.edges) {
-    const to = edge.key.split('->')[1]!
-    const set = corridorsByTarget.get(to) ?? new Set<number>()
-    set.add(corridorOf(edge))
-    corridorsByTarget.set(to, set)
-  }
-  for (const targetId of ['t1', 't2']) {
-    assert.equal(corridorsByTarget.get(targetId)!.size, 1, `指向 ${targetId} 的边共用一个走廊`)
-  }
-  assert.ok(s1.x !== s2.x, '夹具：两个上游节点不同，共道不是因为源相同')
-})
-
-test('flowLayoutOf：旧快照按 roleName 回退分层，同名不同 roleId 不合并、缺名落「角色未记录」', () => {
-  const flow: FlowView = {
-    nodes: [
-      {
-        id: 'a', title: 'A', status: 'done', roleName: '同名', column: 0, row: 0,
-        usage: providerCell(0), duration: { state: 'not-started', text: '未开始' },
-      },
-      {
-        id: 'b', title: 'B', status: 'running', roleName: '同名', roleId: 'qa', column: 0, row: 0,
-        usage: providerCell(0), duration: { state: 'not-started', text: '未开始' },
-      },
-      {
-        id: 'c', title: 'C', status: 'pending', column: 9, row: 9,
-        usage: providerCell(0), duration: { state: 'not-started', text: '未开始' },
-      },
-    ],
-    edges: [],
-    columns: 2,
-    rows: 2,
-  }
-  const layout = flowLayoutOf(flow)
-  // key 以 roleId 为准；无 roleId 用 roleName；两者都缺落兜底。同名不同 roleId 不得并道。
-  assert.deepEqual(layout.lanes.map((lane) => [lane.key, lane.index, lane.name, lane.count]), [
-    ['同名', 0, '同名', 1],
-    ['qa', 1, '同名', 1],
-    [FLOW_ROLE_FALLBACK, 2, FLOW_ROLE_FALLBACK, 1],
-  ])
-  assert.deepEqual(layout.stages.map((stage) => [stage.key, stage.index, stage.name]), [
-    ['同名', 0, '同名'],
-    ['qa', 1, '同名'],
-    [FLOW_ROLE_FALLBACK, 2, FLOW_ROLE_FALLBACK],
-  ])
-  // 都没有 startAt → 全部进固定区，每泳道一行；旧夹具的 column:9/row:9 不参与布局。
-  assert.deepEqual(
-    layout.nodes.map((entry) => [entry.node.id, entry.zone, entry.laneIndex, entry.row, entry.x, entry.y]),
-    [
-      ['a', 'backlog', 0, 0, 180, FLOW_NODE_TOP],
-      ['b', 'backlog', 1, 0, 180, FLOW_NODE_TOP + FLOW_ROW_STEP],
-      ['c', 'backlog', 2, 0, 180, FLOW_NODE_TOP + 2 * FLOW_ROW_STEP],
-    ],
-  )
-  assert.equal(layout.axis, null)
-  assert.equal(layout.backlog?.count, 3)
-  // 全部无时间：宽 = 172+196+12 = 380；高 = 最后泳道底 + 12。
-  assert.equal(layout.width, 380)
-  assert.equal(layout.height, FLOW_NODE_TOP + 3 * FLOW_ROW_STEP - (FLOW_ROW_STEP - FLOW_NODE_HEIGHT) + FLOW_PADDING)
-  assert.deepEqual(layout.stageLinks, [])
-})
-
-test('flowLayoutOf：空计划 24×24（两侧 padding），没有阶段/箭头/节点也不得 NaN', () => {
-  const layout = flowLayoutOf({
-    nodes: [],
-    edges: [{ from: 'ghost', to: 'ghost2', upstreamDone: false }],
-    columns: 0,
-    rows: 0,
-  })
-  assert.deepEqual(layout.nodes, [])
-  assert.deepEqual(layout.stages, [])
-  assert.deepEqual(layout.stageLinks, [])
-  assert.equal(layout.edges.length, 0)
-  assert.equal(layout.width, FLOW_PADDING * 2)
-  assert.equal(layout.height, FLOW_PADDING * 2)
-  assert.equal(Number.isFinite(layout.width) && Number.isFinite(layout.height), true)
+  const before = structuredClone(flow)
+  const layout = flowLayoutOf(flow, 296)
+  const again = flowLayoutOf(flow, 296)
+  assert.deepEqual(layout, again, '同输入两次调用结果相同')
+  assert.deepEqual(flow, before, '布局不改输入（含节点数组与节点对象）')
+  assert.deepEqual(layout.stages.map((s) => s.key), ['dev', 'qa'], '跨阶段依赖不改阶段顺序')
+  const byId = new Map(layout.nodes.map((c) => [c.node.id, c]))
+  assert.deepEqual([byId.get('t1')!.upstream, byId.get('t1')!.upstreamPending], [[], 0])
+  assert.deepEqual([byId.get('t2')!.upstream, byId.get('t2')!.upstreamPending], [['t1'], 0])
+  assert.deepEqual([byId.get('t3')!.upstream, byId.get('t3')!.upstreamPending], [['t1'], 1], '悬空边与自环不计数')
+  assert.deepEqual(layout.stages[0]!.nodes.map((c) => c.node.id), ['t1', 't3'])
 })
 
 test('flowNodeViewOf：token 用宿主文案（动态单位、不压缩），title 带 tN 与角色名', () => {

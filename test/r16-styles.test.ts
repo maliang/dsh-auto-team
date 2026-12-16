@@ -1,9 +1,9 @@
 /**
  * r16 样式契约（T3）：环 80 / 时间轴泳道 / tN / 胶囊 / refs / 内联库。
  *
- * r70 时间线布局取代 r16 AC-12 角色分列（用户 2026-12-15 裁决）：流体画布改为
- * 「横向时间轴 + 纵向角色泳道 + 未开始固定区」，旧 [data-flow-stage]/stage-link
- * 选择器断言已改写为新 lane / axis / tick / backlog / legend 钩子。
+ * r75 竖向阶段流程取代 r70/r71 的「横向时间轴 + 纵向角色泳道 + 未开始固定区」：
+ * 断言已改写为阶段头（stage-*）/ 阶段连接线（stage-link / arrow）/ 任务卡 / 图例（文档流）钩子；
+ * 旧 lane / axis / tick / backlog / gap / 任务级 edge 选择器计数必须为 0。
  *
  * 为什么这些断言值得写：本仓没有 react-dom，也没有浏览器跑 CSS，样式层的回归
  * 只能靠「读源码 + 断言关键声明」判死。这里只锁 r16 的设计数字（DESIGN §0.1/§2/§6）
@@ -124,126 +124,139 @@ test('r16 进度环：80×80、stroke 8、C=213.628 对应的两档字号', () =
   assert.equal(CSS.includes('rotate(-90 32 32)'), false, '旧 64 环的旋转中心残留')
 })
 
-test('r70 角色泳道：泳道带 + 泳道头 128×32、13/600 名字、×N 计数（取代 r16 角色分列）', () => {
-  // 泳道带是绝对定位的平铺背景带（不接指针、只画底部分隔线），旧列头卡片已删除。
-  const lane = '[data-region="task-flow"] [data-flow-lane]'
-  expectDecl(lane, 'position: absolute')
-  expectDecl(lane, 'left: 12px')
-  expectDecl(lane, 'border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor)')
-  expectDecl(lane, 'pointer-events: none')
-
-  const head = '[data-region="task-flow"] [data-flow-lane-head]'
+test('r75 阶段头：36 高、序号徽标 26×18、名称 13/600 单行省略、×N 圆角计数', () => {
+  const head = '[data-region="task-flow"] [data-flow-stage-head]'
   expectDecl(head, 'position: absolute')
   expectDecl(head, 'left: 0')
-  expectDecl(head, 'width: 128px')
-  expectDecl(head, 'height: 32px')
+  expectDecl(head, 'top: 0')
+  expectDecl(head, 'z-index: 1')
   expectDecl(head, 'box-sizing: border-box')
   expectDecl(head, 'display: flex')
   expectDecl(head, 'align-items: center')
   expectDecl(head, 'gap: 6px')
-  expectDecl(head, 'padding: 0 8px')
+  expectDecl(head, 'padding: 0 10px')
   expectDecl(head, 'overflow: hidden')
   expectDecl(head, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
   expectDecl(head, 'border-radius: var(--dsw-radius-sm, 8px)')
   expectDecl(head, 'background: var(--dsw-alias-bg-layer-2, transparent)')
-  expectMatch(head, /font: var\(--dsw-font-xs-13, 13px\/20px sans-serif\)/)
 
-  const name = '[data-region="task-flow"] [data-flow-lane-name]'
+  const badge = '[data-region="task-flow"] [data-flow-stage-badge]'
+  expectDecl(badge, 'flex: 0 0 auto')
+  expectDecl(badge, 'box-sizing: border-box')
+  expectDecl(badge, 'min-width: 26px')
+  expectDecl(badge, 'height: 18px')
+  expectDecl(badge, 'display: inline-flex')
+  expectDecl(badge, 'align-items: center')
+  expectDecl(badge, 'justify-content: center')
+  expectDecl(badge, 'padding: 0 4px')
+  expectDecl(badge, 'overflow: hidden')
+  expectDecl(badge, 'white-space: nowrap')
+  expectDecl(badge, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
+  expectDecl(badge, 'border-radius: var(--dsw-radius-xs, 4px)')
+  expectDecl(badge, 'background: var(--dsw-alias-bg-layer-1, transparent)')
+  expectDecl(badge, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(badge, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
+  expectDecl(badge, 'font-weight: 600')
+  expectDecl(badge, 'font-variant-numeric: tabular-nums')
+
+  const icon = '[data-region="task-flow"] [data-flow-stage-icon]'
+  expectDecl(icon, 'flex: 0 0 auto')
+  expectDecl(icon, 'width: 16px')
+  expectDecl(icon, 'height: 16px')
+  expectDecl(icon, 'color: var(--dsw-alias-label-secondary, inherit)')
+
+  const name = '[data-region="task-flow"] [data-flow-stage-name]'
   expectDecl(name, 'flex: 1 1 auto')
   expectDecl(name, 'min-width: 0')
   expectDecl(name, 'overflow: hidden')
   expectMatch(name, /text-overflow: ellipsis/)
   expectDecl(name, 'white-space: nowrap')
-  expectDecl(name, 'color: var(--dsw-alias-label-primary, currentColor)')
+  expectDecl(name, 'color: var(--dsw-alias-label-primary, inherit)')
   expectMatch(name, /font: var\(--dsw-font-xs-13, 13px\/20px sans-serif\)/)
   expectDecl(name, 'font-weight: 600')
 
-  const count = '[data-region="task-flow"] [data-flow-lane-count]'
+  const count = '[data-region="task-flow"] [data-flow-stage-count]'
   expectDecl(count, 'flex: 0 0 auto')
-  expectDecl(count, 'color: var(--dsw-alias-label-secondary, currentColor)')
-  expectMatch(count, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
+  expectDecl(count, 'box-sizing: border-box')
+  expectDecl(count, 'height: 18px')
+  expectDecl(count, 'padding: 0 6px')
+  expectDecl(count, 'display: inline-flex')
+  expectDecl(count, 'align-items: center')
+  expectDecl(count, 'white-space: nowrap')
+  expectDecl(count, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
+  expectDecl(count, 'border-radius: 999px')
+  expectDecl(count, 'background: var(--dsw-alias-bg-layer-1, transparent)')
+  expectDecl(count, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(count, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
   expectDecl(count, 'font-weight: 500')
   expectDecl(count, 'font-variant-numeric: tabular-nums')
 
-  // 旧角色列头 / 01-02 徽标 / 列间箭头选择器已随 r70 退场。
-  assert.equal(CSS.includes('data-flow-stage'), false, '旧角色列头 / 徽标 / 列间箭头选择器未清理')
+  const stage = '[data-region="task-flow"] [data-flow-stage]'
+  expectDecl(stage, 'position: absolute')
+  // 旧泳道/时间轴/未开始区/任务级边选择器已随 r75 退场。
+  for (const retired of ['data-flow-lane', 'data-flow-axis', 'data-flow-tick', 'data-flow-backlog', 'data-flow-zone']) {
+    assert.equal(CSS.includes(retired), false, `旧选择器 ${retired} 未清理`)
+  }
 })
 
-test('r70 时间轴：刻度标签 + 网格线 + 未开始固定区 + 上游完成态图例', () => {
-  const axis = '[data-region="task-flow"] [data-flow-axis]'
-  expectDecl(axis, 'position: absolute')
-  expectDecl(axis, 'height: 32px')
-  expectDecl(axis, 'border-bottom: 1px solid var(--dsw-alias-border-l2, currentColor)')
-  expectDecl(axis, 'pointer-events: none')
+test('r75 画布与连接线：画布圆角内滚、阶段连接线 done 实线 / undone 虚线、箭头两色、图例在文档流', () => {
+  const canvas = '[data-region="task-flow"] [data-flow-canvas]'
+  expectDecl(canvas, 'position: relative')
+  expectDecl(canvas, 'isolation: isolate')
+  expectDecl(canvas, 'box-sizing: border-box')
+  expectDecl(canvas, 'width: 100%')
+  expectDecl(canvas, 'overflow-x: auto')
+  expectDecl(canvas, 'overflow-y: hidden')
+  expectDecl(canvas, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
+  expectDecl(canvas, 'border-radius: var(--dsw-radius-sm, 8px)')
+  expectDecl(canvas, 'background: var(--dsw-alias-bg-base, transparent)')
+  expectDecl('[data-region="task-flow"] [data-flow-viewport]', 'position: relative')
 
-  const tick = '[data-region="task-flow"] [data-flow-tick]'
-  expectDecl(tick, 'position: absolute')
-  expectDecl(tick, 'top: 0')
-  expectDecl(tick, 'height: 20px')
-  expectDecl(tick, 'line-height: 20px')
-  expectDecl(tick, 'color: var(--dsw-alias-label-secondary, currentColor)')
-  expectMatch(tick, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
-  expectDecl(tick, 'font-variant-numeric: tabular-nums')
-  expectDecl(tick, 'white-space: nowrap')
-  expectDecl(tick, 'pointer-events: none')
-  expectDecl('[data-region="task-flow"] [data-flow-tick][data-tick-align="center"]', 'transform: translateX(-50%)')
-  expectDecl('[data-region="task-flow"] [data-flow-tick][data-tick-align="end"]', 'transform: translateX(-100%)')
+  const edges = '[data-region="task-flow"] [data-flow-edges]'
+  expectDecl(edges, 'position: absolute')
+  expectDecl(edges, 'inset: 0')
+  expectDecl(edges, 'z-index: 2')
+  expectDecl(edges, 'overflow: visible')
+  expectDecl(edges, 'pointer-events: none')
 
-  const line = '[data-region="task-flow"] [data-flow-tick-line]'
-  expectDecl(line, 'position: absolute')
-  expectDecl(line, 'top: 28px')
-  expectDecl(line, 'width: 1px')
-  expectDecl(line, 'background: var(--dsw-alias-border-l1, currentColor)')
-  expectDecl(line, 'opacity: 0.5')
-  expectDecl(line, 'pointer-events: none')
+  const link = '[data-region="task-flow"] [data-flow-stage-link]'
+  expectDecl(link, 'fill: none')
+  expectDecl(link, 'stroke-width: 2')
+  expectDecl(link, 'stroke: var(--dsw-alias-label-secondary, currentColor)')
+  expectDecl(link, 'stroke-dasharray: 6 4')
+  expectDecl(link, 'stroke-linecap: round')
+  const linkDone = '[data-region="task-flow"] [data-flow-stage-link][data-upstream-done="true"]'
+  expectDecl(linkDone, 'stroke: var(--dsw-alias-state-success-primary, currentColor)')
+  expectDecl(linkDone, 'stroke-dasharray: none')
+  // 两枚 marker 双色：done success-primary，undone label-secondary；都不描边。
+  expectDecl('[data-region="task-flow"] [data-flow-arrow="done"]', 'fill: var(--dsw-alias-state-success-primary, currentColor)')
+  expectDecl('[data-region="task-flow"] [data-flow-arrow="done"]', 'stroke: none')
+  expectDecl('[data-region="task-flow"] [data-flow-arrow="undone"]', 'fill: var(--dsw-alias-label-secondary, currentColor)')
+  expectDecl('[data-region="task-flow"] [data-flow-arrow="undone"]', 'stroke: none')
 
-  // 未开始 / 无时间记录固定区：不透明底盖住其下泳道线，本身不吃指针。
-  const backlog = '[data-region="task-flow"] [data-flow-backlog]'
-  expectDecl(backlog, 'position: absolute')
-  expectDecl(backlog, 'border: 1px solid var(--dsw-alias-border-l2, currentColor)')
-  expectDecl(backlog, 'border-radius: var(--dsw-radius-sm, 8px)')
-  expectDecl(backlog, 'background: var(--dsw-alias-bg-layer-1, transparent)')
-  expectDecl(backlog, 'pointer-events: none')
-
-  const backlogHead = '[data-region="task-flow"] [data-flow-backlog-head]'
-  expectDecl(backlogHead, 'height: 32px')
-  expectDecl(backlogHead, 'box-sizing: border-box')
-  expectDecl(backlogHead, 'display: flex')
-  expectDecl(backlogHead, 'align-items: center')
-  expectDecl(backlogHead, 'gap: 6px')
-  expectDecl(backlogHead, 'padding: 0 8px')
-  expectDecl(backlogHead, 'white-space: nowrap')
-  expectDecl(backlogHead, 'color: var(--dsw-alias-label-secondary, currentColor)')
-  expectMatch(backlogHead, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
-  expectDecl(backlogHead, 'font-weight: 600')
-
-  const backlogCount = '[data-region="task-flow"] [data-flow-backlog-count]'
-  expectDecl(backlogCount, 'margin-left: auto')
-  expectDecl(backlogCount, 'color: var(--dsw-alias-label-secondary, currentColor)')
-  expectMatch(backlogCount, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
-  expectDecl(backlogCount, 'font-weight: 500')
-  expectDecl(backlogCount, 'font-variant-numeric: tabular-nums')
-
-  // 新图例：实线=上游已完成、虚线=上游未完成；虚线只改 border-top-style。
+  // 图例：画布下方文档流（不再绝对定位在画布内），两段线型。
   const legend = '[data-region="task-flow"] [data-flow-legend]'
-  expectDecl(legend, 'position: absolute')
-  expectDecl(legend, 'left: 8px')
-  expectDecl(legend, 'bottom: 8px')
-  expectDecl(legend, 'z-index: 2')
   expectDecl(legend, 'display: flex')
+  expectDecl(legend, 'align-items: center')
   expectDecl(legend, 'flex-wrap: wrap')
-  expectDecl(legend, 'pointer-events: none')
-
+  expectDecl(legend, 'gap: 6px')
+  expectDecl(legend, 'margin: 8px 0 0')
+  expectDecl(legend, 'padding: 0')
+  expectDecl(legend, 'border: 0')
+  expectDecl(legend, 'background: none')
+  expectDecl(legend, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(legend, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
   const legendLine = '[data-region="task-flow"] [data-flow-legend] [data-legend-line]'
   expectDecl(legendLine, 'display: inline-block')
   expectDecl(legendLine, 'width: 14px')
   expectDecl(legendLine, 'height: 0')
   expectDecl(legendLine, 'margin-right: 4px')
-  expectDecl(legendLine, 'border-top: 1px solid var(--dsw-alias-border-l3, currentColor)')
+  expectDecl(legendLine, 'border-top: 2px solid var(--dsw-alias-label-secondary, currentColor)')
   expectDecl(legendLine, 'vertical-align: middle')
+  expectDecl('[data-region="task-flow"] [data-flow-legend] [data-legend-line="solid"]', 'border-top-color: var(--dsw-alias-state-success-primary, currentColor)')
   expectDecl('[data-region="task-flow"] [data-flow-legend] [data-legend-line="dashed"]', 'border-top-style: dashed')
 
-  // 空态提示（r70 新钩子 data-flow-empty）
+  // 空态提示
   const empty = '[data-region="task-flow"] [data-flow-empty]'
   expectDecl(empty, 'margin: 0')
   expectDecl(empty, 'padding: 12px 0')
@@ -251,130 +264,167 @@ test('r70 时间轴：刻度标签 + 网格线 + 未开始固定区 + 上游完�
   expectMatch(empty, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
 })
 
-test('r16 画布节点：180×64、tN 徽标 24×18 code 字体、标题 ellipsis', () => {
+test('r75 任务卡：整卡按钮 flex 列、角色前缀+标题单行省略、meta 行时长+依赖+胶囊+↗', () => {
   const node = '[data-region="task-flow"] [data-flow-node]'
-  expectDecl(node, 'width: 180px')
-  expectDecl(node, 'height: 64px')
-  expectDecl(node, 'gap: 2px')
-  expectDecl(node, 'padding: 4px 10px')
+  expectDecl(node, 'position: absolute')
   expectDecl(node, 'z-index: 3')
-  assert.equal(/[\s;{]height: 76px/.test(CSS), false, '旧节点 76px 几何未清理')
+  expectDecl(node, 'box-sizing: border-box')
+  expectDecl(node, 'margin: 0')
+  expectDecl(node, 'display: flex')
+  expectDecl(node, 'flex-direction: column')
+  expectDecl(node, 'justify-content: space-between')
+  expectDecl(node, 'gap: 2px')
+  expectDecl(node, 'padding: 8px 10px 8px 14px')
+  expectDecl(node, 'overflow: hidden')
+  expectDecl(node, 'border: 1px solid var(--dsw-alias-border-l2, currentColor)')
+  expectDecl(node, 'border-radius: var(--dsw-radius-sm, 8px)')
+  expectDecl(node, 'background: var(--dsw-alias-bg-layer-1, transparent)')
+  expectDecl(node, 'color: inherit')
+  expectDecl(node, 'text-align: left')
+  expectDecl(node, 'cursor: pointer')
+  expectDecl(node, 'user-select: none')
+  expectMatch('[data-region="task-flow"] [data-flow-node]', /transition: background-color 160ms ease, border-color 160ms ease/)
+  // 卡片尺寸由布局内联给出，样式里不再写死 180×64。
+  assert.equal(has('[data-region="task-flow"] [data-flow-node-id]'), false, '旧 tN 徽标节点已删除')
+  assert.equal(has('[data-region="task-flow"] [data-flow-line="role"]'), false, '旧角色第三行已删除')
+  assert.equal(has('[data-region="task-flow"] [data-flow-line="meta"] [data-cell="token"]'), false, 'token 已移出 meta 行')
 
-  const id = '[data-region="task-flow"] [data-flow-node-id]'
-  expectDecl(id, 'min-width: 24px')
-  expectDecl(id, 'height: 18px')
-  expectDecl(id, 'padding: 0 4px')
-  expectDecl(id, 'border-radius: var(--dsw-radius-xs, 4px)')
-  expectDecl(id, 'background: var(--dsw-alias-bg-layer-2, transparent)')
-  expectDecl(id, 'text-align: center')
-  expectDecl(id, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
-  expectMatch(id, /font: 600 11px\/18px var\(--ds-font-family-code, ui-monospace, monospace\)/)
-  expectDecl(id, 'font-variant-numeric: tabular-nums')
+  const bar = '[data-region="task-flow"] [data-flow-node]::before'
+  expectDecl(bar, 'content: ""')
+  expectDecl(bar, 'position: absolute')
+  expectDecl(bar, 'left: 4px')
+  expectDecl(bar, 'top: 8px')
+  expectDecl(bar, 'bottom: 8px')
+  expectDecl(bar, 'width: 3px')
+  expectDecl(bar, 'border-radius: 2px')
+  expectDecl(bar, 'background: var(--dsw-alias-label-tertiary, currentColor)')
 
-  const title = '[data-region="task-flow"] [data-flow-node-title]'
-  expectDecl(title, 'flex: 1 1 auto')
-  expectDecl(title, 'min-width: 0')
-  expectMatch(title, /text-overflow: ellipsis/)
-  expectMatch(title, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
-
-  // 节点首行容器：tN + 标题 + 状态胶囊同高 18
+  // 首行：角色前缀 + 分隔点 + 标题（同高 20）。
   const titleLine = '[data-region="task-flow"] [data-flow-line="title"]'
   expectDecl(titleLine, 'display: flex')
   expectDecl(titleLine, 'align-items: center')
-  expectDecl(titleLine, 'gap: 4px')
-  expectDecl(titleLine, 'height: 18px')
+  expectDecl(titleLine, 'height: 20px')
+  expectDecl(titleLine, 'min-width: 0')
+  expectDecl(titleLine, 'white-space: nowrap')
+  expectMatch(titleLine, /font: var\(--dsw-font-xs-13, 13px\/20px sans-serif\)/)
 
-  // 第二行数字不省略：token/用时 flex:0 0 auto，分隔点 label-tertiary
-  expectDecl('[data-region="task-flow"] [data-flow-line="meta"] [data-cell="token"]', 'flex: 0 0 auto')
-  expectDecl('[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"]', 'flex: 0 0 auto')
-  expectDecl('[data-region="task-flow"] [data-flow-sep]', 'color: var(--dsw-alias-label-tertiary, inherit)')
-
-  // r71 角色行：第三行 16 高，单行 ellipsis（完整名走 title/aria-label）
-  const roleLine = '[data-region="task-flow"] [data-flow-line="role"]'
-  expectDecl(roleLine, 'display: block')
-  expectDecl(roleLine, 'flex: 0 0 auto')
-  expectDecl(roleLine, 'height: 16px')
-  expectDecl(roleLine, 'min-width: 0')
-  expectDecl(roleLine, 'overflow: hidden')
   const role = '[data-region="task-flow"] [data-flow-node-role]'
-  expectDecl(role, 'display: block')
-  expectDecl(role, 'width: 100%')
-  expectDecl(role, 'height: 16px')
+  expectDecl(role, 'flex: 0 0 auto')
+  expectDecl(role, 'max-width: 45%')
+  expectDecl(role, 'min-width: 0')
   expectDecl(role, 'overflow: hidden')
   expectDecl(role, 'text-overflow: ellipsis')
   expectDecl(role, 'white-space: nowrap')
   expectDecl(role, 'color: var(--dsw-alias-label-secondary, inherit)')
-  expectMatch(role, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
   expectDecl(role, 'font-weight: 500')
+
+  const sep = '[data-region="task-flow"] [data-flow-line="title"] [data-flow-sep]'
+  expectDecl(sep, 'flex: 0 0 auto')
+  expectDecl(sep, 'white-space: pre')
+  expectDecl(sep, 'color: var(--dsw-alias-label-tertiary, inherit)')
+
+  const title = '[data-region="task-flow"] [data-flow-node-title]'
+  expectDecl(title, 'flex: 1 1 0')
+  expectDecl(title, 'min-width: 0')
+  expectDecl(title, 'overflow: hidden')
+  expectDecl(title, 'text-overflow: ellipsis')
+  expectDecl(title, 'white-space: nowrap')
+  expectDecl(title, 'color: var(--dsw-alias-label-primary, inherit)')
+  expectDecl(title, 'font-weight: 500')
+
+  // meta 行：时长 + 依赖 + 状态胶囊 + ↗（不换行，数字等宽）。
+  const meta = '[data-region="task-flow"] [data-flow-line="meta"]'
+  expectDecl(meta, 'display: flex')
+  expectDecl(meta, 'align-items: center')
+  expectDecl(meta, 'gap: 6px')
+  expectDecl(meta, 'height: 18px')
+  expectDecl(meta, 'min-width: 0')
+  expectDecl(meta, 'white-space: nowrap')
+  expectDecl(meta, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(meta, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
+  expectDecl(meta, 'font-variant-numeric: tabular-nums')
+  expectDecl('[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"]', 'flex: 0 0 auto')
+
+  const dep = '[data-region="task-flow"] [data-flow-dep]'
+  expectDecl(dep, 'flex: 0 0 auto')
+  expectDecl(dep, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(dep, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
+  expectDecl(dep, 'font-weight: 500')
+  expectDecl(dep, 'font-variant-numeric: tabular-nums')
+
+  const jump = '[data-region="task-flow"] [data-flow-node-jump]'
+  expectDecl(jump, 'flex: 0 0 auto')
+  expectDecl(jump, 'width: 16px')
+  expectDecl(jump, 'height: 18px')
+  expectDecl(jump, 'line-height: 18px')
+  expectDecl(jump, 'text-align: center')
+  expectDecl(jump, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(jump, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
 })
 
-test('r71 层序/边/箭头/断轴：edges 2 < nodes 3，done/undone 同色箭头，gap 96 样式', () => {
+test('r75 层序与状态：阶段头 z1 < 连线 z2 < 节点 z3；hover/active/focus-visible；待完成依赖告警色；↗ 不可跳隐藏', () => {
   expectDecl('[data-region="task-flow"] [data-flow-canvas]', 'isolation: isolate')
-  expectDecl('[data-region="task-flow"] [data-flow-viewport]', 'isolation: isolate')
-  expectDecl('[data-region="task-flow"] [data-flow-lane]', 'z-index: 0')
-  expectDecl('[data-region="task-flow"] [data-flow-axis]', 'z-index: 1')
-  expectDecl('[data-region="task-flow"] [data-flow-backlog]', 'z-index: 1')
+  expectDecl('[data-region="task-flow"] [data-flow-stage-head]', 'z-index: 1')
   expectDecl('[data-region="task-flow"] [data-flow-edges]', 'z-index: 2')
   expectDecl('[data-region="task-flow"] [data-flow-edges]', 'overflow: visible')
   expectDecl('[data-region="task-flow"] [data-flow-edges]', 'pointer-events: none')
   expectDecl('[data-region="task-flow"] [data-flow-node]', 'z-index: 3')
 
-  const edge = '[data-region="task-flow"] [data-flow-edge]'
-  expectDecl(edge, 'stroke-width: 2')
-  expectDecl(edge, 'stroke-opacity: 1')
-  expectDecl(edge, 'opacity: 1')
-  expectDecl('[data-region="task-flow"] [data-flow-edge][data-edge-focus="off"]', 'opacity: 0.2')
-  expectDecl('[data-region="task-flow"] [data-flow-edge][data-edge-focus="off"]', 'stroke-width: 2')
-  expectDecl('[data-region="task-flow"] [data-flow-edge][data-edge-focus="on"]', 'stroke-width: 2.5')
-  expectDecl(
-    '[data-region="task-flow"] [data-flow-edge][data-upstream-done="false"]',
-    'stroke: var(--dsw-alias-label-secondary, currentColor)',
-  )
-  expectDecl(
-    '[data-region="task-flow"] [data-flow-edge][data-upstream-done="false"]',
-    'stroke-dasharray: 6 4',
-  )
-  expectDecl(
-    '[data-region="task-flow"] [data-flow-edge][data-upstream-done="true"]',
-    'stroke: var(--dsw-alias-state-business-primary, currentColor)',
-  )
-  expectDecl(
-    '[data-region="task-flow"] [data-flow-arrow="done"]',
-    'fill: var(--dsw-alias-state-business-primary, currentColor)',
-  )
-  expectDecl(
-    '[data-region="task-flow"] [data-flow-arrow="undone"]',
-    'fill: var(--dsw-alias-label-secondary, currentColor)',
-  )
-  assert.equal(has('[data-region="task-flow"] [data-flow-arrow]'), false, '旧单色箭头规则应删除')
+  // 卡片左侧 3px 状态条五色（neutral 默认 + 4 tone）。
+  const bar = '[data-region="task-flow"] [data-flow-node]::before'
+  expectDecl(bar, 'background: var(--dsw-alias-label-tertiary, currentColor)')
+  for (const [tone, token] of [
+    ['business', '--dsw-alias-state-business-primary'],
+    ['success', '--dsw-alias-state-success-primary'],
+    ['warn', '--dsw-alias-state-warn-primary'],
+    ['danger', '--dsw-alias-state-error-primary'],
+  ] as Array<[string, string]>) {
+    expectDecl(`[data-region="task-flow"] [data-flow-node][data-tone="${tone}"]::before`, `background: var(${token}, currentColor)`)
+  }
 
-  const gap = '[data-region="task-flow"] [data-flow-gap]'
-  expectDecl(gap, 'position: absolute')
-  expectDecl(gap, 'top: 0')
-  expectDecl(gap, 'height: 32px')
-  expectDecl(gap, 'box-sizing: border-box')
-  expectDecl(gap, 'padding: 0 4px')
-  expectDecl(gap, 'border-left: 1px dashed var(--dsw-alias-border-l2, currentColor)')
-  expectDecl(gap, 'border-right: 1px dashed var(--dsw-alias-border-l2, currentColor)')
-  expectDecl(gap, 'background: var(--dsw-alias-bg-layer-2, transparent)')
-  expectDecl(gap, 'color: var(--dsw-alias-label-secondary, inherit)')
-  expectMatch(gap, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
-  expectDecl(gap, 'font-weight: 500')
-  expectMatch(gap, /text-overflow: ellipsis/)
-  expectDecl(gap, 'pointer-events: auto')
+  // 交互三态视觉可分。
+  expectDecl('[data-region="task-flow"] [data-flow-node]:hover', 'background: var(--dsw-alias-interactive-bg-hover, transparent)')
+  expectDecl('[data-region="task-flow"] [data-flow-node]:hover', 'border-color: var(--dsw-alias-border-l3, currentColor)')
+  expectDecl('[data-region="task-flow"] [data-flow-node]:active', 'background: var(--dsw-alias-interactive-bg-active, transparent)')
+  expectDecl('[data-region="task-flow"] [data-flow-node]:focus-visible', 'outline: 2px solid var(--dsw-alias-state-business-primary, currentColor)')
+  expectDecl('[data-region="task-flow"] [data-flow-node]:focus-visible', 'outline-offset: 1px')
+  expectDecl('[data-region="task-flow"] [data-flow-canvas]:focus-visible', 'outline: 2px solid var(--dsw-alias-state-business-primary, currentColor)')
+  expectDecl('[data-region="task-flow"] [data-flow-canvas]:focus-visible', 'outline-offset: -2px')
+
+  // 上游未完成 → 依赖徽标用 warn 色（只在 pending > 0 时）。
+  expectDecl(
+    '[data-region="task-flow"] [data-flow-dep][data-pending]:not([data-pending="0"])',
+    'color: var(--dsw-alias-state-warn-primary, currentColor)',
+  )
+  // 不可跳转的卡片隐藏 ↗（只 visibility，不腾位抖动）。
+  expectDecl(
+    '[data-region="task-flow"] [data-flow-node][data-member-jump="unavailable"] [data-flow-node-jump]',
+    'visibility: hidden',
+  )
+  // 旧时间轴/任务级边选择器不再有规则。
+  for (const retired of ['[data-flow-edge]', '[data-flow-edge][', '[data-flow-gap]', '[data-flow-lane]', '[data-flow-axis]']) {
+    const hit = RULES.some((rule) => rule.selectors.some((sel) => sel.includes(retired)))
+    assert.equal(hit, false, `旧选择器 ${retired} 仍被定义`)
+  }
 })
 
-test('r16 状态胶囊：18 高 / 999 / 11-500 / 5 个 tone 的 10% 底与 40% 边', () => {
-  const status = '[data-region="task-flow"] [data-flow-status]'
+test('r75 状态胶囊：18 高 / 999 / 图标+文案 / 76 上限 / 5 个 tone 的 10% 底与 40% 边', () => {
+  const status = '[data-region="task-flow"] [data-flow-line="meta"] [data-flow-status]'
+  expectDecl(status, 'flex: 0 0 auto')
+  expectDecl(status, 'margin-left: auto')
+  expectDecl(status, 'box-sizing: border-box')
   expectDecl(status, 'height: 18px')
-  expectDecl(status, 'max-width: 48px')
-  expectDecl(status, 'padding: 0 5px')
+  expectDecl(status, 'max-width: 76px')
+  expectDecl(status, 'display: inline-flex')
+  expectDecl(status, 'align-items: center')
+  expectDecl(status, 'gap: 2px')
+  expectDecl(status, 'padding: 0 6px')
+  expectDecl(status, 'overflow: hidden')
   expectDecl(status, 'border-radius: 999px')
+  expectDecl(status, 'white-space: nowrap')
   expectMatch(status, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
   expectDecl(status, 'font-weight: 500')
-  expectDecl(status, 'display: inline-flex')
-  expectDecl(status, 'justify-content: center')
-  expectMatch(status, /text-overflow: ellipsis/)
+  expectDecl('[data-region="task-flow"] [data-flow-status-icon]', 'flex: 0 0 auto')
 
   const tones: Array<[string, string]> = [
     ['business', '--dsw-alias-state-business-primary'],
@@ -545,17 +595,27 @@ test('r16 样式表语法：花括号配对，且新增钩子只定义一次', (
 
   // 同一钩子写两处 = 后一处覆盖前一处，两处漂移时测试看不出来；新钩子必须单点定义
   const unique = [
-    // r70 时间轴新钩子：每条只定义一次
-    '[data-region="task-flow"] [data-flow-lane]',
-    '[data-region="task-flow"] [data-flow-lane-head]',
-    '[data-region="task-flow"] [data-flow-axis]',
-    '[data-region="task-flow"] [data-flow-tick]',
-    '[data-region="task-flow"] [data-flow-tick-line]',
-    '[data-region="task-flow"] [data-flow-backlog]',
-    '[data-region="task-flow"] [data-flow-backlog-head]',
+    // r75 阶段流程新钩子：每条只定义一次
+    '[data-region="task-flow"] [data-flow-canvas]',
+    '[data-region="task-flow"] [data-flow-viewport]',
+    '[data-region="task-flow"] [data-flow-edges]',
+    '[data-region="task-flow"] [data-flow-stage]',
+    '[data-region="task-flow"] [data-flow-stage-head]',
+    '[data-region="task-flow"] [data-flow-stage-badge]',
+    '[data-region="task-flow"] [data-flow-stage-icon]',
+    '[data-region="task-flow"] [data-flow-stage-name]',
+    '[data-region="task-flow"] [data-flow-stage-count]',
+    '[data-region="task-flow"] [data-flow-stage-link]',
+    '[data-region="task-flow"] [data-flow-node]',
+    '[data-region="task-flow"] [data-flow-line="title"]',
+    '[data-region="task-flow"] [data-flow-line="meta"]',
+    '[data-region="task-flow"] [data-flow-node-role]',
+    '[data-region="task-flow"] [data-flow-node-title]',
+    '[data-region="task-flow"] [data-flow-node-jump]',
+    '[data-region="task-flow"] [data-flow-dep]',
     '[data-region="task-flow"] [data-flow-legend]',
-    '[data-region="task-flow"] [data-flow-node-id]',
-    '[data-region="task-flow"] [data-flow-status]',
+    '[data-region="task-flow"] [data-flow-legend] [data-legend-line]',
+    '[data-region="task-flow"] [data-flow-empty]',
     '[data-role-grid] [data-role-task-ref]',
     '[data-role-grid] [data-task-ref-dot]',
     '[data-auto-team-panel] [data-panel-library-bar]',

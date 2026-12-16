@@ -80,6 +80,7 @@ function reactWithHooks(): Record<string, unknown> {
     useRef: (value: unknown) => ({ current: value }),
     useState: (value: unknown) => [value, () => {}],
     useEffect: () => {},
+    useLayoutEffect: () => {},
   }
 }
 
@@ -292,20 +293,17 @@ test('r54 ① 进行中 run：角色卡与流程图节点都能跳（同源判�
   assert.equal(node.type, 'button')
   assert.equal(node.props['data-member-jump'], 'available', '有成员 → 节点可跳')
   assert.equal(node.props['data-member-id'], 'm1')
-  // r70：新画布 aria 与 lane/zone 属性；有 duration.startAt 的节点必须落在时间轴泳道内。
+  // r75：阶段画布无障碍名 + 阶段头；单阶段无连接线，不追加线型说明。
   const canvas = byHook(flowNodes, 'data-flow-canvas')
   assert.ok(canvas, '必须渲染画布 [data-flow-canvas]')
-  assert.equal(
-    canvas.props['aria-label'],
-    '任务流转图，横向时间轴，纵向角色泳道，可拖动平移，方向键移动，R 键重置',
-    'r70 画布无障碍名：时间轴 + 角色泳道 + 键盘操作',
-  )
-  assert.equal(node.props['data-flow-zone'], 'timeline', 'duration.startAt 可用 → 节点进时间轴，不进未开始区')
-  assert.equal(node.props['data-flow-lane-index'], '0', '角色泳道索引来自新布局')
+  assert.equal(canvas.props['aria-label'], '阶段流程，共 1 个阶段、1 个任务，自上而下')
+  assert.equal(canvas.props.role, 'group')
+  assert.equal(node.props['data-flow-stage-index'], '0', '节点所属阶段索引来自新布局')
   assert.equal(node.props['data-flow-row'], '0')
-  const laneHead = byHook(flowNodes, 'data-flow-lane-head')
-  assert.ok(laneHead, '必须渲染泳道头 [data-flow-lane-head]')
-  assert.equal(laneHead.props['aria-label'], '角色泳道 高级全栈工程师，1 个任务')
+  assert.equal(node.props['data-flow-col'], '0')
+  const stageHead = byHook(flowNodes, 'data-flow-stage-head')
+  assert.ok(stageHead, '必须渲染阶段头 [data-flow-stage-head]')
+  assert.equal(stageHead.props['aria-label'], '阶段 01：高级全栈工程师，共 1 个任务')
 
   // 三个入口的判定必须同一结果（不是各写一套）。
   const sources = [
