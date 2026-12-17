@@ -41,9 +41,9 @@ function at(hours: number, minutes = 0): number {
   return new Date(2026, 11, 15, hours, minutes).getTime()
 }
 
-let seq = 0
 function nodeOf(id: string, roleId: string, roleName: string, status: TaskStatus = 'pending'): FlowNodeView {
-  const start = at(9) + (seq += 1) * 60_000
+  // r78：10 卡共用同一时间窗 [9:00,9:01) → 同属一个时间波次，波内按角色首次出现成 5 个角色块。
+  const start = at(9)
   return {
     id,
     title: `任务 ${id}`,
@@ -85,7 +85,7 @@ function sampleFlow(): FlowView {
 
 /* ─────────────────── ① 阶段序与阅读序 ─────────────────── */
 
-test('r52①：阶段自上而下 = 首次出现顺序；阶段/卡片 DOM 顺序与布局展平顺序一致', () => {
+test('r52①：阶段自上而下 = 同一波次内角色首次出现顺序；阶段/卡片 DOM 顺序与布局展平顺序一致', () => {
   const flow = sampleFlow()
   for (const width of [240, 296, 320, 509, 760, 1000]) {
     const layout = flowLayoutOf(flow, width)
@@ -166,33 +166,60 @@ test('r52②：任意面板宽度下，阶段内卡片两两不重叠、尺寸�
 
 /* ─────────────────── ③ 阶段连接线 ─────────────────── */
 
-test('r52③：只画相邻阶段一条居中竖线，两端各留 4px（箭头 8px 不压阶段头），无任务级边', () => {
-  const flow = sampleFlow()
+test('r52③（r78/r80）：相邻波次从源波底中线分叉到目标波每块顶中线、两端各留 4px；同波块间零连线；无任务级边', () => {
+  // 同波 5 个角色块：块与块之间不连线（阅读顺序由纵向布局表达）。
+  const sameWave = sampleFlow()
   for (const width of [240, 296, 320, 509, 760, 1000]) {
-    const layout = flowLayoutOf(flow, width)
-    assert.equal(layout.stageLinks.length, layout.stages.length - 1, '相邻阶段各一条、不跳阶段、不重复')
+    const layout = flowLayoutOf(sameWave, width)
+    assert.equal(layout.stages.length, 5, `w=${width} 同波 5 个角色块`)
+    assert.deepEqual(layout.stageLinks, [], `w=${width} 同波块间零连线`)
+  }
+  // 两波样本：波0[9:00,9:01) = pm+dev×3；波1[10:00,10:01) = qa×2+review×2+ops×2。
+  const t0 = at(9)
+  const t1 = at(10)
+  const twoWave = flowOf(
+    sampleFlow().nodes.map((n, i) => ({
+      ...n,
+      duration: { ...n.duration, startAt: i < 4 ? t0 : t1, endAt: (i < 4 ? t0 : t1) + 60_000 },
+    })),
+  )
+  for (const width of [240, 296, 320, 509, 760, 1000]) {
+    const layout = flowLayoutOf(twoWave, width)
+    assert.deepEqual(layout.stages.map((s) => s.key), ['0:pm', '0:dev', '1:qa', '1:review', '1:ops'], `w=${width}`)
+    // r80：目标波（波1）并排时每块一条入线；退化（stacked）时只连首块。
+    const wave1 = layout.stages.filter((s) => s.key.startsWith('1:'))
+    const wave1Layout = wave1[0]!.waveLayout
+    const expectedTargets = wave1Layout === 'stacked' ? [wave1[0]!] : wave1
+    const expectedCount = wave1Layout === 'parallel' ? 3 : 1
+    assert.equal(expectedTargets.length, expectedCount, `w=${width} 波1 ${wave1Layout} 入线数`)
+    assert.equal(expectedTargets.length, width >= 756 ? 3 : 1, `w=${width} 756 起波1（3 块）可并排`)
+    assert.equal(layout.stageLinks.length, expectedTargets.length, '入线数 = 目标块数（退化仅首块）')
     assert.equal(new Set(layout.stageLinks.map((l) => l.key)).size, layout.stageLinks.length, '连接线 key 唯一')
-    for (const [i, link] of layout.stageLinks.entries()) {
-      const prev = layout.stages[i]!
-      const next = layout.stages[i + 1]!
-      assert.equal(link.fromIndex, i)
-      assert.equal(link.toIndex, i + 1)
+    const wave0 = layout.stages.filter((s) => s.key.startsWith('0:'))
+    const sourceBottom = Math.max(...wave0.map((s) => s.y + s.height))
+    layout.stageLinks.forEach((link, i) => {
+      const prev = layout.stages[link.fromIndex]!
+      const next = layout.stages[link.toIndex]!
+      assert.equal(link.fromWave, 0)
+      assert.equal(link.toWave, 1)
+      assert.equal(link.fromIndex, 1, '锚点代表块 = 波0 最后一块（dev）')
+      assert.equal(link.toIndex, expectedTargets[i]!.index, '按块序依次连到目标块')
+      assert.equal(next.key, expectedTargets[i]!.key)
       assert.equal(link.key, `${prev.key}->${next.key}`)
-      assert.equal(link.upstreamDone, prev.allDone)
+      assert.equal(link.key, `0:dev->${next.key}`)
+      assert.equal(link.upstreamDone, false, '波0 含 running/pending 任务 → 非全完成')
       assert.ok(!/NaN|undefined|Infinity/.test(link.d), `w=${width} d 串非法：${link.d}`)
       const points = link.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
-      assert.equal(points.length, 4, '竖线 = 起止两点（x1 y1 x2 y2）')
-      assert.equal(points[0], layout.width / 2)
-      assert.equal(points[2], layout.width / 2)
-      assert.equal(points[1], prev.y + prev.height + FLOW_CONNECTOR_INSET, '起点：上一阶段底 +4')
-      assert.equal(points[3], next.y - FLOW_CONNECTOR_INSET, '终点：下一阶段顶 −4')
-      assert.equal(next.y - (prev.y + prev.height), FLOW_STAGE_GAP, '阶段间距 28')
+      assert.equal(points.length, 4, '直线 = 起止两点（x1 y1 x2 y2）')
+      assert.equal(points[0], layout.width / 2, '起点 x = 源波底中线')
+      assert.equal(points[2], Math.round((next.x + next.width / 2) * 100) / 100, '终点 x = 目标块顶中线（round2）')
+      assert.equal(points[1], Math.round((sourceBottom + FLOW_CONNECTOR_INSET) * 100) / 100, '起点：源波底 +4')
+      assert.equal(points[3], Math.round((next.y - FLOW_CONNECTOR_INSET) * 100) / 100, '终点：目标块顶 −4')
       const tail = points[3]! - points[1]!
       assert.ok(tail >= FLOW_ARROW_SIZE, `箭杆 ${tail}px 至少容纳 8px 箭头`)
-      assert.equal(tail, FLOW_STAGE_GAP - FLOW_CONNECTOR_INSET * 2)
-      // 箭头尖端落在终点（marker refX=8 / 8×8 userSpaceOnUse），不侵入下一阶段头（阶段头从 next.y 开始）。
-      assert.ok(points[3]! <= next.y, '箭头尖端不进入下一阶段头')
-    }
+      assert.equal(tail, FLOW_STAGE_GAP - FLOW_CONNECTOR_INSET * 2, '波间距 28 − 两端内缩')
+      assert.ok(points[3]! <= next.y, '箭头尖端不进入下一块阶段头')
+    })
   }
   // 单阶段：没有任务级边、没有阶段连接线。
   const single = flowLayoutOf(flowOf([nodeOf('t1', 'pm', '产品经理')]), 296)
@@ -256,7 +283,7 @@ test('r52④：确定性与不改输入——同输入两次 deepEqual；计划/
   assert.deepEqual(a, b)
   assert.deepEqual(flow, snapshot, '布局不得改写输入（含 edges 顺序、column/row）')
 
-  // 打乱阶段内出现顺序：阶段序 = 新首次出现顺序（只依赖输入顺序，不读时间/随机数）。
+  // 同波内打乱出现顺序：块序 = 波内新首次出现顺序（同一波次内只依赖计划顺序）。
   const reordered = flowOf([
     nodeOf('x1', 'ops', '发布'),
     nodeOf('x2', 'dev', '开发'),
@@ -264,7 +291,7 @@ test('r52④：确定性与不改输入——同输入两次 deepEqual；计划/
     nodeOf('x4', 'pm', '产品经理'),
   ])
   const layout = flowLayoutOf(reordered, 296)
-  assert.deepEqual(layout.stages.map((s) => s.key), ['ops', 'dev', 'pm'])
+  assert.deepEqual(layout.stages.map((s) => s.key), ['0:ops', '0:dev', '0:pm'])
   assert.deepEqual(layout.stages.map((s) => s.count), [2, 1, 1])
 })
 
@@ -282,9 +309,9 @@ test('r52⑤：两色区分实/虚线连接线，图例文字给出含义（不�
   const css = flowCss()
   const link = css.match(/\[data-region="task-flow"\] \[data-flow-stage-link\]\s*\{[^}]*\}/)?.[0] ?? ''
   const doneLink = css.match(/\[data-flow-stage-link\]\[data-upstream-done="true"\]\s*\{[^}]*\}/)?.[0] ?? ''
-  assert.match(link, /stroke-dasharray:\s*6 4/, '默认（上一阶段未全完成）虚线')
+  assert.match(link, /stroke-dasharray:\s*6 4/, '默认（上一波次未全完成）虚线')
   assert.match(link, /stroke:\s*var\(--dsw-alias-label-secondary/)
-  assert.match(doneLink, /stroke-dasharray:\s*none/, '上一阶段全完成可升级为实线')
+  assert.match(doneLink, /stroke-dasharray:\s*none/, '上一波次全完成可升级为实线')
   assert.match(doneLink, /stroke:\s*var\(--dsw-alias-state-success-primary/)
   assert.notEqual(link, doneLink, '实/虚线在颜色与线型两处都不同，不只靠颜色')
   // 箭头两色与线同 token。
@@ -294,8 +321,8 @@ test('r52⑤：两色区分实/虚线连接线，图例文字给出含义（不�
   assert.match(css, /\[data-flow-legend\] \[data-legend-line\]\s*\{[^}]*border-top:\s*2px solid var\(--dsw-alias-label-secondary/)
   assert.match(css, /\[data-legend-line="solid"\]\s*\{[^}]*border-top-color:\s*var\(--dsw-alias-state-success-primary/)
   assert.match(css, /\[data-legend-line="dashed"\]\s*\{[^}]*border-top-style:\s*dashed/)
-  assert.match(FLOW_SOURCE, /实线 = 上一阶段全部完成/)
-  assert.match(FLOW_SOURCE, /虚线 = 上一阶段未全部完成/)
+  assert.match(FLOW_SOURCE, /实线 = 上一波次全部完成/)
+  assert.match(FLOW_SOURCE, /虚线 = 上一波次未全部完成/)
   // 依赖徽标：pending>0 用 warn 色 + 数字（↑N）+ title 全文；pending=0 不用警示色。
   assert.match(css, /\[data-flow-dep\]\[data-pending\]:not\(\[data-pending="0"\]\)\s*\{[^}]*color:\s*var\(--dsw-alias-state-warn-primary/)
   assert.match(FLOW_SOURCE, /data-flow-dep[\s\S]{0,200}?data-pending=\{String\(card\.upstreamPending\)\}/)

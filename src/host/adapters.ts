@@ -929,7 +929,14 @@ export function registerHttpRoutes(
           try {
             const body = await readJson(req)
             const result = await route.handle({ method, pathname, url, json: async () => body })
-            reply(200, result ?? {})
+            // r79：结构化错误（`{ error: { code, message } }`）按其 code 给 HTTP 状态码：
+            // NOT_FOUND → 404、BAD_REQUEST → 400；其余（含旧的字符串错误）保持 200。
+            const failure = (result as { error?: unknown } | undefined)?.error
+            const failureCode =
+              failure !== null && typeof failure === 'object' ? (failure as { code?: unknown }).code : undefined
+            if (failureCode === 'NOT_FOUND') reply(404, result ?? {})
+            else if (failureCode === 'BAD_REQUEST') reply(400, result ?? {})
+            else reply(200, result ?? {})
           } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
             ctx.logger?.warn?.(`[auto-team] 面板接口失败：${method} ${pathname} → ${message}`)

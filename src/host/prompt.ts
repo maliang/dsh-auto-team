@@ -54,7 +54,7 @@ export function captainSection(deps: PromptDeps, sessionId: string): string {
     '2. **开关打开 + 改代码**：先 `auto_team_status` 确认 `enabled`，再 `auto_team_plan`（计划落盘后自动派发），再 `auto_team_dispatch`（只做幂等确认）；开关打开时队长不得自己改代码（不得修改任何文件，包括不在 `src/` 下的文件）；受理后本轮立即结束，不等成员。',
     '3. **不组队**：纯问答、用户明确叫停、改文档、跑验证、单纯查证；开关关闭时零 `auto_team_*` 写操作。本段不判断当前会话是否启用，以 `auto_team_status` 的 `enabled` 为准。',
     '4. `auto_team_dispatch` **必须带 plan 返回的 runId**：它同时用于确认「你派的是刚给用户看的那份计划」。缺少 runId 会被直接拒绝——这是「计划早于第一个成员」的机械保证（AC-30），不要试图绕过。',
-    '5. 派发前提醒用户：计划可在面板「计划」页改角色、取消；取消后成员数为 0。派发后同一时刻在跑的任务数受 maxConcurrent 限制（默认 3），超出的会排队等前置任务过门禁。',
+    '5. 派发前提醒用户：任务可在任务卡展开后暂停/跳过/取消或改验收，角色与默认模型在设置页调整；派发后同一时刻在跑的任务数受 maxConcurrent 限制（默认 3），超出的会排队等前置任务过门禁。',
     '6. 成员是**可续聊**的独立 Agent：用 `auto_team_message` 直达消息，中断后用同一 memberId 继续（面板「继续」或 `resume`），不要重新创建同名成员。',
     '7. **完成必须过门禁**：任务从 running 到 done 唯一入口是 `auto_team_receipt`（host 会执行该任务的 acceptance 并记录命令、退出码、输出尾部）。成员口头说「做完了」、你读代码觉得「应该没问题」都不算完成；门禁失败的任务转 rework，其下游保持 blocked，你必须把失败证据发回原成员再改。',
     '8. 团队记忆分公共与项目两轨，都是 md：相关约定优先 `auto_team_memory` 读取，沉淀时才写入。',

@@ -61,24 +61,38 @@ function flowOf(nodes: FlowNodeView[], edges: FlowEdgeView[] = []): FlowView {
   return { nodes, edges, columns: 1, rows: 1 }
 }
 
-/* ─────────────────── ①② 阶段 = 角色分组（首次出现序），与时间无关 ─────────────────── */
+/* ─────────────────── ①② r78 时间波次 + 角色块（波内首次出现序） ─────────────────── */
 
-test('r70①②：两角色两阶段、首次出现顺序；同刻开始不拆阶段，只按阶段内排序', () => {
+test('r70①②（r78）：时间波次内按角色成块、首次出现序；同刻开始同波不拆波；跨波同角色重复成块', () => {
   const flow = flowOf([
     nodeOf('a1', at(0, 9), { roleId: 'pm', roleName: '产品经理' }),
     nodeOf('b1', at(0, 9), { roleId: 'dev', roleName: '开发' }),
     nodeOf('a2', at(0, 11), { roleId: 'pm', roleName: '产品经理' }),
   ])
   const layout = flowLayoutOf(flow, 296)
-  assert.deepEqual(layout.stages.map((s) => s.name), ['产品经理', '开发'])
-  assert.deepEqual(layout.stages.map((s) => s.count), [2, 1])
-  // 同刻开始的两个任务分属不同阶段，互不影响；阶段内各自按开始时间升序。
+  assert.deepEqual(layout.stages.map((s) => s.key), ['0:pm', '0:dev', '1:pm'])
+  assert.deepEqual(layout.stages.map((s) => s.name), ['产品经理', '开发', '产品经理'])
+  assert.deepEqual(layout.stages.map((s) => s.count), [1, 1, 1])
+  // 同刻开始的两个任务同波、分属两个角色块；阶段内各自按开始时间升序。
   const pm = layout.stages[0]!
-  assert.deepEqual(pm.nodes.map((c) => c.node.id), ['a1', 'a2'])
-  assert.deepEqual(layout.stages[1]!.nodes.map((c) => c.node.id), ['b1'])
-  // 阶段块纵向依次排开、不重叠。
   const dev = layout.stages[1]!
+  const pm2 = layout.stages[2]!
+  assert.deepEqual(pm.nodes.map((c) => c.node.id), ['a1'])
+  assert.deepEqual(dev.nodes.map((c) => c.node.id), ['b1'])
+  assert.deepEqual(pm2.nodes.map((c) => c.node.id), ['a2'])
+  // 阶段块纵向依次排开、不重叠；同波 pm/dev 之间无线，dev → 下一波 pm 仅一条线。
   assert.equal(dev.y, pm.y + pm.height + FLOW_STAGE_GAP)
+  assert.equal(pm2.y, dev.y + dev.height + FLOW_STAGE_GAP)
+  assert.deepEqual(layout.stageLinks.map((l) => [l.key, l.fromIndex, l.toIndex]), [['0:dev->1:pm', 1, 2]])
+  // 同角色同波（a2 提前到 9:05，与 a1 重叠）→ 合并为一个阶段头下 2 张卡、无连接线。
+  const merged = flowLayoutOf(flowOf([
+    nodeOf('a1', at(0, 9), { roleId: 'pm', roleName: '产品经理' }),
+    nodeOf('b1', at(0, 9), { roleId: 'dev', roleName: '开发' }),
+    nodeOf('a2', at(0, 9, 5), { roleId: 'pm', roleName: '产品经理' }),
+  ]), 296)
+  assert.deepEqual(merged.stages.map((s) => s.key), ['0:pm', '0:dev'])
+  assert.deepEqual(merged.stages.map((s) => s.count), [2, 1])
+  assert.deepEqual(merged.stageLinks, [])
 })
 
 test('r70③④：同/异开始时间都由阶段内网格 row-major 排；无时间任务排末尾保持计划序（无未开始区）', () => {
@@ -91,16 +105,19 @@ test('r70③④：同/异开始时间都由阶段内网格 row-major 排；无�
   ])
   for (const width of [296, 510, 760]) {
     const layout = flowLayoutOf(flow, width)
-    const stage = layout.stages[0]!
-    // 已计时的在前（startAt 升序，同刻按计划序），无时间的在后（保持 n1、n3 的计划序）。
-    assert.deepEqual(stage.nodes.map((c) => c.node.id), ['n4', 'n5', 'n2', 'n1', 'n3'], `w=${width}`)
-    // 网格 row-major：下标 = row * cols + col，最后一行左对齐。
-    stage.nodes.forEach((card, i) => {
-      assert.equal(card.row, Math.floor(i / stage.cols))
-      assert.equal(card.col, i % stage.cols)
-    })
-    assert.equal(stage.rows, Math.ceil(5 / stage.cols))
-    assert.equal(stage.height, FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + stage.rows * FLOW_CARD_HEIGHT + (stage.rows - 1) * FLOW_CARD_GAP)
+    // r78：9:00 的 n4/n5 同波一块；10:00 的 n2 单独一波（同角色 dev 重复成块）；无时间的 n1/n3 归末尾波。
+    assert.deepEqual(layout.stages.map((s) => s.key), ['0:dev', '1:dev', '2:dev'], `w=${width}`)
+    assert.deepEqual(layout.stages.map((s) => s.count), [2, 1, 2], `w=${width}`)
+    assert.deepEqual(layout.nodes.map((c) => c.node.id), ['n4', 'n5', 'n2', 'n1', 'n3'], `w=${width}`)
+    // 每个阶段块内网格 row-major：下标 = row * cols + col，最后一行左对齐。
+    for (const stage of layout.stages) {
+      stage.nodes.forEach((card, i) => {
+        assert.equal(card.row, Math.floor(i / stage.cols))
+        assert.equal(card.col, i % stage.cols)
+      })
+      assert.equal(stage.rows, Math.ceil(stage.nodes.length / stage.cols))
+      assert.equal(stage.height, FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + stage.rows * FLOW_CARD_HEIGHT + (stage.rows - 1) * FLOW_CARD_GAP)
+    }
     // 没有「未开始区 / 时间轴」：布局对象对新旧消费方只保留 stages/nodes/stageLinks。
     assert.deepEqual(Object.keys(layout).sort(), ['height', 'nodes', 'stageLinks', 'stages', 'width'])
   }
@@ -124,7 +141,7 @@ test('r70⑤：无时间轴、刻度、空档压缩——旧常量与旧字段�
   for (const field of ['axis', 'ticks', 'gaps', 'backlog', 'lanes', 'edges']) {
     assert.equal(field in layout, false, `FlowLayout 不应再有 ${field}`)
   }
-  // 长空白不影响几何：相隔 30 天与相隔 1 分钟的两个任务，布局完全一致（不画时间轴、不压/不拉空档）。
+  // r78：时间只用来划波，不产生时间轴/空档拉伸；重叠→同波无连线、相隔 30 天→两波一条线（两任务不再几何相等）。
   const geomOf = (layout: ReturnType<typeof flowLayoutOf>) => ({
     width: layout.width,
     height: layout.height,
@@ -134,7 +151,14 @@ test('r70⑤：无时间轴、刻度、空档压缩——旧常量与旧字段�
   })
   const near = flowLayoutOf(flowOf([nodeOf('t1', at(0, 9)), nodeOf('t2', at(0, 9, 1))]), 296)
   const far = flowLayoutOf(flowOf([nodeOf('t1', at(0, 9)), nodeOf('t2', at(30, 9))]), 296)
-  assert.deepEqual(geomOf(far), geomOf(near))
+  assert.equal(near.stages.length, 1, '重叠/同时窗 → 同波一块（两卡）')
+  assert.equal(near.stageLinks.length, 0)
+  assert.equal(far.stages.length, 2, '相隔 30 天 → 两波两块（同角色重复）')
+  assert.equal(far.stageLinks.length, 1)
+  assert.notDeepEqual(geomOf(far), geomOf(near))
+  // 不画时间轴、不压/不拉空档：间隔 30 天与 300 天的两任务几何完全一致。
+  const far300 = flowLayoutOf(flowOf([nodeOf('t1', at(0, 9)), nodeOf('t2', at(300, 9))]), 296)
+  assert.deepEqual(geomOf(far300), geomOf(far))
   assert.deepEqual(Object.keys(far).sort(), Object.keys(near).sort())
   // 长任务时长（12 小时）不改变任何几何。
   const longTask = nodeOf('t1', at(0, 9), {
@@ -162,9 +186,15 @@ test('r70⑥：确定性——同输入两次 deepEqual；阶段/节点顺序只
     withoutEdges.stages.map((s) => [s.key, s.y, s.height, s.nodes.map((c) => [c.node.id, c.x, c.y])]),
   )
   assert.deepEqual(withEdges.stageLinks, withoutEdges.stageLinks)
-  // 同开始时刻 → 按计划序稳定；换计划序 → 显示序随之变化。
-  const swapped = flowOf([nodes[0]!, nodes[2]!, nodes[1]!, nodes[3]!])
-  assert.deepEqual(flowLayoutOf(swapped, 320).stages[1]!.nodes.map((c) => c.node.id), ['t3', 't2'])
+  // 同开始时刻 → 按计划序稳定；换计划序 → 同一角色块内显示序随之变化。
+  const tie = flowOf([
+    nodeOf('x1', at(0, 9), { roleId: 'dev' }),
+    nodeOf('x2', at(0, 9), { roleId: 'dev' }),
+  ])
+  assert.deepEqual(flowLayoutOf(tie, 320).stages[0]!.nodes.map((c) => c.node.id), ['x1', 'x2'])
+  const tieSwapped = flowOf([tie.nodes[1]!, tie.nodes[0]!])
+  assert.deepEqual(flowLayoutOf(tieSwapped, 320).stages[0]!.nodes.map((c) => c.node.id), ['x2', 'x1'])
+  assert.deepEqual(withoutEdges.stages.map((s) => s.key), ['0:pm', '0:dev', '1:dev', '2:qa'])
 })
 
 test('r70⑦：空计划合法；单节点几何有限且符合公式', () => {
@@ -267,7 +297,7 @@ test('r70⑩：key 以 roleId 为准——同名不同 roleId 不合并；同 ro
     296,
   )
   assert.equal(layout.stages.length, 2, '同名不同 roleId 是两个阶段')
-  assert.deepEqual(layout.stages.map((s) => s.key), ['fe', 'be'])
+  assert.deepEqual(layout.stages.map((s) => s.key), ['0:fe', '0:be'])
   assert.deepEqual(layout.stages[0]!.nodes.map((c) => c.node.id), ['t1', 't3'])
   assert.equal(layout.stages[0]!.name, '前端', '同 roleId 取组内首节点的 roleName')
   // 两者都缺 → 单阶段「角色未记录」。
@@ -279,7 +309,7 @@ test('r70⑩：key 以 roleId 为准——同名不同 roleId 不合并；同 ro
     296,
   )
   assert.equal(fallback.stages.length, 1)
-  assert.equal(fallback.stages[0]!.key, FLOW_ROLE_FALLBACK)
+  assert.equal(fallback.stages[0]!.key, `0:${FLOW_ROLE_FALLBACK}`)
   assert.equal(fallback.stages[0]!.name, FLOW_ROLE_FALLBACK)
   // 阶段 allDone：只由成员 state==='done' 决定；空角色计划不会误判全完成。
   const allDoneStates: TaskStatus[] = ['done', 'done']

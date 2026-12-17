@@ -4,7 +4,7 @@
 
 Turn the current DeepSeek Harness session into a team lead: the goal becomes a **dependency-aware task graph**, roles **dispatch in parallel** to resumable sub-agents, every completion must pass a **quality gate**, and the whole run stays visible and editable from the composer switch and the right-side panel.
 
-Current version `dsh-auto-team@0.3.2` (`package.json`), compatible with Node `^24.22.3 || >=26.13.1` and DSH `>=0.3.0-rc.2 <0.4.0`; the client runtime requires React 19 (peer `^19.3.1`, supplied by the host); the plugin is confirmed active with its tools available on host `0.3.0-rc.2`.
+Current version `dsh-auto-team@0.3.6` (`package.json`), compatible with Node `^24.22.3 || >=26.13.1` and DSH `>=0.3.0-rc.2 <0.4.0`; the client runtime requires React 19 (peer `^19.3.1`, supplied by the host); the plugin is confirmed active with its tools available on host `0.3.0-rc.2`.
 
 ## Features
 
@@ -178,7 +178,7 @@ Reproduce the whole chain in one line:
 export REPO="$(git rev-parse --show-toplevel)" && cd "$REPO" && pnpm typecheck && pnpm test && pnpm build && node --input-type=module -e "await import('./lib/index.js')" && node --input-type=module -e "await import('./lib/client.js')" && npm pack --dry-run --cache /tmp/npm-pack-cache
 ```
 
-- Baseline (measured 2026-12-17 on this machine, Node `v26.11.1`): `pnpm test` exits 0 with **1900 pass / 0 fail / 2 skipped** (1902 tests in total; the skips are the two optional real-host hooks `R24_REAL_RUN` and `R65_REAL_RUN`, which do not run by default and need no data from the local disk); `npm pack --dry-run` lists 9 files (`package.json`, `LICENSE`, both READMEs, `cordis.patch.yml`, both `lib/` bundles, `locale/en.json`, `locale/zh.json`), with `LICENSE` included automatically by npm.
+- Baseline (measured 2026-12-17 on this machine, Node `v26.11.1`): `pnpm test` exits 0 with **2047 pass / 0 fail / 2 skipped** (2049 tests in total; the skips are the two optional real-host hooks `R24_REAL_RUN` and `R65_REAL_RUN`, which do not run by default and need no data from the local disk); `npm pack --dry-run` lists 9 files (`package.json`, `LICENSE`, both READMEs, `cordis.patch.yml`, both `lib/` bundles, `locale/en.json`, `locale/zh.json`), with `LICENSE` included automatically by npm.
 - Do not bypass: `lib/` must be committed (it is the `pnpm add file:` install source); local imports carry the `.ts` extension; host and client never import each other and only talk over `GET/POST /api/auto-team`; host service access is concentrated in `src/host/adapters.ts`.
 
 ## Documentation

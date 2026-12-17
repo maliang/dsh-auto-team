@@ -66,18 +66,50 @@ export function TasksTab(props: TabProps): React.ReactElement {
   const scroll = useTabScroll('tasks')
   const [expanded, toggleTask, expandTask] = useExpandedTask('tasks')
   const snapshot = props.snapshot
-  // 历史 run 只有宿主下发的详情，没有 members/messages —— 成员导航必须关掉。
-  const historicalRunId =
+  // r79：顶部卡选中是 store 的 `selectedRunId`（null = 跟随最新），r77 的有效选中回落仍由
+  // `activeRunRowsOf` 统一负责（storeSelected 在候选内 → currentRunId 在候选内 → rows[0]）。
+  // 历史 drill-in 的唯一判据仍是 detailRunId：资料库/历史页打开且不在顶部候选/不在候选消失过程中。
+  const requestedRunId =
     props.detailRunId !== null && props.detailRunId !== snapshot?.runId ? props.detailRunId : null
+  const runRows = React.useMemo(
+    () => activeRunRowsOf({ snapshot, selectedRunId: props.selectedRunId }),
+    [snapshot, props.selectedRunId],
+  )
+  const rowIds = React.useMemo(
+    () => (runRows === null ? [] : runRows.rows.map((row) => row.runId)),
+    [runRows],
+  )
+  // r77：记住上一帧的顶部候选。选中的 run 是**刚从顶部候选消失**的 → 下方内容跟随有效选中；
+  // 历史页显式打开的历史 run（挂载时就不在 rows 里）→ 保持 drill-in，不被强切走。
+  const previousRowIdsRef = React.useRef<readonly string[]>([])
+  const vanishedFromTop =
+    requestedRunId !== null &&
+    !rowIds.includes(requestedRunId) &&
+    previousRowIdsRef.current.includes(requestedRunId)
+  const historyDrillIn =
+    requestedRunId !== null && !rowIds.includes(requestedRunId) && !vanishedFromTop
+  const selectedRunId = runRows?.selectedRunId ?? ''
+  // r79（QA 回归修复）：非历史 drill-in 且顶部有效选中（回落后的 runId）≠ 快照 run 时，
+  // 说明切卡请求/快照还在路上 —— 下方必须是加载态，绝不能继续渲染旧快照 A 的内容
+  // （r77 核心不变量：高亮 B 时页面上不得出现 A 的任何内容）。
+  const switchingRun =
+    !historyDrillIn && snapshot !== undefined && selectedRunId !== '' && selectedRunId !== snapshot.runId
+  // r79：只剩「历史 drill-in」一种只读。顶部选中的 run 卡（即使不是最新）由 store 拉它自己的
+  // 快照，`snapshot` 即所选 run 的详情 → 全部可操作；瞬时不一致（快照还没切过来）取快照 run。
+  const historicalRunId = historyDrillIn ? requestedRunId : null
+  // 当前正在操作的 run：历史 drill-in 用 drill-in run，否则用快照 run（= 顶部所选 run）。
+  const viewedRunId = historyDrillIn ? requestedRunId : (snapshot?.runId ?? '')
   const detail = React.useMemo(
     () =>
-      historicalRunId === null
-        ? buildRunDetail({ snapshot: snapshot ?? null })
-        : buildRunDetail(
+      switchingRun
+        ? null
+        : historyDrillIn
+        ? buildRunDetail(
             { snapshot: snapshot ?? null, runDetail: props.detail ?? undefined },
-            historicalRunId,
-          ),
-    [snapshot, props.detail, historicalRunId],
+            requestedRunId,
+          )
+        : buildRunDetail({ snapshot: snapshot ?? null }),
+    [snapshot, props.detail, historyDrillIn, requestedRunId, switchingRun],
   )
   const inflight = useInflight(snapshot)
   // r26：run 头的阶段与卡片/历史行同源。当前 run 优先用宿主下发的 `runCounts`
@@ -98,16 +130,17 @@ export function TasksTab(props: TabProps): React.ReactElement {
     if (detail.runId !== snapshot.runId) return null
     return planGoalOf(snapshot.goal, snapshot.revisions, snapshot.runId)
   }, [historicalRunId, snapshot, detail])
+  // r77：只有「当前要展示的这条 run 的读取失败」才展示错误；切到 B 时不得把 A 的失败带过来。
+  const detailError =
+    historicalRunId !== null &&
+    detail === null &&
+    props.libraryError !== null &&
+    props.detailRunId === historicalRunId
+      ? props.libraryError
+      : null
   // 历史详情读取中（D3）：失败后 libraryError 非空，此时既不是 loading，也不能禁用 run 行，
   // 否则用户会被困在「读不到」的页面里连当前 run 都点不回去。
-  const detailLoading =
-    historicalRunId !== null && detail === null && props.libraryError === null
-  // r18b t2：顶部只放「进行中的 run」行（没有则一条最后 run 的兜底行），
-  // 展示字段与历史列表同一套投影（`runSummaryRowOf`），不再有切换器/返回按钮。
-  const runRows = React.useMemo(
-    () => activeRunRowsOf({ snapshot, selectedRunId: historicalRunId }),
-    [snapshot, historicalRunId],
-  )
+  const detailLoading = historicalRunId !== null && detail === null && detailError === null
   const taskIds = React.useMemo(
     () => (detail === null ? [] : detail.tasks.map((task) => task.id)),
     [detail],
@@ -160,7 +193,8 @@ export function TasksTab(props: TabProps): React.ReactElement {
     taskActionBusyRef.current.add(action.taskId)
     setTaskActionBusyIds(new Set(taskActionBusyRef.current))
     setTaskActionNotice(null)
-    void actFeedback(props.act, action)
+    // r79：任务卡动作显式带「正在查看的 run」= 顶部选中的 run 卡（不是最新 run）。
+    void actFeedback(props.act, action, viewedRunId)
       .then((feedback) => setTaskActionNotice(hintOf(feedback) ?? null))
       .finally(() => {
         taskActionBusyRef.current.delete(action.taskId)
@@ -170,14 +204,31 @@ export function TasksTab(props: TabProps): React.ReactElement {
   // 历史 run 是只读快照：不提供单卡暂停入口（与 onJump 同一纪律）。
   const onTaskAction = historicalRunId === null ? runTaskAction : undefined
 
+  // r79：顶部选中的 run 卡由 store 的 selectRun 负责（快照随之切换，不再 openRun 读资料库）。
+  // 这里只保留 r77 的「历史 drill-in 结束时清掉残留 detail」，以及上一帧顶部候选的记忆。
+  React.useEffect(() => {
+    previousRowIdsRef.current = rowIds
+  }, [rowIds])
+  React.useEffect(() => {
+    if (historyDrillIn) return
+    // 有效选中回到当前快照：清掉仍挂在 store 里的旧选中（例如刚消失的 A）。
+    if (requestedRunId !== null && props.detailRunId !== null && props.detailRunId !== snapshot?.runId) {
+      props.closeRun()
+    }
+  }, [snapshot, historyDrillIn, requestedRunId, props.detailRunId, props.closeRun])
+
   const selectRun = (runId: string): void => {
     if (runId === '') return
-    if (runId === snapshot?.runId) {
-      if (props.detailRunId !== null) props.closeRun()
+    const effective = props.selectedRunId ?? snapshot?.runId ?? null
+    // r77：历史 drill-in 加载失败后点同一张卡 = 用户显式重试；成功展示中重复点击保持无操作。
+    if (historyDrillIn && runId === requestedRunId) {
+      if (detailError !== null) void props.openRun(runId)
       return
     }
-    if (runId === historicalRunId) return
-    void props.openRun(runId)
+    // r79：顶部卡一律走 store.selectRun（含「再点当前卡 = 回到跟随最新」），不再调用 props.openRun。
+    props.selectRun(runId)
+    // 点当前选中的顶部卡且当前刷新出错 → 顺带触发一次重试。
+    if (runId === effective) void props.refresh?.()
   }
 
   const runRowsBar =
@@ -202,10 +253,16 @@ export function TasksTab(props: TabProps): React.ReactElement {
     )
 
   if (detail === null) {
-    const empty = tasksEmptyStateOf({
-      historicalRunId,
-      libraryError: props.libraryError,
-    })
+    const empty = switchingRun
+      ? {
+          title: '正在读取历史 run…',
+          hint: '顶部选中的 run 已切换，正在读取它的快照',
+          next: '读取中，不用重复点击',
+        }
+      : tasksEmptyStateOf({
+          historicalRunId,
+          libraryError: detailError,
+        })
     return (
       <div data-region="tasks-tab" data-tab-scroll="tasks" ref={scroll.ref} onScroll={scroll.onScroll}>
         {runRowsBar}
@@ -219,12 +276,13 @@ export function TasksTab(props: TabProps): React.ReactElement {
       {runRowsBar}
       <RunHeader
         detail={detail}
-        paused={historicalRunId === null ? props.paused : false}
+        paused={historicalRunId === null ? detail.paused === true : false}
         pauseBusy={historicalRunId === null ? props.pauseBusy : undefined}
         inflight={inflight}
         // 历史 run 是只读快照：团队级暂停属于「当前 run」的写操作，绝不能挂在历史详情上
         // （旧实现把 onTogglePause 一并传下去：用户在历史 run 上点「暂停团队」会真的冻结当前团队）。
-        onTogglePause={historicalRunId === null ? props.onTogglePause : undefined}
+        // r79：已关闭的当前 run 同样隐藏暂停/继续（关闭态没有可暂停的团队）。
+        onTogglePause={historicalRunId === null && !closedRun ? props.onTogglePause : undefined}
         plan={planGoal}
         stage={stage}
       />

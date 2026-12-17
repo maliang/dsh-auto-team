@@ -926,6 +926,11 @@ export interface RunDetailView {
   sessionId: string
   project?: string
   planStatus: PlanStatus
+  /**
+   * r79：该 run 自身是否处于暂停态（`plan.status === 'paused'`），与快照 `PanelSnapshot.paused`
+   * 同一判据。可选以兼容旧夹具；新产出必填。RunHeader 的暂停态只看所选 run 的这份字段。
+   */
+  paused?: boolean
   plannedAt?: number
   finishedAt?: number
   /** r21：收口原因（与 `finishedAt` 同时落盘；缺省 = 旧 run 没记录，界面不补猜）。 */
@@ -1550,6 +1555,19 @@ export interface ActResult {
   unchanged?: boolean
   /** r23：`curateMemory` 动作的报告（成功执行与 dry-run 都带）。 */
   curation?: MemoryCurateReport
+}
+
+/**
+ * r79：`POST /api/auto-team/act` 的请求体。
+ *
+ * `runId` 可选（兼容旧调用，缺省 = 该会话最新 run）；run 级动作显式给 runId 时必达目标 run，
+ * 不存在/不属于本会话 → NOT_FOUND，绝不回退；会话级动作忽略 runId。
+ * `runId` 出现时必须是非空字符串（否则 BAD_REQUEST）。
+ */
+export interface ActRequest {
+  sessionId?: string
+  action: PanelAction
+  runId?: string
 }
 
 /* ───────────────────────────────── 通用返回包装 ───────────────────────────────── */

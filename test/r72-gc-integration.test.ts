@@ -167,7 +167,11 @@ async function sinkRun(
   h.store.save(stateOf(runId, finishedAt, status))
   const first = await h.bridge.act(SESSION, { type: 'updateAcceptance', taskId: 't2', acceptance: 'exit 1' })
   if (first.pendingId !== undefined) {
-    const confirmed = await h.bridge.act(SESSION, { type: 'confirmPending', pendingId: first.pendingId })
+    const confirmed = await h.bridge.act(
+      SESSION,
+      { type: 'confirmPending', pendingId: first.pendingId },
+      first.snapshot.runId as string,
+    )
     assert.equal(confirmed.rejected, undefined, `确认 updateAcceptance 不应被拒：${(confirmed.notices ?? []).join('；')}`)
   } else {
     assert.equal(first.rejected, undefined, `updateAcceptance 不应被拒：${(first.notices ?? []).join('；')}`)
@@ -180,7 +184,11 @@ async function sinkRun(
 async function saveStateAgain(h: Harness): Promise<void> {
   const again = await h.bridge.act(SESSION, { type: 'updateAcceptance', taskId: 't2', acceptance: 'exit 2' })
   if (again.pendingId !== undefined) {
-    const confirmed = await h.bridge.act(SESSION, { type: 'confirmPending', pendingId: again.pendingId })
+    const confirmed = await h.bridge.act(
+      SESSION,
+      { type: 'confirmPending', pendingId: again.pendingId },
+      again.snapshot.runId as string,
+    )
     assert.equal(confirmed.rejected, undefined)
   } else {
     assert.equal(again.rejected, undefined)

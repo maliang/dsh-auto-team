@@ -323,7 +323,9 @@ function cardMetaTextOf(run: RunSummary): string {
  *  ② 没有候选时，只显示「最后一个 run」（按同一时间字段取最新的一条）；
  *  ③ `runs` 为空（未启用 / 快照未到）→ 返回 `null`，调用方不渲染这一块。
  *
- * 选中语义：`selected = (source.selectedRunId || currentRunId) === run.runId`。
+ * 选中语义（r77）：有效选中只取**候选内的 run** ——
+ * `storeSelected` 在候选内 → `currentRunId` 在候选内 → `rows[0]`；
+ * `rows[].selected` 与 `selectedRunId` 始终一致，选中项完成后自动回落到默认项。
  * 选中的 run 不在候选里时**不会**被塞进来 —— 这里是「进行中 run 的状态位」，
  * 不是完整切换器；历史 run 仍从历史页进入（见 `HistoryTab`）。
  */
@@ -340,7 +342,6 @@ export function activeRunRowsOf(source: ActiveRunsSource): ActiveRunsView | null
     typeof source.selectedRunId === 'string' && source.selectedRunId.trim() !== ''
       ? source.selectedRunId
       : ''
-  const selectedRunId = storeSelected !== '' ? storeSelected : currentRunId
 
   const ongoing = runs.filter((run) => ongoingCountOf(run) > 0)
   const fallback = ongoing.length === 0
@@ -349,6 +350,14 @@ export function activeRunRowsOf(source: ActiveRunsSource): ActiveRunsView | null
     : [...ongoing].sort(
         (a, b) => (b.plannedAt ?? b.createdAt) - (a.plannedAt ?? a.createdAt),
       )
+  // r77：有效选中必须落在候选行里；选中/默认 run 先完成、顶部只剩别的 run 时回落到默认项。
+  const pickedIds = new Set(picked.map((run) => run.runId))
+  const selectedRunId =
+    storeSelected !== '' && pickedIds.has(storeSelected)
+      ? storeSelected
+      : pickedIds.has(currentRunId)
+        ? currentRunId
+        : picked[0].runId
 
   const rows: ActiveRunRow[] = picked.map((run) => {
     const hasOngoing = ongoingCountOf(run) > 0

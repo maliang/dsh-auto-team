@@ -266,6 +266,8 @@ export function runDetailOf(
     runId: state.plan.runId,
     sessionId: state.plan.sessionId,
     planStatus: state.plan.status,
+    // r79：详情自带暂停态（顶部 run 卡选中非快照 run 时，页头暂停按钮看的是这条 run 自己）。
+    paused: state.plan.status === 'paused',
     plannedAt: state.plannedAt,
     usage: runUsageOf(state.usage),
     duration: runDurationOf(state, at),

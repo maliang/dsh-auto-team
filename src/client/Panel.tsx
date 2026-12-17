@@ -17,7 +17,7 @@ import { useAutoTeamStyle } from './styles.ts'
 import { sessionIdOf, usePanelState } from './state.ts'
 import { panelApi } from './api.ts'
 import { actFeedback, capsuleOf, captainModelLabelOf, hintOf } from './viewmodel.ts'
-import type { ClientAction } from './viewmodel.ts'
+import type { ClientAction, ClientAct } from './viewmodel.ts'
 import { OPEN_PANEL_EVENT, PANEL_CLOSE_EVENT } from './HeaderButton.tsx'
 import { TasksTab } from './tabs/TasksTab.tsx'
 import { HistoryTab } from './tabs/HistoryTab.tsx'
@@ -66,7 +66,8 @@ export type ReadMemoryFn = (track: MemoryTrack, name: string, workspace?: string
 export interface TabProps {
   sessionId: string
   snapshot: PanelSnapshot | undefined
-  act: (action: ClientAction) => Promise<unknown>
+  /** r79：写入口第二参 = 目标 run（顶部选中的 run 卡）；会话级动作由 store 忽略。 */
+  act: ClientAct
   readMemory: ReadMemoryFn
   loadLibrary: (runId?: string) => Promise<void>
   openRun: (runId: string) => Promise<void>
@@ -75,6 +76,12 @@ export interface TabProps {
   libraryError: string | null
   detail: RunDetailView | null
   detailRunId: string | null
+  /** r79：顶部 run 卡选中的 run（null = 跟随最新）；快照 `snapshot` 即该 run 的快照。 */
+  selectedRunId: string | null
+  /** r79：点顶部 run 卡（传 runId；null 或再点当前卡 = 回到跟随最新），同时关闭历史 drill-in。 */
+  selectRun: (runId: string | null) => void
+  /** r79：点当前选中的顶部卡时顺带触发一次刷新（失败重试）。 */
+  refresh?: () => Promise<void>
   /** 暂停态由面板统一派生（暂停影响所有页签，不能只在任务页可见）。 */
   paused: boolean
   pauseBusy: boolean
@@ -110,12 +117,13 @@ export function Panel(props: PanelProps): React.ReactElement {
   const view = usePanelState(sessionId)
   const snapshot: PanelSnapshot | undefined = view.snapshot ?? undefined
   const [tab, setTab] = React.useState<TabKey>('tasks')
-  const [pauseBusy, setPauseBusy] = React.useState(false)
+  // r79：记录**被点的那个 run**，只有当前快照仍是它时按钮才显示 busy（切卡后新卡不被旧请求禁用）。
+  const [pauseBusyRunId, setPauseBusyRunId] = React.useState<string | null>(null)
   const [confirmBusy, setConfirmBusy] = React.useState(false)
   /** 宿主没提供主区入口（或 `main` 槽位对第三方插件不开放）时的降级：面板内联左栏。 */
   const [inlineLibrary, setInlineLibrary] = React.useState(false)
 
-  const act = view.act as (action: ClientAction) => Promise<unknown>
+  const act = view.act as ClientAct
   const error = view.error
 
   const readMemory = React.useCallback<ReadMemoryFn>(
@@ -206,15 +214,21 @@ export function Panel(props: PanelProps): React.ReactElement {
     typeof error === 'string' && error !== '' ? error : (actionError ?? closeFailure)
 
   async function togglePause(): Promise<void> {
-    if (pauseBusy) return
-    setPauseBusy(true)
+    if (pauseBusyRunId !== null) return
+    // r79：目标 run 在请求发出时捕获（顶部当前展示的 run）；中途切卡时 store 的 runId 比对会丢弃写入。
+    const targetRunId = snapshot?.runId
+    setPauseBusyRunId(targetRunId ?? null)
     setActionError(undefined)
     try {
       // 非乐观：不发本地翻转，只发动作；文案/几何等 snapshot.paused 回来再变。
-      const feedback = await actFeedback(act, { type: paused ? 'resumeTeam' : 'pause' } as ClientAction)
+      const feedback = await actFeedback(
+        act,
+        { type: paused ? 'resumeTeam' : 'pause' } as ClientAction,
+        targetRunId,
+      )
       if (!feedback.ok) setActionError(hintOf(feedback) ?? '暂停/继续未生效')
     } finally {
-      setPauseBusy(false)
+      setPauseBusyRunId(null)
     }
   }
 
@@ -227,6 +241,7 @@ export function Panel(props: PanelProps): React.ReactElement {
       const feedback = await actFeedback(
         act,
         { type: action, pendingId } as PanelAction as ClientAction,
+        snapshot?.pendingConfirmation?.runId,
       )
       if (!feedback.ok) setActionError(hintOf(feedback) ?? '确认动作未生效')
     } finally {
@@ -234,8 +249,8 @@ export function Panel(props: PanelProps): React.ReactElement {
     }
   }
 
-  const pending: PendingConfirmationView | undefined =
-    snapshot?.pendingConfirmation ?? view.detail?.pendingConfirmation
+  // r79：历史 drill-in 只读，不弹操作框；顶部 run 的待确认只来自它的快照，确认/拒绝带 pending.runId。
+  const pending: PendingConfirmationView | undefined = snapshot?.pendingConfirmation
 
   const tabProps: TabProps = {
     sessionId,
@@ -249,8 +264,11 @@ export function Panel(props: PanelProps): React.ReactElement {
     libraryError: view.libraryError,
     detail: view.detail,
     detailRunId: view.detailRunId,
+    selectedRunId: view.selectedRunId,
+    selectRun: view.selectRun,
+    refresh: view.refresh,
     paused,
-    pauseBusy,
+    pauseBusy: pauseBusyRunId !== null && snapshot?.runId === pauseBusyRunId,
     onTogglePause: () => void togglePause(),
   }
 

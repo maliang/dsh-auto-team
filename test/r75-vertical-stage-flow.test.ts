@@ -102,17 +102,17 @@ function memberOf(overrides: Partial<MemberView> = {}): MemberView {
 }
 
 /**
- * 三阶段样本：prd-writing[t1 done, t3 done] → dev[t2 running(绑成员), t4 pending] → testing[t5 done]。
+ * 三阶段样本（r78 时间波次）：prd-writing[t1 done, t3 done]@[0,10) → dev[t2 running(绑成员), t4 pending]@[20,30) → testing[t5 done]@[40,50)。
  * 296 宽下几何：y=12/202/392，H=162/162/100，总高 504；连线 d=`M 148 178 L 148 198` / `M 148 368 L 148 388`。
  */
 function demoFlow(): FlowView {
   return flowOf(
     [
-      nodeOf('t1', { roleId: 'prd-writing', roleName: '需求', status: 'done', startAt: 10, title: '写 PRD' }),
-      nodeOf('t2', { roleId: 'dev', roleName: '开发', status: 'running', startAt: 20, ms: 4000, title: '实现布局' }),
-      nodeOf('t3', { roleId: 'prd-writing', roleName: '需求', status: 'done', startAt: 30, title: '补验收标准' }),
-      nodeOf('t4', { roleId: 'dev', roleName: '开发', status: 'pending', startAt: 40, title: '联调' }),
-      nodeOf('t5', { roleId: 'testing', roleName: '测试', status: 'done', startAt: 50, title: '回归' }),
+      nodeOf('t1', { roleId: 'prd-writing', roleName: '需求', status: 'done', startAt: 0, endAt: 10, title: '写 PRD' }),
+      nodeOf('t2', { roleId: 'dev', roleName: '开发', status: 'running', startAt: 20, endAt: 30, title: '实现布局' }),
+      nodeOf('t3', { roleId: 'prd-writing', roleName: '需求', status: 'done', startAt: 0, endAt: 10, title: '补验收标准' }),
+      nodeOf('t4', { roleId: 'dev', roleName: '开发', status: 'pending', startAt: 20, endAt: 30, title: '联调' }),
+      nodeOf('t5', { roleId: 'testing', roleName: '测试', status: 'done', startAt: 40, endAt: 50, title: '回归' }),
     ],
     [
       { from: 't1', to: 't2', upstreamDone: true },
@@ -249,7 +249,7 @@ test('r75 v4 ①：阶段按首次出现顺序自上而下排布，阶段块互�
   const flow = demoFlow()
   const layout = flowLayoutOf(flow, 296)
 
-  assert.deepEqual(layout.stages.map((s) => s.key), ['prd-writing', 'dev', 'testing'])
+  assert.deepEqual(layout.stages.map((s) => s.key), ['0:prd-writing', '1:dev', '2:testing'])
   assert.deepEqual(layout.stages.map((s) => s.displayIndex), ['01', '02', '03'])
   assert.deepEqual(layout.stages.map((s) => s.name), ['需求', '开发', '测试'])
   assert.deepEqual(layout.stages.map((s) => s.index), [0, 1, 2])
@@ -273,7 +273,7 @@ test('r75 v4 ①：阶段按首次出现顺序自上而下排布，阶段块互�
   // 渲染树：阶段 wrapper 的先后 = 布局阶段序；style.top 严格递增且等于布局 y。
   const nodes = renderFlow(flow)
   const wrappers = nodes.filter((n) => typeof n.props['data-flow-stage'] === 'string')
-  assert.deepEqual(wrappers.map((w) => w.props['data-flow-stage']), ['prd-writing', 'dev', 'testing'])
+  assert.deepEqual(wrappers.map((w) => w.props['data-flow-stage']), ['0:prd-writing', '1:dev', '2:testing'])
   wrappers.forEach((w, i) => {
     const stage = layout.stages[i]!
     assert.equal(styleOf(w).left, 12)
@@ -284,20 +284,31 @@ test('r75 v4 ①：阶段按首次出现顺序自上而下排布，阶段块互�
   })
   const tops = wrappers.map((w) => styleOf(w).top as number)
   assert.deepEqual([...tops].sort((a, b) => a - b), tops, 'DOM 中的阶段顺序必须与视觉 top 自上而下顺序一致')
+
+  // r78：同一批任务若按各自开始的零时长时刻分散，则每任务一波 → 同角色重复成块（5 波 5 块）
+  const scattered = flowLayoutOf(flowOf([
+    nodeOf('t1', { roleId: 'prd-writing', roleName: '需求', startAt: 10 }),
+    nodeOf('t2', { roleId: 'dev', roleName: '开发', startAt: 20 }),
+    nodeOf('t3', { roleId: 'prd-writing', roleName: '需求', startAt: 30 }),
+    nodeOf('t4', { roleId: 'dev', roleName: '开发', startAt: 40 }),
+    nodeOf('t5', { roleId: 'testing', roleName: '测试', startAt: 50 }),
+  ]), 296)
+  assert.deepEqual(scattered.stages.map((s) => s.key), ['0:prd-writing', '1:dev', '2:prd-writing', '3:dev', '4:testing'])
+  assert.deepEqual(scattered.stages.map((s) => s.count), [1, 1, 1, 1, 1])
 })
 
 /* ═══════════════════════ ② 同阶段多卡片不重叠 / 换行 ═══════════════════════ */
 
 test('r75 v4 ②：同阶段多卡片在任意宽度两两不重叠、不越阶段块；760 宽三列两行 row-major、末行左对齐', () => {
-  // 单阶段 5 张卡，含乱序开始时间与 1 张无开始时间 → 显示顺序 w1,w4,w2,w0,w3。
+  // 单阶段（同一波次）5 张卡，开始时间重叠、计划顺序打乱 → 显示顺序 w1,w4,w2,w3,w0。
   const flow = flowOf([
-    nodeOf('w0', { roleId: 'implementation', roleName: '实现', status: 'done', startAt: 50 }),
-    nodeOf('w1', { roleId: 'implementation', roleName: '实现', status: 'done', startAt: 10 }),
-    nodeOf('w2', { roleId: 'implementation', roleName: '实现', status: 'running', startAt: 40 }),
-    nodeOf('w3', { roleId: 'implementation', roleName: '实现', status: 'pending' }),
-    nodeOf('w4', { roleId: 'implementation', roleName: '实现', status: 'done', startAt: 20 }),
+    nodeOf('w0', { roleId: 'implementation', roleName: '实现', status: 'done', startAt: 50, endAt: 60 }),
+    nodeOf('w1', { roleId: 'implementation', roleName: '实现', status: 'done', startAt: 10, endAt: 60 }),
+    nodeOf('w2', { roleId: 'implementation', roleName: '实现', status: 'running', startAt: 40, endAt: 60 }),
+    nodeOf('w3', { roleId: 'implementation', roleName: '实现', status: 'pending', startAt: 45, endAt: 60 }),
+    nodeOf('w4', { roleId: 'implementation', roleName: '实现', status: 'done', startAt: 20, endAt: 60 }),
   ])
-  const expectedOrder = ['w1', 'w4', 'w2', 'w0', 'w3']
+  const expectedOrder = ['w1', 'w4', 'w2', 'w3', 'w0']
 
   for (const W of [296, 320, 509, 510, 760, 1000]) {
     const layout = flowLayoutOf(flow, W)
@@ -402,7 +413,7 @@ test('r75 v4 ③：阶段间连接线与箭头路径存在、双色 done/undone�
   const layout = flowLayoutOf(flow, 296)
 
   assert.equal(layout.stageLinks.length, 2)
-  assert.deepEqual(layout.stageLinks.map((l) => l.key), ['prd-writing->dev', 'dev->testing'])
+  assert.deepEqual(layout.stageLinks.map((l) => l.key), ['0:prd-writing->1:dev', '1:dev->2:testing'])
   assert.deepEqual(layout.stageLinks.map((l) => l.d), ['M 148 178 L 148 198', 'M 148 368 L 148 388'])
   assert.deepEqual(layout.stageLinks.map((l) => l.upstreamDone), [true, false])
   assert.deepEqual(layout.stageLinks.map((l) => [l.fromIndex, l.toIndex]), [[0, 1], [1, 2]])
@@ -756,8 +767,8 @@ test('r75 v4 ⑤a：空态只渲染新文案、不渲染画布/图例/连接线�
   // 单阶段（同角色 3 卡，状态混合：done / running / cancelled）
   const singleFlow = flowOf([
     nodeOf('s1', { roleId: 'dev', roleName: '开发', status: 'done', startAt: 10 }),
-    nodeOf('s2', { roleId: 'dev', roleName: '开发', status: 'running', startAt: 20 }),
-    nodeOf('s3', { roleId: 'dev', roleName: '开发', status: 'cancelled', startAt: 30 }),
+    nodeOf('s2', { roleId: 'dev', roleName: '开发', status: 'running', startAt: 10 }),
+    nodeOf('s3', { roleId: 'dev', roleName: '开发', status: 'cancelled', startAt: 10 }),
   ])
   const singleLayout = flowLayoutOf(singleFlow, 296)
   assert.equal(singleLayout.stages.length, 1)
@@ -780,9 +791,9 @@ test('r75 v4 ⑤a：空态只渲染新文案、不渲染画布/图例/连接线�
 test('r75 v4 ⑤b：全取消阶段不算全部完成（连线 undone 虚线）、卡片仍可聚焦可读；多阶段图例在文档流', () => {
   const cancelledFlow = flowOf(
     [
-      nodeOf('c1', { roleId: 'qa', roleName: '测试', status: 'cancelled', startAt: 1 }),
-      nodeOf('c2', { roleId: 'qa', roleName: '测试', status: 'cancelled', startAt: 2 }),
-      nodeOf('c3', { roleId: 'review', roleName: '评审', status: 'cancelled', startAt: 3 }),
+      nodeOf('c1', { roleId: 'qa', roleName: '测试', status: 'cancelled', startAt: 0, endAt: 10 }),
+      nodeOf('c2', { roleId: 'qa', roleName: '测试', status: 'cancelled', startAt: 0, endAt: 10 }),
+      nodeOf('c3', { roleId: 'review', roleName: '评审', status: 'cancelled', startAt: 20, endAt: 30 }),
     ],
   )
   const layout = flowLayoutOf(cancelledFlow, 296)
@@ -817,9 +828,9 @@ test('r75 v4 ⑤b：全取消阶段不算全部完成（连线 undone 虚线）�
   assert.equal(legend.length, 1)
   assert.equal(legend[0]!.type, 'p')
   const legendText = textOf(legend[0]!.props.children)
-  assert.ok(legendText.includes('实线 = 上一阶段全部完成'), '图例缺实线语义')
-  assert.ok(legendText.includes('虚线 = 上一阶段未全部完成'), '图例缺虚线语义')
-  assert.equal(legend[0]!.props.title, '实线 = 上一阶段全部完成；虚线 = 上一阶段未全部完成')
+  assert.ok(legendText.includes('实线 = 上一波次全部完成'), '图例缺实线语义')
+  assert.ok(legendText.includes('虚线 = 上一波次未全部完成'), '图例缺虚线语义')
+  assert.equal(legend[0]!.props.title, '实线 = 上一波次全部完成；虚线 = 上一波次未全部完成')
   const legendLines = elementsOf(legend[0]!.props.children).filter((d) => d.props['data-legend-line'] !== undefined)
   assert.deepEqual(legendLines.map((d) => d.props['data-legend-line']), ['solid', 'dashed'])
   const canvasIndex = multiNodes.findIndex((n) => n.props['data-flow-canvas'] !== undefined)
@@ -832,18 +843,20 @@ test('r75 v4 ⑤c：无开始时间退化——无时间全部排末尾且保持
   const flow = flowOf([
     nodeOf('n1', { roleId: 'dev', roleName: '开发', status: 'pending', title: '先计划' }),
     nodeOf('n2', { roleId: 'dev', roleName: '开发', status: 'pending', title: '后计划' }),
-    nodeOf('n3', { roleId: 'dev', roleName: '开发', status: 'done', startAt: 500, title: '晚开始' }),
-    nodeOf('n4', { roleId: 'dev', roleName: '开发', status: 'done', startAt: 100, title: '早开始' }),
+    nodeOf('n3', { roleId: 'dev', roleName: '开发', status: 'done', startAt: 500, endAt: 700, title: '晚开始' }),
+    nodeOf('n4', { roleId: 'dev', roleName: '开发', status: 'done', startAt: 100, endAt: 600, title: '早开始' }),
     nodeOf('n5', { roleId: 'dev', roleName: '开发', status: 'pending', title: '最后计划' }),
   ])
   const layout = flowLayoutOf(flow, 296)
-  assert.deepEqual(layout.stages.map((s) => s.key), ['dev'])
+  assert.deepEqual(layout.stages.map((s) => s.key), ['0:dev', '1:dev'], '定时成就波0、无时间任务归末尾波1（同角色两块）')
+  assert.deepEqual(layout.stages.map((s) => s.count), [2, 3])
   assert.deepEqual(layout.nodes.map((c) => c.node.id), ['n4', 'n3', 'n1', 'n2', 'n5'], '已计时按 startAt 升序在前；无时间保持计划序排后')
-  assert.deepEqual(layout.nodes.map((c) => c.row), [0, 1, 2, 3, 4])
+  assert.deepEqual(layout.nodes.map((c) => c.row), [0, 1, 0, 1, 2])
   assert.deepEqual(layout.nodes.map((c) => c.col), [0, 0, 0, 0, 0])
-  assert.deepEqual(layout.nodes.map((c) => c.y), [56, 118, 180, 242, 304])
-  assert.equal(layout.height, 12 + 348 + 12)
-  assert.equal(layout.stages[0]!.allDone, false)
+  assert.deepEqual(layout.nodes.map((c) => c.y), [56, 118, 246, 308, 370])
+  assert.equal(layout.height, 438)
+  assert.equal(layout.stages[0]!.allDone, true)
+  assert.equal(layout.stages[1]!.allDone, false)
   for (const card of layout.nodes) {
     assert.ok(Number.isFinite(card.x) && Number.isFinite(card.y) && card.width === 272 && card.height === 56)
   }
@@ -924,11 +937,11 @@ test('r75 v4 ⑥：键盘可达——卡片是原生 button type=button（非 di
   assert.equal(canvas.props.role, 'group')
   assert.equal(
     canvas.props['aria-label'],
-    '阶段流程，共 3 个阶段、5 个任务，自上而下；实线箭头表示上一阶段全部完成，虚线表示未全部完成',
+    '阶段流程，共 3 个阶段、5 个任务，自上而下；实线箭头表示上一波次全部完成，虚线表示未全部完成',
   )
   assert.equal(
     byHook(nodes, 'data-flow-legend')[0]!.props.title,
-    '实线 = 上一阶段全部完成；虚线 = 上一阶段未全部完成',
+    '实线 = 上一波次全部完成；虚线 = 上一波次未全部完成',
   )
 
   // 键盘焦点样式存在：卡片 2px business-primary 描边 + offset 1px；画布 2px 描边且内缩。

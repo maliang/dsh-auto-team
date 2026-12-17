@@ -148,7 +148,10 @@ async function waitForFile(path: string, timeoutMs = 3000): Promise<void> {
 async function actConfirmed(bridge: Bridge, action: PanelAction): Promise<Awaited<ReturnType<Bridge['act']>>> {
   const first = await bridge.act(SESSION, action)
   if (first.pendingId === undefined) return first
-  return bridge.act(SESSION, { type: 'confirmPending', pendingId: first.pendingId })
+  // r79：confirmPending 必须显式带目标 runId（动作自身没有 runId 字段）。
+  const target = first.snapshot.runId
+  assert.ok(target, '待确认记录所在 run 必须能从结果快照读出')
+  return bridge.act(SESSION, { type: 'confirmPending', pendingId: first.pendingId }, target)
 }
 
 test('未启用时除 toggle 与全局配置外全部动作被拒 NOT_ENABLED，快照仍可读', async () => {
@@ -1489,7 +1492,7 @@ test('r13 updateAcceptance 允许：done 改验收 → 确认后重跑门禁，�
   const pendingId = first.pendingId
   assert.ok(pendingId, 'CONFIRM_REQUIRED 必须带 pendingId')
 
-  const result = await bridge.act(SESSION, { type: 'confirmPending', pendingId })
+  const result = await bridge.act(SESSION, { type: 'confirmPending', pendingId }, first.snapshot.runId as string)
   assert.equal(result.rejected, undefined)
   const task = result.snapshot.tasks[0]
   assert.equal(task?.acceptance, 'exit 0', '确认后落新验收命令')
@@ -1799,7 +1802,11 @@ test('r22 记忆落点：同一进程两个会话的终态 run 各自落到 <wor
     // updateAcceptance 不可逆 → 先拿 pendingId 再确认（与 actConfirmed 同一姿势，只是换成各自的会话）。
     const first = await bridge.act(sessionId, { type: 'updateAcceptance', taskId: 't2', acceptance: 'exit 0' })
     assert.equal(typeof first.pendingId, 'string', `${sessionId} 的不可逆动作必须进入确认闸`)
-    const confirmed = await bridge.act(sessionId, { type: 'confirmPending', pendingId: first.pendingId! })
+    const confirmed = await bridge.act(
+      sessionId,
+      { type: 'confirmPending', pendingId: first.pendingId! },
+      first.snapshot.runId as string,
+    )
     assert.equal(confirmed.rejected, undefined, `${sessionId} 的确认不应被拒`)
   }
 

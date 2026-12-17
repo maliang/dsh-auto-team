@@ -196,7 +196,7 @@ test('done 任务改验收后重跑门禁，同样跑在会话工作区', async 
     acceptance: 'pwd > gate-recheck.txt',
   })
   assert.ok(first.pendingId, '改验收是 5 类不可逆动作之一，必须先生成待确认项')
-  const confirmed = await h.bridge.act(SESSION, { type: 'confirmPending', pendingId: first.pendingId })
+  const confirmed = await h.bridge.act(SESSION, { type: 'confirmPending', pendingId: first.pendingId }, first.snapshot.runId as string)
   assert.equal(confirmed.rejected, undefined, `确认后不应被拒：${confirmed.rejected?.message ?? ''}`)
 
   const written = join(h.sessionWs, 'gate-recheck.txt')

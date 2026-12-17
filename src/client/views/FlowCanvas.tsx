@@ -3,9 +3,9 @@
  *
  * 结构：`[data-flow-canvas]`（宽度自适应、横向滚动只在 <240px 时出现）
  *      → `[data-flow-viewport]`（内容层，内联 width/height）
- *        → 阶段连接线 SVG（相邻阶段唯一一条竖线 + 8×8 箭头）
- *        → 阶段块（阶段头：序号/图标/阶段名/×N + 阶段内任务卡按钮）
- *      → `[data-flow-legend]`（画布下方文档流，仅 ≥2 阶段时出现）
+ *        → 阶段连接线 SVG（相邻波次间：源波底中线分叉到目标波每块顶中线 + 8×8 箭头）
+ *        → 阶段块（同波多角色块宽屏并排、窄屏退化竖排；阶段头：序号/图标/阶段名/[同时]/×N + 卡片按钮）
+ *      → `[data-flow-legend]`（画布下方文档流，有连线或同波多块时出现）
  *
  * 几何一律来自纯函数 `flowLayoutOf(flow, width)` —— 组件只量宽度（`clientWidth` /
  * `ResizeObserver`）、渲染、派发点击，不自己投影分组/行/列，也不读 `node.column`。
@@ -95,9 +95,10 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
     )
   }
 
+  const hasConcurrent = layout.stages.some((stage) => stage.waveBlocks > 1)
   const canvasLabel = `阶段流程，共 ${layout.stages.length} 个阶段、${layout.nodes.length} 个任务，自上而下${
-    layout.stageLinks.length > 0 ? '；实线箭头表示上一阶段全部完成，虚线表示未全部完成' : ''
-  }`
+    layout.stageLinks.length > 0 ? '；实线箭头表示上一波次全部完成，虚线表示未全部完成' : ''
+  }${hasConcurrent ? '；并排或标「同时」的阶段块属于同一波次，同时进行' : ''}`
 
   return (
     <section data-region="task-flow" aria-label="阶段流程">
@@ -163,6 +164,7 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
               key={stage.key}
               data-flow-stage={stage.key}
               data-flow-stage-index={String(stage.index)}
+              data-flow-wave-layout={stage.waveLayout}
               style={{
                 left: stage.x,
                 top: stage.y,
@@ -176,7 +178,7 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                 aria-level={3}
                 aria-label={`阶段 ${stage.displayIndex}：${stage.name}，共 ${stage.count} 个任务${
                   stage.allDone ? '，全部完成' : ''
-                }`}
+                }${stage.waveBlocks > 1 ? `，与同波次其他 ${stage.waveBlocks - 1} 块同时进行` : ''}`}
                 style={{ width: stage.headWidth, height: stage.headHeight }}
               >
                 <span data-flow-stage-badge aria-hidden="true">
@@ -201,6 +203,11 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                 <span data-flow-stage-name title={stage.name} aria-hidden="true">
                   {stage.name}
                 </span>
+                {stage.waveLayout === 'stacked' ? (
+                  <span data-flow-stage-concurrent aria-hidden="true">
+                    同时
+                  </span>
+                ) : null}
                 {stage.count > 1 ? (
                   <span data-flow-stage-count aria-hidden="true">
                     {`×${stage.count}`}
@@ -335,15 +342,25 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
           ))}
         </div>
       </div>
-      {layout.stageLinks.length > 0 ? (
+      {layout.stageLinks.length > 0 || hasConcurrent ? (
         <p
           data-flow-legend
-          title="实线 = 上一阶段全部完成；虚线 = 上一阶段未全部完成"
+          title={[
+            ...(layout.stageLinks.length > 0
+              ? ['实线 = 上一波次全部完成', '虚线 = 上一波次未全部完成']
+              : []),
+            ...(hasConcurrent ? ['并排或标「同时」的阶段块 = 同一波次同时进行'] : []),
+          ].join('；')}
         >
-          <span data-legend-line="solid" aria-hidden="true" />
-          {'实线 = 上一阶段全部完成'}
-          <span data-legend-line="dashed" aria-hidden="true" />
-          {'虚线 = 上一阶段未全部完成'}
+          {hasConcurrent ? '并排或标「同时」的阶段块 = 同一波次同时进行' : null}
+          {layout.stageLinks.length > 0
+            ? [
+                <span key="solid" data-legend-line="solid" aria-hidden="true" />,
+                '实线 = 上一波次全部完成',
+                <span key="dashed" data-legend-line="dashed" aria-hidden="true" />,
+                '虚线 = 上一波次未全部完成',
+              ]
+            : null}
         </p>
       ) : null}
     </section>

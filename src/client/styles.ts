@@ -2355,6 +2355,21 @@ export const AUTO_TEAM_CSS = `
   font-weight: 500;
   font-variant-numeric: tabular-nums;
 }
+[data-region="task-flow"] [data-flow-stage-concurrent] {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  border: 1px solid var(--dsw-alias-border-l1, currentColor);
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 600;
+}
 [data-region="task-flow"] [data-flow-node] {
   position: absolute;
   z-index: 3;

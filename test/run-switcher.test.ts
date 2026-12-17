@@ -201,14 +201,18 @@ test('activeRunRowsOf：selected = store 选中的 runId，缺省回落到当前
   assert.equal(current?.selected, false)
 })
 
-test('activeRunRowsOf：选中一条不在这批行里的 run 时，没有行被标成选中', () => {
+test('activeRunRowsOf：选中一条不在这批行里的 run 时，有效选中回落到候选默认项（r77）', () => {
   const view = activeRunRowsOf({
     snapshot: snapshotOf({ runs: [summaryOf('r2', { ongoing: 1 })] }),
     selectedRunId: 'rHistory',
   })
   assert.ok(view)
-  assert.equal(view.selectedRunId, 'rHistory')
-  assert.equal(view.rows.some((row) => row.selected), false, '不把历史 run 硬塞进「进行中」列表')
+  assert.equal(view.selectedRunId, 'r2', 'rows 之外的选中必须回落到候选默认项（currentRunId 在 rows 内）')
+  assert.deepEqual(
+    view.rows.filter((row) => row.selected).map((row) => row.runId),
+    ['r2'],
+    '不把历史 run 硬塞进「进行中」列表，但候选默认项必须被选中',
+  )
 })
 
 test('activeRunRowsOf：快照没有 runId 时用 active 的 run 当当前 run', () => {
@@ -386,11 +390,14 @@ test('RunSwitcher.tsx：run 行钩子齐全，旧卡片/返回按钮/切换器�
   assert.doesNotMatch(source, /小时|分钟/)
 })
 
-test('TasksTab.tsx：顶部渲染 run 行，切历史 run 仍走既有 openRun 路径，不再有 onBack', () => {
+test('TasksTab.tsx：顶部渲染 run 行，顶部选中唯一来源 props.selectedRunId（selectRun），不再有 onBack', () => {
   const source = codeOf('src/client/tabs/TasksTab.tsx')
   assert.match(source, /<RunSwitcher/)
   assert.match(source, /activeRunRowsOf\(\{/)
-  assert.match(source, /selectedRunId: historicalRunId/)
+  // r79：顶部选中唯一来源是 props.selectedRunId（store 的 selectedRunId，null=跟随最新），
+  // 回落由 activeRunRowsOf 负责；detailRunId 只管历史 drill-in，不再充当顶部选中。
+  assert.match(source, /selectedRunId: props\.selectedRunId/)
+  assert.match(source, /props\.selectRun\(/)
   assert.match(source, /props\.openRun/)
   assert.match(source, /selectRun/)
   assert.equal(source.includes('onBack'), false, 'r18b t2 删除了「回到当前 run」按钮')

@@ -1188,15 +1188,15 @@ test('FlowCanvas：r75 竖向阶段流程——阶段头（序号/图标/名称/
   assert.match(code, /data-flow-status/)
   assert.match(code, /data-flow-dep/)
   assert.match(code, /data-flow-node-jump/)
-  // 图例：线型表达「上一阶段是否全部完成」。
+  // 图例：线型表达「上一波次是否全部完成」。
   assert.match(code, /data-flow-legend/)
   assert.match(code, /data-legend-line="solid"/)
   assert.match(code, /data-legend-line="dashed"/)
-  assert.match(code, /实线 = 上一阶段全部完成/)
-  assert.match(code, /虚线 = 上一阶段未全部完成/)
+  assert.match(code, /实线 = 上一波次全部完成/)
+  assert.match(code, /虚线 = 上一波次未全部完成/)
   // 无障碍名 + 稳定 id + 宽度量测。
   assert.match(code, /阶段流程，共 \$\{layout\.stages\.length\} 个阶段、\$\{layout\.nodes\.length\} 个任务，自上而下/)
-  assert.match(code, /实线箭头表示上一阶段全部完成，虚线表示未全部完成/)
+  assert.match(code, /实线箭头表示上一波次全部完成，虚线表示未全部完成/)
   assert.match(code, /useId\(/)
   assert.match(code, /ResizeObserver/)
   assert.match(code, /clientWidth/)

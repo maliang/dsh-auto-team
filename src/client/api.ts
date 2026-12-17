@@ -57,14 +57,22 @@ export interface SkillBodyPayload {
 }
 
 export interface PanelApi {
-  snapshot(sessionId: string): Promise<Result<PanelSnapshot>>
+  /**
+   * r79：`runId` 非空 ⇒ 返回**该 run**的快照（顶部选中的 run 卡）；缺省 = 最新 run（旧语义）。
+   * 目标 run 不属于该会话时宿主返回 404，由 store 的 refresh 降级探测并回落默认。
+   */
+  snapshot(sessionId: string, runId?: string): Promise<Result<PanelSnapshot>>
   /**
    * 发一个面板动作。
    *
    * 注意返回类型是 **Result<ActResult>** 而不是 ActResult：传输层失败（路由未注册 / 宿主没起）
    * 与业务拒绝（`data.rejected`）是两种事，前者必须能被界面说出来，否则按钮看起来「点了没反应」。
    */
-  act(sessionId: string, action: PanelAction): Promise<Result<ActResult>>
+  /**
+   * r79：`runId` 非空 ⇒ 目标 run（run 级动作必须显式带该 runId）；缺省 = 旧语义
+   * （宿主按动作作用域解析：run 级缺省 = 最新 run，会话级忽略）。
+   */
+  act(sessionId: string, action: PanelAction, runId?: string): Promise<Result<ActResult>>
   /** 读记忆正文：编辑已有文件前必须先读，否则保存会把已有内容清空（D7）。 */
   readMemory(
     sessionId: string,
@@ -227,13 +235,19 @@ export function createPanelApi(options: ApiOptions = {}): PanelApi {
   }
 
   return {
-    snapshot(sessionId: string) {
-      return request<PanelSnapshot>(`${BRIDGE_ROUTE}/snapshot?sessionId=${encodeURIComponent(sessionId)}`)
+    snapshot(sessionId: string, runId?: string) {
+      const query = `sessionId=${encodeURIComponent(sessionId)}${
+        runId === undefined || runId === '' ? '' : `&runId=${encodeURIComponent(runId)}`
+      }`
+      return request<PanelSnapshot>(`${BRIDGE_ROUTE}/snapshot?${query}`)
     },
-    act(sessionId: string, action: PanelAction) {
+    act(sessionId: string, action: PanelAction, runId?: string) {
+      // r79：缺省不追加 runId 字段 → 旧调用与旧 fetch 断言字节级兼容。
+      const body: { sessionId: string; action: PanelAction; runId?: string } = { sessionId, action }
+      if (runId !== undefined && runId !== '') body.runId = runId
       return request<ActResult>(`${BRIDGE_ROUTE}/act`, {
         method: 'POST',
-        body: JSON.stringify({ sessionId, action }),
+        body: JSON.stringify(body),
       })
     },
     readMemory(sessionId: string, track: MemoryTrack, name: string, workspace?: string) {

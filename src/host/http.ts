@@ -2,10 +2,17 @@
  * 面板 HTTP 桥（host → client 的唯一通道）。
  *
  * 四条路由（契约与 src/client/api.ts 一一对应，改动必须两边同步）：
- *   GET  /api/auto-team/snapshot?sessionId=...                  → { data: PanelSnapshot }
+ *   GET  /api/auto-team/snapshot?sessionId=...[&runId=...]      → { data: PanelSnapshot }
  *   GET  /api/auto-team/library?sessionId=&runId=               → { data: LibraryView }
  *   GET  /api/auto-team/memory?track=&name=[&sessionId=][&workspace=] → { data: {track,name,body,chars} } | { error }
- *   POST /api/auto-team/act  { sessionId, action }              → { data: ActResult }
+ *   POST /api/auto-team/act  { sessionId?, action, runId? }      → { data: ActResult }
+ *
+ * r79 契约（docs/teamflow/2026-12-17-r79-run-card-operations/01-tech.md §3.2）：
+ *  - `runId` 可选，缺省 = 现有「该会话最新 run」语义；显式 runId 缺失/属于别的会话 →
+ *    GET snapshot 返回 404 + `{ error: { code: 'NOT_FOUND', message } }`（绝不给最新 run 快照冒充）；
+ *    POST act 走业务拒绝 `data.rejected.code = 'NOT_FOUND'`（HTTP 200，与既有业务拒绝一致）。
+ *  - POST act 的 runId 出现时必须是非空字符串，否则 `data.rejected.code = 'BAD_REQUEST'`；
+ *    会话级动作（toggle/saveRole/…）完全忽略 runId；run 级动作的目标解析只在 bridge.resolveActRun 一处。
  *
  * 约定：
  *  - 传输层永远是 200 + `{ data }` 或 `{ error }`；**业务拒绝**放在 `data.rejected` 里（code + 中文原因），
@@ -15,9 +22,9 @@
  *
  * 传输层形状（WebRoute 字段、handler 入参与返回值）由 adapters 归一，本文件只关心「输入是什么、输出是什么」。
  */
-import type { LibraryView, MemoryTrack, PanelAction, PanelSnapshot } from '../shared/types.ts'
+import type { ActRequest, LibraryView, MemoryTrack, PanelAction, PanelSnapshot } from '../shared/types.ts'
 import { BRIDGE_ROUTE } from './config.ts'
-import type { Bridge } from './bridge.ts'
+import { BridgeError, type Bridge } from './bridge.ts'
 import { registerHttpRoutes, type HostContext, type HttpRoute } from './adapters.ts'
 
 export interface HttpDeps {
@@ -39,8 +46,16 @@ export function buildHttpRoutes(deps: HttpDeps): HttpRoute[] {
       async handle(request) {
         const query = parseQuery(request.url)
         const sessionId = query.get('sessionId') ?? deps.defaultSessionId()
-        const snapshot: PanelSnapshot = deps.bridge.snapshot(sessionId)
-        return { data: snapshot }
+        // r79：显式 runId 必须命中目标 run；找不到/不属于本会话 → 404 + { error: { code, message } }，
+        // 绝不回落到最新 run（缺省 runId 时行为与旧版一致）。
+        const runId = query.get('runId')
+        try {
+          const snapshot: PanelSnapshot = runId === undefined ? deps.bridge.snapshot(sessionId) : deps.bridge.snapshot(sessionId, runId)
+          return { data: snapshot }
+        } catch (error) {
+          if (error instanceof BridgeError) return { error: { code: error.code, message: error.message } }
+          throw error
+        }
       },
     },
     {
@@ -86,12 +101,16 @@ export function buildHttpRoutes(deps: HttpDeps): HttpRoute[] {
         } catch {
           return { error: '请求体不是合法 JSON' }
         }
-        const body = payload as { sessionId?: string; action?: PanelAction } | undefined
+        const body = payload as Partial<ActRequest> | undefined
         const sessionId = body?.sessionId ?? deps.defaultSessionId()
         if (!body?.action || typeof body.action.type !== 'string') {
           return { error: '缺少 action' }
         }
-        return { data: await deps.bridge.act(sessionId, body.action) }
+        // r79：body.runId 原样透传给桥（形状校验、动作分类、NOT_FOUND 都在 bridge.act 单点判定）。
+        const hasRunId = body !== null && typeof body === 'object' && Object.prototype.hasOwnProperty.call(body, 'runId')
+        return {
+          data: await deps.bridge.act(sessionId, body.action, hasRunId ? (body as { runId?: string }).runId : undefined),
+        }
       },
     },
   ]

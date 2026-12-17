@@ -254,11 +254,16 @@ function tabProps(overrides: Partial<TabProps> = {}): TabProps {
   } as unknown as TabProps
 }
 
+/** r79：资料库历史 drill-in 的驱动 —— 打开的 run 不在顶部候选里（顶部只剩当前 run），详情只读。 */
+function historyProps(overrides: Partial<TabProps> = {}): TabProps {
+  return tabProps({ snapshot: snapshotOf({ runs: [runSummaryOf()] }), ...overrides })
+}
+
 /* ─────────────────── ① 切到旧 run：members 必须来自该 run 的 detail ─────────────────── */
 
 test('切到旧 run：三个入口都拿到该 run 自己的 detail.members，而不是空数组', () => {
   const detail = oldDetailOf()
-  const found = propsByName(tabProps({ detail, detailRunId: OLD }))
+  const found = propsByName(historyProps({ detail, detailRunId: OLD }))
 
   for (const name of ['RoleGrid', 'TaskOverview', 'FlowCanvas']) {
     const props = found[name]
@@ -274,7 +279,7 @@ test('切到旧 run：三个入口都拿到该 run 自己的 detail.members，�
 })
 
 test('切到旧 run 且还在派发中：closedRun=false，不得显示「该运行已结束」', () => {
-  const found = propsByName(tabProps({ detail: oldDetailOf(), detailRunId: OLD }))
+  const found = propsByName(historyProps({ detail: oldDetailOf(), detailRunId: OLD }))
   for (const name of ['RoleGrid', 'TaskOverview', 'FlowCanvas']) {
     assert.equal(found[name]?.closedRun, false, `${name}.closedRun 必须按该 run 自己的 dispatching 判定`)
   }
@@ -288,7 +293,7 @@ test('旧 run 真收口（terminated + finishedAt）后，closedRun 才变 true'
     finishedAt: AT,
     members: [],
   })
-  const found = propsByName(tabProps({ detail, detailRunId: OLD }))
+  const found = propsByName(historyProps({ detail, detailRunId: OLD }))
   for (const name of ['RoleGrid', 'TaskOverview', 'FlowCanvas']) {
     assert.equal(found[name]?.closedRun, true, `${name}.closedRun`)
   }
@@ -330,7 +335,7 @@ test('旧 run 未收口但没有成员：原因落回「未派发」，不得伪
   assert.notEqual(task.reason, MEMBER_JUMP_CLOSED_RUN_REASON)
 
   // 接线口径：detail 没给 members 时，三入口拿到的是 []（而不是快照里别人的成员）。
-  const found = propsByName(tabProps({ detail: oldDetailOf({ members: undefined }), detailRunId: OLD }))
+  const found = propsByName(historyProps({ detail: oldDetailOf({ members: undefined }), detailRunId: OLD }))
   for (const name of ['RoleGrid', 'TaskOverview', 'FlowCanvas']) {
     assert.deepEqual(found[name]?.members, [], `${name}.members 不得借用当前 run 的成员`)
     assert.equal(found[name]?.closedRun, false, `${name}.closedRun`)
@@ -361,7 +366,19 @@ test('当前 run（detailRunId=null）仍取快照 members，且未收口', () =
 /* ─────────── ④ 切换入口本身在：两个 run 都列在 run 行里，并选中旧 run ─────────── */
 
 test('切到旧 run 时，run 行同时列出当前 run 与旧 run，并选中旧 run', () => {
-  const found = propsByName(tabProps({ detail: oldDetailOf(), detailRunId: OLD }))
+  // r79：顶部选中旧 run 走 store 选中 + 该 run 自己的快照（snapshot.runId=OLD、selectedRunId=OLD），
+  // 不再是 r77 那样把旧 run 当资料库 drill-in（detailRunId=OLD）只读打开。
+  const found = propsByName(
+    tabProps({
+      snapshot: snapshotOf({
+        runId: OLD,
+        runs: [runSummaryOf(), runSummaryOf({ runId: OLD, createdAt: AT - 60_000, plannedAt: AT - 60_000 })],
+      }),
+      selectedRunId: OLD,
+      detail: null,
+      detailRunId: null,
+    }),
+  )
   const switcher = found.RunSwitcher
   assert.ok(switcher, 'RunSwitcher 没有渲染')
   const view = switcher.view as { rows: { runId: string }[]; selectedRunId?: string }
@@ -371,19 +388,21 @@ test('切到旧 run 时，run 行同时列出当前 run 与旧 run，并选中�
     '两条进行中的 run 都应出现在 run 行里',
   )
   assert.equal(view.selectedRunId, OLD)
+  assert.equal(typeof found.RunHeader.onTogglePause, 'function', '顶部选中的旧 run 可操作（暂停团队入口在）')
 })
 
 /* ───────────── ④ 历史 run 只读：团队级暂停不能挂到历史详情上 ───────────── */
 
 test('历史 run 是只读快照：不渲染团队暂停按钮，也不继承当前团队的暂停态', () => {
-  const current = propsByName(tabProps({ paused: true, pauseBusy: true }))
+  // r79：当前 run 的 paused 取自它自己的快照（buildRunDetail 的 paused 投影），不再看 TabProps 的 paused 布尔。
+  const current = propsByName(tabProps({ snapshot: snapshotOf({ paused: true }), paused: true, pauseBusy: true }))
   assert.ok(current.RunHeader, '当前 run 必须渲染 RunHeader')
   assert.equal(typeof current.RunHeader.onTogglePause, 'function', '当前 run 的页头要有团队暂停入口')
   assert.equal(current.RunHeader.paused, true, '当前 run 如实显示团队暂停态')
   assert.equal(current.RunHeader.pauseBusy, true, '暂停在飞时把 busy 透传下去（按钮要禁用）')
 
   const historical = propsByName(
-    tabProps({ paused: true, pauseBusy: true, detail: oldDetailOf(), detailRunId: OLD }),
+    historyProps({ paused: true, pauseBusy: true, detail: oldDetailOf(), detailRunId: OLD }),
   )
   assert.ok(historical.RunHeader, '历史 run 也要渲染 RunHeader（只是只读）')
   assert.equal(historical.RunHeader.onTogglePause, undefined, '历史 run 不得出现团队暂停按钮')

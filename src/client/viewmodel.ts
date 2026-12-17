@@ -591,6 +591,12 @@ export type ClientAction =
   | { type: 'setTaskRole'; taskId: string; roleId: string }
   | { type: 'receipt'; taskId: string; note?: string; plainSummary?: string }
 
+/**
+ * r79：客户端唯一写入口的签名。第二个参数是**目标 run**（顶部选中的 run 卡 / 历史 drill-in）。
+ * 目前只有 `actFeedback` 的 `runId` 会被显式传下去；会话级动作由 store 忽略该值。
+ */
+export type ClientAct = (action: ClientAction, runId?: string) => Promise<unknown>
+
 /** 一次动作的结果摘要（只给界面用：成功/拒绝/传输失败三种都要有话可说）。 */
 export interface ActFeedback {
   ok: boolean
@@ -699,11 +705,13 @@ export async function applySkillMutation(
  * 这正是本项目历史上「点了没反应」那一族 bug 的成因之一，所以在客户端唯一入口处兜住。
  */
 export async function actFeedback<A>(
-  act: (action: A) => Promise<unknown>,
+  act: (action: A, runId?: string) => Promise<unknown>,
   action: A,
+  /** r79：显式目标 run（任务卡动作 / 暂停 / 确认闸）；不传 = 旧调用兼容。 */
+  runId?: string,
 ): Promise<ActFeedback> {
   try {
-    return feedbackOf(await act(action))
+    return feedbackOf(await act(action, runId))
   } catch (err) {
     return { ok: false, message: err instanceof Error ? err.message : String(err), notices: [] }
   }
@@ -2871,6 +2879,10 @@ export const FLOW_PADDING = 12
 export const FLOW_MIN_WIDTH = 240
 /** r75：单张卡片最小宽（px），决定阶段内列数。 */
 export const FLOW_CARD_MIN_WIDTH = 240
+/** r80：同一波次并排时单个角色块最小宽（px）；低于此宽度该波退化为竖向堆叠。 */
+export const FLOW_STAGE_PARALLEL_MIN = 240
+/** r80：同一波次内并排角色块之间的水平间距（px）；与卡片 gap 同值但语义独立。 */
+export const FLOW_WAVE_BLOCK_GAP = 6
 /** r75：同阶段卡片行/列间距（px）。 */
 export const FLOW_CARD_GAP = 6
 /** r75：任务卡高（px，定值）。 */
@@ -3031,6 +3043,9 @@ export interface FlowCardView {
   upstreamPending: number
 }
 
+/** r80 波次布局形态：single=单块，parallel=同一 y 横向并排，stacked=宽度不足退化的竖向堆叠。 */
+export type FlowWaveLayoutKind = 'single' | 'parallel' | 'stacked'
+
 /** r75：一个阶段 = 一个角色键（`roleId ?? roleName ?? 兜底`）的分组几何。 */
 export interface FlowStageView {
   key: string
@@ -3052,12 +3067,22 @@ export interface FlowStageView {
   rows: number
   /** 显示顺序（row-major）：已计时的按开始时间升序在前、无时间按计划序在后。 */
   nodes: FlowCardView[]
+  /** r80：本块所属波次的角色块总数 m（single=1）。 */
+  waveBlocks: number
+  /** r80：本波次布局形态。 */
+  waveLayout: FlowWaveLayoutKind
 }
 
-/** r75：相邻阶段间的一条连接线（`d` 为竖直直线；`upstreamDone` = 上一阶段全部完成）。 */
+/** r80：相邻波次间的一条连接线（从源波底中线到目标块顶中线的直线；stacked 目标仅首块有入线）。 */
 export interface FlowStageLinkView {
   key: string
+  /** r80：源波次序号（0 起）。 */
+  fromWave: number
+  /** r80：目标波次序号（= fromWave + 1）。 */
+  toWave: number
+  /** 源波最后一块的 stage.index（锚点代表块；几何起点是源波底中线 W/2）。 */
   fromIndex: number
+  /** 目标块 stage.index（目标波 parallel 时每块一条；stacked 时仅该波首块）。 */
   toIndex: number
   d: string
   upstreamDone: boolean
@@ -3107,9 +3132,20 @@ interface FlowGroupEntry {
   endAt: number
 }
 
-interface FlowGroup {
-  key: string
+interface FlowWave {
   entries: FlowGroupEntry[]
+  start: number
+  end: number
+  untimed: boolean
+}
+
+/** r80：一个波次的布局计划（波高、波底与块序），供跨波连线与总高计算使用。 */
+interface FlowWavePlan {
+  layout: FlowWaveLayoutKind
+  y: number
+  height: number
+  bottom: number
+  blocks: number[]
 }
 
 /** r75：布局输入宽度归一化 —— 非有限回退最小宽；小于最小宽时按最小宽画（画布横向滚动）。 */
@@ -3119,16 +3155,24 @@ function flowLayoutWidthOf(width: number): number {
 }
 
 /**
- * 流转图布局（r75 竖向阶段流程 —— 唯一派生点）。
+ * 流转图布局（r75 竖向阶段流程 → r78 时间波次 + 角色块 —— 唯一派生点）。
  *
- * - 阶段：按 `roleId ?? roleName ?? FLOW_ROLE_FALLBACK` 分组，**首次出现顺序**自上而下；
- *   阶段名取组内首节点（roleName → roleId → 兜底），图标查 `flowStageIconOf`。
- * - 阶段内：显示顺序 `(hasStart?0:1, startAt, endAt, planIndex)` 升序；`cols` 由画布宽 W
- *   决定（`floor((C+6)/246)`，C = W−24），row-major 放进网格，最后一行左对齐。
- *   无时间任务排在已计时之后、保持计划序；不设 backlog、不画时间轴/刻度/空白压缩。
- * - 阶段块：高 = 36+8+rows×56+(rows−1)×6；y0 = 12，后续 = 上一阶段 y + H + 28。
- *   阶段间只画相邻连接线：x 恒为 W/2，从上一阶段底 +4 到下一阶段顶 −4；
- *   `upstreamDone` = 上一阶段全部成员 `status === 'done'`。
+ * - 波次（r78）：任务时间视为半开区间 `[startAt, endAt)`，按重叠连通分量划波；先后脚分波，
+ *   零时长落在正时长波内部并入、落上边界归下一波，同刻零时长簇为即时波次；`startAt` 非有限数
+ *   的任务合并为末尾「时间待定」波次。波次只决定分组顺序，不进 UI/几何。
+ * - 阶段块（r78）：波内按 `roleId ?? roleName ?? FLOW_ROLE_FALLBACK` 归角色块，块序 = 本波内
+ *   首次出现的计划序；同角色跨波各自成块，`stage.key = `${waveIndex}:${roleKey}`` 全局唯一。
+ *   阶段名取块内首节点（roleName → roleId → 兜底），图标查 `flowStageIconOf`。
+ * - 阶段内：显示顺序 `(hasStart?0:1, startAt, endAt, planIndex)` 升序；`cols` 按块宽决定
+ *   （`floor((blockW+6)/246)`，并排时 blockW 为均分块宽、退化/单块为 C = W−24），row-major
+ *   放进网格，最后一行左对齐。无时间任务排在已计时之后、保持计划序；不设 backlog、不画时间轴/刻度/空白压缩。
+ * - 阶段块（r80）：同波 m 块；m>1 且 C ≥ m×240+(m−1)×6 时同 y 并排（块宽均分、间距 6），
+ *   否则该波退化为全宽竖向堆叠（x=12、y 逐块 +H+28）；m=1 为 single 且几何与 r78 逐值一致。
+ *   块高 = 36+8+rows×56+(rows−1)×6；波高 = 并排 max(H) / 堆叠 ΣH+28(m−1) / 单块 H；
+ *   下一波 y = 波底 + 28；总高 = 末波底 + 12。
+ * - 连接线（r80）：相邻波次之间从源波底中线 `(W/2, 波底+4)` 分叉到目标波每块顶中线
+ *   `(块中心, 块顶−4)`；目标波为 stacked 时只连首块；同波块间零连线。
+ *   `upstreamDone` = 上一波次全部成员 `status === 'done'`（取整波，不取源块 allDone）。
  * - 依赖：任务级边不再画线，`upstream/upstreamPending` 按 `flow.edges` 顺序计数
  *   （自环/悬空边忽略；跨阶段依赖不改阶段顺序）。
  * - 空计划：`{ width: W, height: 0, nodes: [], stages: [], stageLinks: [] }`。
@@ -3138,8 +3182,6 @@ function flowLayoutWidthOf(width: number): number {
 export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
   const W = flowLayoutWidthOf(width)
   const C = W - FLOW_PADDING * 2
-  const cols = Math.max(1, Math.floor((C + FLOW_CARD_GAP) / (FLOW_CARD_MIN_WIDTH + FLOW_CARD_GAP)))
-  const cardW = round2((C - (cols - 1) * FLOW_CARD_GAP) / cols)
 
   // 0. 空计划：高 0、宽取归一化后的 W。
   if (flow.nodes.length === 0) {
@@ -3162,120 +3204,204 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
     if (edge.upstreamDone === false) entry.pending += 1
   }
 
-  // 2. 分组：key = roleId ?? roleName ?? 兜底；首次出现顺序。
-  const groups: FlowGroup[] = []
-  const groupByKey = new Map<string, FlowGroup>()
+  // 2. r78 第一步：时间波次（重叠连通分量；无时间任务末尾一波）。
+  const timed: FlowGroupEntry[] = []
+  const untimed: FlowGroupEntry[] = []
   for (let planIndex = 0; planIndex < flow.nodes.length; planIndex += 1) {
     const node = flow.nodes[planIndex]!
-    const key = node.roleId ?? node.roleName ?? FLOW_ROLE_FALLBACK
-    let group = groupByKey.get(key)
-    if (group === undefined) {
-      group = { key, entries: [] }
-      groupByKey.set(key, group)
-      groups.push(group)
-    }
     const startAt = flowStartOf(node)
-    group.entries.push({
+    const entry: FlowGroupEntry = {
       node,
       planIndex,
       startAt,
       endAt: startAt === null ? 0 : flowEndOf(node, startAt),
-    })
+    }
+    if (startAt === null) untimed.push(entry)
+    else timed.push(entry)
+  }
+  timed.sort((a, b) =>
+    a.startAt! - b.startAt! || a.endAt - b.endAt || a.planIndex - b.planIndex,
+  )
+  const waves: FlowWave[] = []
+  for (const entry of timed) {
+    const cur = waves[waves.length - 1]
+    const joins =
+      cur !== undefined &&
+      !cur.untimed &&
+      (entry.startAt! < cur.end || (entry.startAt! === cur.end && cur.start === cur.end))
+    if (!joins) {
+      waves.push({ entries: [entry], start: entry.startAt!, end: entry.endAt, untimed: false })
+    } else {
+      cur.entries.push(entry)
+      cur.end = Math.max(cur.end, entry.endAt)
+    }
+  }
+  if (untimed.length > 0) {
+    waves.push({ entries: untimed, start: 0, end: 0, untimed: true })
   }
 
-  // 3. 阶段内排序 + 逐阶段几何（自上而下堆叠）。
+  // 3. r78 第二步（r80 扩展）：波内按角色归块（块序 = 本波首次出现的计划序）+ 块内排序；
+  //    r80：先按本波块数 m 与内容宽 C 决定 single/parallel/stacked，再逐块算几何与块内网格。
   const stages: FlowStageView[] = []
+  const wavePlans: FlowWavePlan[] = []
   let cursorY = FLOW_PADDING
-  for (let index = 0; index < groups.length; index += 1) {
-    const group = groups[index]!
-    group.entries.sort((a, b) => {
-      const aHas = a.startAt !== null
-      const bHas = b.startAt !== null
-      if (aHas !== bHas) return aHas ? -1 : 1
-      if (aHas && bHas) {
-        if (a.startAt! !== b.startAt!) return a.startAt! - b.startAt!
-        if (a.endAt !== b.endAt) return a.endAt - b.endAt
-      }
-      return a.planIndex - b.planIndex
-    })
-    const n = group.entries.length
-    const rows = Math.max(1, Math.ceil(n / cols))
-    const height =
-      FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + rows * FLOW_CARD_HEIGHT + (rows - 1) * FLOW_CARD_GAP
-    const y = round2(cursorY)
-    const first = group.entries[0]!.node
-    const roleId = first.roleId
-    const stage: FlowStageView = {
-      key: group.key,
-      index,
-      displayIndex: String(index + 1).padStart(2, '0'),
-      ...(roleId === undefined ? {} : { roleId }),
-      name: flowRoleNameOf(first),
-      icon: flowStageIconOf(roleId, group.key),
-      count: n,
-      allDone: group.entries.every((entry) => entry.node.status === 'done'),
-      x: FLOW_PADDING,
-      y,
-      width: C,
-      height,
-      headWidth: C,
-      headHeight: FLOW_STAGE_HEAD_HEIGHT,
-      cols,
-      rows,
-      nodes: [],
+  for (let waveIndex = 0; waveIndex < waves.length; waveIndex += 1) {
+    const wave = waves[waveIndex]!
+    const byRole = new Map<string, FlowGroupEntry[]>()
+    for (const entry of wave.entries.slice().sort((a, b) => a.planIndex - b.planIndex)) {
+      const roleKey = entry.node.roleId ?? entry.node.roleName ?? FLOW_ROLE_FALLBACK
+      const list = byRole.get(roleKey)
+      if (list === undefined) byRole.set(roleKey, [entry])
+      else list.push(entry)
     }
-    for (let k = 0; k < group.entries.length; k += 1) {
-      const entry = group.entries[k]!
-      const row = Math.floor(k / cols)
-      const col = k % cols
-      const x = round2(FLOW_PADDING + col * (cardW + FLOW_CARD_GAP))
-      const cardY = round2(
-        y + FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + row * (FLOW_CARD_HEIGHT + FLOW_CARD_GAP),
-      )
-      const upstream = upstreamOf.get(entry.node.id)
-      stage.nodes.push({
-        node: entry.node,
-        cell: flowNodeViewOf(entry.node),
-        stageKey: group.key,
-        stageIndex: index,
-        row,
-        col,
-        x,
-        y: cardY,
-        width: cardW,
-        height: FLOW_CARD_HEIGHT,
-        upstream: upstream === undefined ? [] : [...upstream.ids],
-        upstreamPending: upstream === undefined ? 0 : upstream.pending,
+    const blocks: Array<{ roleKey: string; entries: FlowGroupEntry[] }> = []
+    for (const [roleKey, entries] of byRole) {
+      entries.sort((a, b) => {
+        const aHas = a.startAt !== null
+        const bHas = b.startAt !== null
+        if (aHas !== bHas) return aHas ? -1 : 1
+        if (aHas && bHas) {
+          if (a.startAt! !== b.startAt!) return a.startAt! - b.startAt!
+          if (a.endAt !== b.endAt) return a.endAt - b.endAt
+        }
+        return a.planIndex - b.planIndex
       })
+      blocks.push({ roleKey, entries })
     }
-    stages.push(stage)
-    cursorY = cursorY + height + FLOW_STAGE_GAP
+    const m = blocks.length
+    const parallel =
+      m > 1 && C >= m * FLOW_STAGE_PARALLEL_MIN + (m - 1) * FLOW_WAVE_BLOCK_GAP
+    const layout: FlowWaveLayoutKind = m === 1 ? 'single' : parallel ? 'parallel' : 'stacked'
+    const blockW =
+      layout === 'parallel'
+        ? round2((C - (m - 1) * FLOW_WAVE_BLOCK_GAP) / m)
+        : C
+    const blockCols = Math.max(
+      1,
+      Math.floor((blockW + FLOW_CARD_GAP) / (FLOW_CARD_MIN_WIDTH + FLOW_CARD_GAP)),
+    )
+    const cardW = round2((blockW - (blockCols - 1) * FLOW_CARD_GAP) / blockCols)
+    const waveY = round2(cursorY)
+    let stackY = waveY
+    const heights: number[] = []
+    const blockIndices: number[] = []
+    for (let j = 0; j < m; j += 1) {
+      const { roleKey, entries } = blocks[j]!
+      const index = stages.length
+      const key = `${waveIndex}:${roleKey}`
+      const n = entries.length
+      const rows = Math.max(1, Math.ceil(n / blockCols))
+      const height =
+        FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + rows * FLOW_CARD_HEIGHT + (rows - 1) * FLOW_CARD_GAP
+      const x =
+        layout === 'parallel'
+          ? round2(FLOW_PADDING + j * (blockW + FLOW_WAVE_BLOCK_GAP))
+          : FLOW_PADDING
+      const y = layout === 'parallel' || m === 1 ? waveY : round2(stackY)
+      const first = entries[0]!.node
+      const roleId = first.roleId
+      const stage: FlowStageView = {
+        key,
+        index,
+        displayIndex: String(index + 1).padStart(2, '0'),
+        ...(roleId === undefined ? {} : { roleId }),
+        name: flowRoleNameOf(first),
+        icon: flowStageIconOf(roleId, roleKey),
+        count: n,
+        allDone: entries.every((entry) => entry.node.status === 'done'),
+        x,
+        y,
+        width: blockW,
+        height,
+        headWidth: blockW,
+        headHeight: FLOW_STAGE_HEAD_HEIGHT,
+        cols: blockCols,
+        rows,
+        nodes: [],
+        waveBlocks: m,
+        waveLayout: layout,
+      }
+      for (let k = 0; k < entries.length; k += 1) {
+        const entry = entries[k]!
+        const row = Math.floor(k / blockCols)
+        const col = k % blockCols
+        const cardX = round2(x + col * (cardW + FLOW_CARD_GAP))
+        const cardY = round2(
+          y + FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + row * (FLOW_CARD_HEIGHT + FLOW_CARD_GAP),
+        )
+        const upstream = upstreamOf.get(entry.node.id)
+        stage.nodes.push({
+          node: entry.node,
+          cell: flowNodeViewOf(entry.node),
+          stageKey: key,
+          stageIndex: index,
+          row,
+          col,
+          x: cardX,
+          y: cardY,
+          width: cardW,
+          height: FLOW_CARD_HEIGHT,
+          upstream: upstream === undefined ? [] : [...upstream.ids],
+          upstreamPending: upstream === undefined ? 0 : upstream.pending,
+        })
+      }
+      stages.push(stage)
+      blockIndices.push(index)
+      heights.push(height)
+      if (layout === 'stacked') stackY = stackY + height + FLOW_STAGE_GAP
+    }
+    const waveH =
+      layout === 'single'
+        ? heights[0]!
+        : layout === 'parallel'
+          ? Math.max(...heights)
+          : heights.reduce((sum, h) => sum + h, 0) + (m - 1) * FLOW_STAGE_GAP
+    wavePlans.push({
+      layout,
+      y: waveY,
+      height: round2(waveH),
+      bottom: round2(waveY + waveH),
+      blocks: blockIndices,
+    })
+    cursorY = round2(waveY + waveH + FLOW_STAGE_GAP)
   }
 
-  // 4. 阶段间连接线：仅相邻阶段 i → i+1，x 恒为画布水平中线。
+  // 4. 连接线（r80）：相邻波次之间，从源波底中线分叉到目标波每块顶中线；
+  //    stacked 目标只连首块（同波块间零连线）；upstreamDone 取源波整波。
   const stageLinks: FlowStageLinkView[] = []
   const cx = round2(W / 2)
-  for (let i = 0; i < stages.length - 1; i += 1) {
-    const from = stages[i]!
-    const to = stages[i + 1]!
-    const yStart = round2(from.y + from.height + FLOW_CONNECTOR_INSET)
-    const yEnd = round2(to.y - FLOW_CONNECTOR_INSET)
-    stageLinks.push({
-      key: `${from.key}->${to.key}`,
-      fromIndex: i,
-      toIndex: i + 1,
-      d: `M ${cx} ${yStart} L ${cx} ${yEnd}`,
-      upstreamDone: from.allDone,
-    })
+  for (let w = 0; w + 1 < wavePlans.length; w += 1) {
+    const sourceWave = wavePlans[w]!
+    const targetWave = wavePlans[w + 1]!
+    const from = stages[sourceWave.blocks[sourceWave.blocks.length - 1]!]!
+    const targets =
+      targetWave.layout === 'stacked'
+        ? [stages[targetWave.blocks[0]!]!]
+        : targetWave.blocks.map((index) => stages[index]!)
+    const yStart = round2(sourceWave.bottom + FLOW_CONNECTOR_INSET)
+    const upstreamDone = waves[w]!.entries.every((entry) => entry.node.status === 'done')
+    for (const to of targets) {
+      const xEnd = round2(to.x + to.width / 2)
+      const yEnd = round2(to.y - FLOW_CONNECTOR_INSET)
+      stageLinks.push({
+        key: `${from.key}->${to.key}`,
+        fromWave: w,
+        toWave: w + 1,
+        fromIndex: from.index,
+        toIndex: to.index,
+        d: `M ${cx} ${yStart} L ${xEnd} ${yEnd}`,
+        upstreamDone,
+      })
+    }
   }
 
-  // 5. 展平（阶段→显示顺序）与总高。
+  // 5. 展平（阶段→显示顺序）与总高（末波波底 + 12）。
   const nodes: FlowCardView[] = []
   for (const stage of stages) nodes.push(...stage.nodes)
-  const last = stages[stages.length - 1]!
+  const lastWave = wavePlans[wavePlans.length - 1]!
   return {
     width: W,
-    height: round2(last.y + last.height + FLOW_PADDING),
+    height: round2(lastWave.y + lastWave.height + FLOW_PADDING),
     nodes,
     stages,
     stageLinks,
@@ -3922,6 +4048,8 @@ export function buildRunDetail(source: RunDetailSource, runId?: string): RunDeta
     runId: snapshotRunId,
     // 快照不带会话 id（会话是请求维度而非 run 维度）；T7 在需要时由 api 层补齐。
     sessionId: '',
+    // r79：该 run 自身是否暂停（选中 run 的 RunHeader paused/pauseBusy 只看这里）。
+    paused: snapshot.paused === true,
     planStatus: snapshot.planStatus ?? 'draft',
     usage,
     duration,

@@ -24,6 +24,8 @@ import type {
 } from '../shared/types.ts'
 import { LIBRARY_CACHE_MS, PANEL_ACTIVE_MS, PANEL_IDLE_MS } from '../shared/const.ts'
 import { panelApi, type PanelApi } from './api.ts'
+import { isRunScopedAction } from '../shared/run-scope.ts'
+import { activeRunRowsOf } from './nav.ts'
 
 /** store 里存的那份数据（纯值，没有任何 React 依赖 → 可被 node --test 直接驱动）。 */
 export interface PanelView {
@@ -45,20 +47,29 @@ export interface PanelView {
   detail: RunDetailView | null
   /** 当前详情对应的 runId（切换历史时用来判断"detail 是不是这次的"）。 */
   detailRunId: string | null
+  /**
+   * r79：顶部 run 卡**选中的 run**；`null` = 跟随最新（默认）。
+   * 快照随之切换（`snapshot.runId` 即所选 run），因此它不用于历史 drill-in
+   * （历史 drill-in 的唯一判据仍是 `detailRunId` 且不在顶部候选里）。
+   */
+  selectedRunId: string | null
 }
 
 export interface PanelStore {
   getView(): PanelView
   subscribe(listener: () => void): () => void
   refresh(): Promise<void>
-  act(action: PanelAction): Promise<Result<ActResult>>
+  /** r79：`runId` 显式目标 run（run 级动作用于选中 run / 任务卡）；会话级动作永不发送。 */
+  act(action: PanelAction, runId?: string): Promise<Result<ActResult>>
+  /** r79：点顶部 run 卡 → 选中该 run（`null` 或再点当前卡 = 回到跟随最新）；同时关掉历史 drill-in。 */
+  selectRun(runId: string | null): void
   /**
    * 按需加载项目库（r13 AC-23）。`runId` 非空 ⇒ 同时装配该 run 的历史详情。
    * `LIBRARY_CACHE_MS` 内同一 key 不重复打请求（页签来回切不烧接口）。
    */
   loadLibrary(runId?: string): Promise<void>
-  /** 打开一条历史 run 的详情（内部走 `loadLibrary(runId)`，成功后写 `detail/detailRunId`）。 */
-  openRun(runId: string): Promise<void>
+  /** 打开一条历史 run 的详情（内部走 `loadLibrary(runId)`，成功后写 `detail/detailRunId`）。只用于资料库/历史 drill-in。 */
+  openRun(runId: string, options?: { force?: boolean }): Promise<void>
   /** 关掉历史详情（回到历史列表，不动 library）。 */
   closeRun(): void
   /** 清 timer、注销 visibility 监听、从单例 Map 删除（最后一个订阅者解除时自动调用）。 */
@@ -128,10 +139,13 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
     libraryError: null,
     detail: null,
     detailRunId: null,
+    selectedRunId: null,
   }
   const now = options.now ?? Date.now
   let timer: ReturnType<typeof setTimeout> | null = null
   let inflight: Promise<void> | null = null
+  /** 当前 inflight 请求发出时的 snapshotEpoch（选中切换/act 成功会递增 → 旧请求在飞不挡新请求）。 */
+  let inflightEpoch = -1
   let disposed = false
   let watchingVisibility = false
   /** 最近一次成功拿到快照的时刻（用于"刚取过就别重复取"，React StrictMode 双挂载时不打双份请求）。 */
@@ -186,6 +200,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       next.error !== view.error ||
       next.libraryError !== view.libraryError ||
       next.detailRunId !== view.detailRunId ||
+      next.selectedRunId !== view.selectedRunId ||
       !sameSnapshot(next.snapshot, view.snapshot) ||
       !equalValue(next.library, view.library) ||
       !equalValue(next.detail, view.detail)
@@ -202,36 +217,81 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
 
   function refresh(): Promise<void> {
     if (disposed) return Promise.resolve()
-    if (inflight !== null) return inflight
+    // 同一 epoch 内单飞；选中切换 / act 成功会推进 epoch，此时旧请求即使还在飞也立刻发新请求，
+    // 旧请求的回包由 epoch+selectedRunId 双比较丢弃（r79）。
+    if (inflight !== null && inflightEpoch === snapshotEpoch) return inflight
     const sessionId = view.sessionId
     const epoch = snapshotEpoch
-    inflight = api
-      .snapshot(sessionId)
-      .then((result) => {
-        // 请求在飞期间动作已经落地（epoch 变了）：旧响应不许覆盖较新的快照。
-        if (disposed || epoch !== snapshotEpoch) return
+    const sel = view.selectedRunId
+    const pending: Promise<void> = api
+      .snapshot(sessionId, sel ?? undefined)
+      .then(async (result) => {
+        // 请求在飞期间切换了会话/选中，或动作已落地（epoch 变了）：旧响应不许覆盖较新的快照。
+        if (disposed || epoch !== snapshotEpoch || view.sessionId !== sessionId || view.selectedRunId !== sel) return
         // 单点解包（api.request 已解过）：这里只用 result.data / result.error 之一。
-        if (result.error !== undefined) setView({ error: result.error, loading: false })
-        else {
-          lastDataAt = now()
-          setView({ snapshot: result.data ?? null, error: null, loading: false })
+        if (result.error !== undefined) {
+          if (sel !== null) {
+            // 带 runId 失败：探测一次最新快照区分「该 run 不属于本会话/已删除」与「整个接口不可达」。
+            const probe = await api.snapshot(sessionId)
+            if (disposed || epoch !== snapshotEpoch || view.sessionId !== sessionId || view.selectedRunId !== sel) return
+            if (probe.error === undefined && probe.data !== undefined) {
+              // 带 runId 失败、不带 runId 成功 ⇒ 该 run 已不在本会话 → 清选中、直接落最新。
+              snapshotEpoch += 1
+              lastDataAt = now()
+              setView({ selectedRunId: null, snapshot: probe.data, error: null, loading: false })
+              return
+            }
+          }
+          setView({ error: result.error, loading: false })
+          return
         }
+        const data = result.data
+        if (data === undefined) return
+        lastDataAt = now()
+        // 选中 run 是否还在顶部候选里（单一投影函数 activeRunRowsOf）。
+        const rows = activeRunRowsOf({ snapshot: data, selectedRunId: sel })
+        if (sel !== null && (rows === null || rows.selectedRunId !== sel)) {
+          // 选中 run 完成/退出候选 → 清选中、回落默认（r77 语义），并重拉最新快照。
+          snapshotEpoch += 1
+          setView({ selectedRunId: null, snapshot: data, error: null, loading: false })
+          schedule(0)
+          return
+        }
+        setView({ snapshot: data, error: null, loading: false })
+        // 历史 drill-in 详情仍在时，保持 detailRunId 不变（只读通道独立）。
       })
       .catch((error: unknown) => {
-        if (disposed || epoch !== snapshotEpoch) return
+        if (disposed || epoch !== snapshotEpoch || view.sessionId !== sessionId || view.selectedRunId !== sel) return
         setView({ error: error instanceof Error ? error.message : String(error), loading: false })
       })
       .finally(() => {
-        inflight = null
-        schedule()
+        if (inflight === pending) {
+          inflight = null
+          inflightEpoch = -1
+          schedule()
+        }
       })
-    return inflight
+    inflight = pending
+    inflightEpoch = epoch
+    return pending
   }
 
-  async function act(action: PanelAction): Promise<Result<ActResult>> {
+  async function act(action: PanelAction, runId?: string): Promise<Result<ActResult>> {
+    const sessionId = view.sessionId
+    if (!sessionId) return { error: '缺少会话 id，无法发送动作' }
+    const embedded =
+      action.type === 'closeRun' || action.type === 'dispatch' ? action.runId : undefined
+    const explicit = runId ?? embedded
+    // 目标选择规则（唯一一处）：
+    //  1) 显式参数 runId  2) action 自带 runId（closeRun/dispatch）
+    //  3) run 级动作且都没给 → 当前所选 run（selectedRunId ?? snapshot.runId）
+    //  4) 会话级动作 → 永不发送 runId
+    const sendRunId = isRunScopedAction(action.type)
+      ? (explicit ?? view.selectedRunId ?? view.snapshot?.runId ?? undefined)
+      : undefined
     const seq = (actSeq += 1)
     try {
-      const result = await api.act(view.sessionId, action)
+      const result = await api.act(sessionId, action, sendRunId)
       // 更新的动作已经抢先落地：本次响应携带的快照更旧，只把结果交还给调用方（用于提示），
       // 不再写 view；否则连点两张卡时先点的结果会盖掉后点的结果。
       if (disposed || seq !== actSeq) return result
@@ -240,7 +300,24 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
         return result
       }
       const next = result.data
-      if (next !== undefined && next !== null && next.snapshot !== undefined) {
+      if (next === undefined || next === null) {
+        setView({ error: '面板动作返回了空快照（契约不一致）', loading: false })
+        return result
+      }
+      // 动作会改项目库（暂停/取消/确认都会变计划状态），缓存立即作废 —— 但**不主动重取**：
+      // 取数只在左栏真的可见时发生（AC-23），否则一次点击会顺带扫一遍所有项目目录。
+      libraryAt.clear()
+      detailCache.clear()
+      const viewedRunId = view.selectedRunId ?? view.snapshot?.runId ?? null
+      const nextRunId = next.snapshot?.runId ?? sendRunId ?? null
+      if (view.snapshot?.runId !== undefined && nextRunId !== viewedRunId) {
+        // 响应属于另一个 run（例：关闭残留卡 B 而屏幕停在 A；或用户中途切卡）→ 不覆盖当前视图，
+        // 但作废旧请求并立刻拉当前选中的 run。
+        snapshotEpoch += 1
+        schedule(0)
+        return result
+      }
+      if (next.snapshot !== undefined) {
         // 动作返回的快照直接落地：界面立刻反映结果，不等下一轮轮询。
         // 落地前推进版本号，让所有更早发出的轮询响应作废。
         snapshotEpoch += 1
@@ -248,11 +325,11 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       } else {
         setView({ error: '面板动作返回了空快照（契约不一致）', loading: false })
       }
-      // 动作会改项目库（暂停/取消/确认都会变计划状态），缓存立即作废 —— 但**不主动重取**：
-      // 取数只在左栏真的可见时发生（AC-23），否则一次点击会顺带扫一遍所有项目目录。
-      libraryAt.clear()
-      detailCache.clear()
-      // 刚拿到新数据，下一次轮询重新计时（避免"动作后立刻又打一次"）。
+      if (view.detailRunId !== null && view.detailRunId === nextRunId) {
+        // drill-in 只读详情不因别的 run 的动作改变；若刚操作的是它（理论上不可达），强制重读。
+        void openRun(view.detailRunId, { force: true })
+      }
+      // 刚拿到新数据，下一次轮询重新计时；选中 run 的轮询活性与最新 run 一致。
       schedule()
       return result
     } catch (error) {
@@ -260,6 +337,28 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       if (!disposed) setView({ error: message, loading: false })
       return { error: message }
     }
+  }
+
+  /**
+   * r79：顶部 run 卡选中。`selectedRunId` 是唯一真值：null = 跟随最新。
+   * - 历史 drill-in 打开中 → 先关掉（回到顶部所选 run 的实时视图）；
+   * - 再点当前有效选中的卡（或传 null）→ 回到跟随最新（保留 r77「再点当前卡 = 取消选中」）；
+   * - 否则选中传入的 run，并立刻拉该 run 的快照（递增 epoch 让在飞旧刷新作废）。
+   */
+  function selectRun(runId: string | null): void {
+    if (disposed) return
+    const effective = view.selectedRunId ?? view.snapshot?.runId ?? null
+    const nextSel: string | null = runId !== null && runId === effective ? null : runId
+    snapshotEpoch += 1
+    detailCache.clear()
+    const patch: Partial<PanelView> = { selectedRunId: nextSel }
+    if (view.detailRunId !== null) {
+      patch.detail = null
+      patch.detailRunId = null
+      patch.libraryError = null
+    }
+    setView(patch)
+    schedule(0)
   }
 
   /**
@@ -281,6 +380,9 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
         if (disposed) return
         if (result.error !== undefined) {
           // 失败保留上一次成功的 library（错误就地显示，不清空成空态）。
+          // r79：历史 drill-in 的失败只写给仍打开着的那条 run —— 用户已 selectRun / closeRun 切走后，
+          // 迟到的失败响应不得把 libraryError 污染到新视图（key === '' 的全局刷新保持原样）。
+          if (key !== '' && view.detailRunId !== key) return
           setView({ libraryError: result.error })
           return
         }
@@ -291,6 +393,9 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           return
         }
         const detail = lib?.detail ?? null
+        if (detail !== null) detailCache.set(key, detail)
+        // r79：迟到的成功响应同样不得把已切走的视图拉回这条 run（避免 A 的详情在选中 B 时重新冒出来）。
+        if (view.detailRunId !== key) return
         if (detail === null) {
           setView({
             library: lib ?? view.library,
@@ -300,7 +405,6 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
           })
           return
         }
-        detailCache.set(key, detail)
         setView({
           library: lib ?? view.library,
           libraryError: null,
@@ -310,6 +414,8 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
       })
       .catch((error: unknown) => {
         if (disposed) return
+        // r79：同 .then 的失败分支 —— 切走之后，迟到的异常不得污染当前视图的错误位。
+        if (key !== '' && view.detailRunId !== key) return
         const message = error instanceof Error ? error.message : String(error)
         setView({ libraryError: `项目库不可达：${message}` })
       })
@@ -321,15 +427,17 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
   }
 
   /** 打开一条历史 run：先看 memory 缓存（5s 内同一 run 不重复打），未命中才走 loadLibrary。 */
-  function openRun(runId: string): Promise<void> {
+  function openRun(runId: string, openOptions?: { force?: boolean }): Promise<void> {
     if (disposed) return Promise.resolve()
-    const cached = detailCache.get(runId)
+    const cached = openOptions?.force === true ? undefined : detailCache.get(runId)
     if (cached !== undefined) {
       setView({ detail: cached, detailRunId: runId, libraryError: null })
       return Promise.resolve()
     }
     // 先清 detail：切换历史时不能在半秒里显示上一条 run 的任务表（那是最容易被当成"串数据"的观感）。
-    if (view.detailRunId !== runId) setView({ detail: null, detailRunId: runId })
+    // r77：同时清掉 libraryError —— 上一条 run 的失败原因不能带进这一条的加载态；同一 run 重试也先回到加载态。
+    if (view.detailRunId !== runId) setView({ detail: null, detailRunId: runId, libraryError: null })
+    else if (view.libraryError !== null) setView({ libraryError: null })
     return loadLibrary(runId)
   }
 
@@ -412,6 +520,7 @@ export function createPanelStore(api: PanelApi, options: PanelStoreOptions = {})
     subscribe,
     refresh,
     act,
+    selectRun,
     loadLibrary,
     openRun,
     closeRun,
@@ -454,9 +563,10 @@ export function panelStoreFor(sessionId: string, overrideMs?: { activeMs?: numbe
 /** `usePanelState` 的返回：`PanelView` + 动作入口（组件只读它，不再自己 useState）。 */
 export interface PanelState extends PanelView {
   refresh: () => Promise<void>
-  act: (action: PanelAction) => Promise<Result<ActResult>>
+  act: (action: PanelAction, runId?: string) => Promise<Result<ActResult>>
+  selectRun: (runId: string | null) => void
   loadLibrary: (runId?: string) => Promise<void>
-  openRun: (runId: string) => Promise<void>
+  openRun: (runId: string, options?: { force?: boolean }) => Promise<void>
   closeRun: () => void
 }
 
@@ -477,6 +587,7 @@ export function usePanelState(sessionId: string, pollMs?: number): PanelState {
     ...view,
     refresh: store.refresh,
     act: store.act,
+    selectRun: store.selectRun,
     loadLibrary: store.loadLibrary,
     openRun: store.openRun,
     closeRun: store.closeRun,

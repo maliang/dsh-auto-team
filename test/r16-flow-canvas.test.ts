@@ -127,7 +127,8 @@ test('r16 布局：阶段自上而下按首次出现排；阶段头 count/allDon
     nodeOf('t4', 'failed', { roleId: 'qa', roleName: 'QA 测试工程师' }),
   ])
   const layout = flowLayoutOf(flow, 296)
-  assert.deepEqual(layout.stages.map((s) => s.key), ['pm', 'dev', 'qa'])
+  // r78：全部无时间 → 同一末尾波「时间待定」，波内按计划首次出现排角色块，key = 波序号:角色。
+  assert.deepEqual(layout.stages.map((s) => s.key), ['0:pm', '0:dev', '0:qa'])
   assert.deepEqual(layout.stages.map((s) => s.displayIndex), ['01', '02', '03'])
   assert.deepEqual(layout.stages.map((s) => s.count), [1, 2, 1])
   assert.deepEqual(layout.stages.map((s) => s.allDone), [true, false, false])
@@ -179,7 +180,12 @@ test('r16 布局：296 窄宽单列，阶段内 row/col 0 起、row-major 展平
 })
 
 test('r16 布局：相邻阶段各一条连接线；upstreamDone = 上一阶段全部 done；单阶段为空', () => {
-  const done = flowOf([nodeOf('t1', 'done', { roleId: 'pm', roleName: '产品经理' }), nodeOf('t2', 'pending')])
+  // r78：连接线只存在于相邻时间波次之间 → 两卡需各属一波（[0,10) 与 [20,30)）。
+  const at10 = (startAt: number, endAt: number): DurationCell => ({ ...DONE_DURATION, startAt, endAt })
+  const done = flowOf([
+    nodeOf('t1', 'done', { roleId: 'pm', roleName: '产品经理', duration: at10(0, 10) }),
+    nodeOf('t2', 'pending', { duration: at10(20, 30) }),
+  ])
   const doneLayout = flowLayoutOf(done, 296)
   assert.equal(doneLayout.stageLinks.length, 1)
   const [link] = doneLayout.stageLinks
@@ -188,16 +194,16 @@ test('r16 布局：相邻阶段各一条连接线；upstreamDone = 上一阶段�
   assert.equal(link.toIndex, 1)
   assert.equal(link.upstreamDone, true)
   assert.equal(link.key, `${doneLayout.stages[0]!.key}->${doneLayout.stages[1]!.key}`)
-  // 竖线：x 恒为 W/2，起于上一阶段底 +4，止于下一阶段顶 −4。
+  // 竖线：x 恒为 W/2，起于上一波最后一块底 +4，止于下一波第一块顶 −4。
   const prev = doneLayout.stages[0]!
   const next = doneLayout.stages[1]!
   const points = link.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
   assert.deepEqual(points, [148, prev.y + prev.height + 4, 148, next.y - 4])
 
   const mixed = flowOf([
-    nodeOf('t1', 'done', { roleId: 'pm', roleName: '产品经理' }),
-    nodeOf('t2', 'running', { roleId: 'dev', roleName: '开发' }),
-    nodeOf('t3', 'pending', { roleId: 'qa', roleName: 'QA 测试工程师' }),
+    nodeOf('t1', 'done', { roleId: 'pm', roleName: '产品经理', duration: at10(0, 10) }),
+    nodeOf('t2', 'running', { roleId: 'dev', roleName: '开发', duration: at10(20, 30) }),
+    nodeOf('t3', 'pending', { roleId: 'qa', roleName: 'QA 测试工程师', duration: at10(40, 50) }),
   ])
   const mixedLayout = flowLayoutOf(mixed, 296)
   assert.deepEqual(mixedLayout.stageLinks.map((l) => l.upstreamDone), [true, false])
@@ -209,9 +215,9 @@ test('r16 布局：相邻阶段各一条连接线；upstreamDone = 上一阶段�
 test('r16 布局：依赖只进卡片计数（upstream/upstreamPending），自环悬空忽略，不画任务级边', () => {
   const flow = flowOf(
     [
-      nodeOf('t1', 'done', { roleId: 'pm', roleName: '产品经理' }),
-      nodeOf('t2', 'running'),
-      nodeOf('t3', 'pending'),
+      nodeOf('t1', 'done', { roleId: 'pm', roleName: '产品经理', duration: { ...DONE_DURATION, startAt: 0, endAt: 10 } }),
+      nodeOf('t2', 'running', { duration: { ...DONE_DURATION, startAt: 20, endAt: 30 } }),
+      nodeOf('t3', 'pending', { duration: { ...DONE_DURATION, startAt: 20, endAt: 30 } }),
     ],
     [
       { from: 't1', to: 't3', upstreamDone: true },
@@ -227,7 +233,8 @@ test('r16 布局：依赖只进卡片计数（upstream/upstreamPending），自�
   assert.equal(byId.get('t3')!.upstreamPending, 1)
   assert.deepEqual(byId.get('t1')!.upstream, [])
   assert.equal(byId.get('t1')!.upstreamPending, 0)
-  // 任务级边不绘制：只有阶段连接线（pm → dev）。
+  // 任务级边不绘制：只有相邻波次连接线（0:pm → 1:dev，t2/t3 同波同角色一块）。
+  assert.deepEqual(layout.stages.map((s) => [s.key, s.count]), [['0:pm', 1], ['1:dev', 2]])
   assert.equal(layout.stageLinks.length, 1)
   assert.ok(layout.stageLinks.every((l) => l.d.startsWith('M')))
 })
@@ -475,10 +482,10 @@ test('r16 渲染 · 单阶段：画布 aria、阶段头（序号/图标/名/×N�
 test('r16 渲染 · 三阶段：两色连接线 + 可完成图例 + 原子阶段头 + 依赖徽标/完整 title 与 aria', () => {
   const flow = flowOf(
     [
-      nodeOf('t1', 'done', { roleId: 'pm', roleName: '产品经理', title: '写需求' }),
-      nodeOf('t2', 'running', { roleId: 'dev', roleName: '开发', title: '做实现' }),
-      nodeOf('t3', 'pending', { roleId: 'dev', roleName: '开发', title: '等上游的收尾' }),
-      nodeOf('t4', 'pending', { roleId: 'qa', roleName: 'QA 测试工程师', title: '验收' }),
+      nodeOf('t1', 'done', { roleId: 'pm', roleName: '产品经理', title: '写需求', duration: { ...DONE_DURATION, startAt: 0, endAt: 10 } }),
+      nodeOf('t2', 'running', { roleId: 'dev', roleName: '开发', title: '做实现', duration: { ...DONE_DURATION, startAt: 20, endAt: 30 } }),
+      nodeOf('t3', 'pending', { roleId: 'dev', roleName: '开发', title: '等上游的收尾', duration: { ...DONE_DURATION, startAt: 20, endAt: 30 } }),
+      nodeOf('t4', 'pending', { roleId: 'qa', roleName: 'QA 测试工程师', title: '验收', duration: { ...DONE_DURATION, startAt: 40, endAt: 50 } }),
     ],
     [
       { from: 't1', to: 't2', upstreamDone: true },
@@ -497,7 +504,7 @@ test('r16 渲染 · 三阶段：两色连接线 + 可完成图例 + 原子阶段
   const canvas = byHook(nodes, 'data-flow-canvas')[0]!
   assert.equal(
     canvas.props['aria-label'],
-    '阶段流程，共 3 个阶段、4 个任务，自上而下；实线箭头表示上一阶段全部完成，虚线表示未全部完成',
+    '阶段流程，共 3 个阶段、4 个任务，自上而下；实线箭头表示上一波次全部完成，虚线表示未全部完成',
   )
 
   // 阶段头：序号 01..03；只有 count>1 的阶段有 ×N；全完成阶段 aria 带「全部完成」。
@@ -515,7 +522,7 @@ test('r16 渲染 · 三阶段：两色连接线 + 可完成图例 + 原子阶段
   assert.equal(byHook(nodes, 'data-flow-stage-count').length, 1)
   assert.equal(textOf(byHook(nodes, 'data-flow-stage-count')[0]!.props.children), '×2')
 
-  // 连接线：2 条（相邻阶段各一条），虚线/实线由 data-upstream-done 表达，markerEnd 与两枚 marker 的 id 对应。
+  // 连接线：2 条（相邻波次各一条），虚线/实线由 data-upstream-done 表达，markerEnd 与两枚 marker 的 id 对应。
   const links = byHook(nodes, 'data-flow-stage-link')
   assert.deepEqual(links.map((l) => l.props['data-upstream-done']), ['true', 'false'])
   assert.deepEqual(links.map((l) => l.props.d), layout.stageLinks.map((l) => l.d))
@@ -534,10 +541,10 @@ test('r16 渲染 · 三阶段：两色连接线 + 可完成图例 + 原子阶段
   assert.ok(legendIndex > canvasIndex)
   const legend = nodes[legendIndex]!
   assert.equal(legend.type, 'p')
-  assert.equal(legend.props.title, '实线 = 上一阶段全部完成；虚线 = 上一阶段未全部完成')
+  assert.equal(legend.props.title, '实线 = 上一波次全部完成；虚线 = 上一波次未全部完成')
   const legendText = textOf(legend.props.children)
-  assert.match(legendText, /实线 = 上一阶段全部完成/)
-  assert.match(legendText, /虚线 = 上一阶段未全部完成/)
+  assert.match(legendText, /实线 = 上一波次全部完成/)
+  assert.match(legendText, /虚线 = 上一波次未全部完成/)
   assert.deepEqual(byHook(nodes, 'data-legend-line').map((l) => l.props['data-legend-line']), ['solid', 'dashed'])
 
   // 依赖徽标：t3 有 t1、t2 两个上游、其中 1 项未完成；t4 上游 t3 已完成（pending=0）。
@@ -645,9 +652,16 @@ test('r16 源码：阶段头/卡片/图例的无障碍语义与状态矩阵文�
   assert.match(FLOW_SOURCE, /`上游：\$\{card\.upstream\.join\('、'\)\}（/)
   assert.match(FLOW_SOURCE, /`上游 \$\{card\.upstream\.join\('、'\)\}（/)
   assert.match(FLOW_SOURCE, /，上游 \$\{depCount\} 项，\$\{card\.upstreamPending\} 项未完成/)
-  // 图例只在有阶段连接线时渲染；两段线型都说明含义。
-  assert.match(FLOW_SOURCE, /layout\.stageLinks\.length > 0 \? \(/)
-  assert.match(FLOW_SOURCE, /实线 = 上一阶段全部完成；虚线 = 上一阶段未全部完成/)
+  // 图例在有阶段连接线或同波多块（r80 并排/同时）时渲染；两段线型都说明含义。
+  assert.match(FLOW_SOURCE, /layout\.stageLinks\.length > 0 \|\| hasConcurrent/)
+  assert.match(FLOW_SOURCE, /'实线 = 上一波次全部完成'/)
+  assert.match(FLOW_SOURCE, /'虚线 = 上一波次未全部完成'/)
+  // r80：图例与画布 aria 给出「同波并排/同时」语义；阶段头 aria 带同时后缀、退化块带可见徽标。
+  assert.match(FLOW_SOURCE, /并排或标「同时」的阶段块 = 同一波次同时进行/)
+  assert.match(FLOW_SOURCE, /并排或标「同时」的阶段块属于同一波次，同时进行/)
+  assert.match(FLOW_SOURCE, /与同波次其他 \$\{stage\.waveBlocks - 1\} 块同时进行/)
+  assert.match(FLOW_SOURCE, /data-flow-stage-concurrent aria-hidden="true"/)
+  assert.match(FLOW_SOURCE, /data-flow-wave-layout=\{stage\.waveLayout\}/)
   // SVG 连接线层对读屏隐藏、不接收指针。
   assert.match(FLOW_SOURCE, /data-flow-edges[\s\S]{0,160}?aria-hidden="true"/)
   assert.match(FLOW_SOURCE, /data-flow-empty>计划里还没有任务，落盘后这里会按阶段列出任务</)

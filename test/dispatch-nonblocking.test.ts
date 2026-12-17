@@ -211,9 +211,15 @@ test('准入与面板同源：无计划 / runId 不存在 / 暂停 / 空 runId �
     autoDispatch: (sessionId, runId, cause) => h.calls.kicks.push({ sessionId, runId, cause }),
   })
 
+  // r79：显式 runId 找不到（含「该会话还没有任何 run」）→ NOT_FOUND，绝不回退到最新；
+  // 旧调用 `precheckDispatch(sessionId)`（不带 runId）在无计划时仍是 NO_PLAN。
+  const legacyNoPlan = h.bridge.precheckDispatch(SESSION)
+  assert.equal(legacyNoPlan.ok, false)
+  assert.equal(legacyNoPlan.code, 'NO_PLAN')
   const noPlan = (await dispatch.handler({ runId: RUN_ID }, META)) as Record<string, unknown>
   assert.equal(noPlan.ok, false)
-  assert.equal(noPlan.code, 'NO_PLAN')
+  assert.equal(noPlan.code, 'NOT_FOUND')
+  assert.match(String(noPlan.error), /run-r14-p0|runId/)
 
   h.store.save(stateOf())
   const missing = (await dispatch.handler({ runId: 'run-typo' }, META)) as Record<string, unknown>

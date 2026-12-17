@@ -138,7 +138,12 @@ export function shouldAutoDispatch(state: RunState): { ok: boolean; reason?: str
       ? settled.plan.tasks
       : settled.plan.tasks.map((task) => (task.status === 'waiting' && forced.has(task.id) ? { ...task, status: 'pending' as const } : task))
   const ready = readyTasks(projected)
-  if (ready.length === 0) return { ok: false, reason: '没有就绪任务' }
+  if (ready.length === 0) {
+    // r79：只剩待验收任务时没有就绪任务，但必须放行 —— dispatchReady 会在「没有就绪任务」早退之前
+    // 调 conveneReviewers 自动召集验收成员，这里若直接返回 false，run 会永远停在 review 无人验收。
+    if (projected.some((task) => task.status === 'review')) return { ok: true }
+    return { ok: false, reason: '没有就绪任务' }
+  }
   const liveBound = new Set(state.bindings.filter((binding) => binding.retired !== true).map((binding) => binding.taskId))
   const fresh = ready.filter((taskId) => !liveBound.has(taskId))
   if (fresh.length === 0) {

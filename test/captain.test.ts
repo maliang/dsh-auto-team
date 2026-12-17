@@ -159,6 +159,19 @@ test('r49：拿不准一律按代码处理；开关打开时队长不得自己�
   assert.ok(text.length <= SECTION_MAX, `段落长度 ${text.length} 超过 ${SECTION_MAX}`)
 })
 
+test('r13：派发提醒指向真实入口（任务卡 / 设置页），不再指引已删除的面板「计划」页', () => {
+  const text = sectionOf(makeSnapshot())
+  assert.equal(text.includes('面板「计划」页'), false, '不得再指引已删除的面板「计划」页')
+  assert.equal(text.includes('取消后成员数为 0'), false, '不得保留旧「计划」页的取消语义')
+  const ruleLine = text.split('\n').find((line) => line.startsWith('5. '))
+  assert.ok(ruleLine, '缺少第 5 条派发提醒')
+  for (const token of ['任务卡', '设置页', '暂停', '跳过', '取消', '改验收']) {
+    assert.ok(ruleLine.includes(token), `第 5 条缺少真实入口关键词：${token}`)
+  }
+  assert.ok(ruleLine.includes('maxConcurrent'), '第 5 条必须保留并发上限说明')
+  assert.ok(text.length <= SECTION_MAX, `段落长度 ${text.length} 超过 ${SECTION_MAX}`)
+})
+
 test('AC-1：段落总长 ≤ 2600 字符', () => {
   const text = sectionOf(makeSnapshot())
   assert.ok(text.length <= SECTION_MAX, `段落长度 ${text.length} 超过 ${SECTION_MAX}`)

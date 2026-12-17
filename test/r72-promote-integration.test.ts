@@ -70,7 +70,11 @@ function stateOf(runId: string, finishedAt: number, failure?: GateEvidence): Run
 async function saveStateViaConfirm(h: Harness, acceptance = 'exit 0'): Promise<void> {
   const first = await h.bridge.act(SESSION, { type: 'updateAcceptance', taskId: 't2', acceptance })
   if (first.pendingId !== undefined) {
-    const confirmed = await h.bridge.act(SESSION, { type: 'confirmPending', pendingId: first.pendingId })
+    const confirmed = await h.bridge.act(
+      SESSION,
+      { type: 'confirmPending', pendingId: first.pendingId },
+      first.snapshot.runId as string,
+    )
     assert.equal(confirmed.rejected, undefined, `确认 updateAcceptance 不应被拒：${(confirmed.notices ?? []).join('；')}`)
     return
   }

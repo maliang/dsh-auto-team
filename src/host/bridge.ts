@@ -154,6 +154,7 @@ import { isTerminalTaskStatus, needsReviewOf } from './team/dispatch.ts'
 import { normalizeHostStatus, type HostMember } from './team/watcher.ts'
 import { panelTaskViewOf, withoutSilentFinish } from './team/silent-finish.ts'
 import { isIrreversibleAction, pendingFor, pendingViewOf } from './team/confirm.ts'
+import { isRunScopedAction, requiresExplicitRunId } from '../shared/run-scope.ts'
 import { applyProjectionUsage, runUsageOf, taskUsageOf, type ProjectionUsageEntry } from './team/usage.ts'
 import { releaseScopes } from './team/scope-locks.ts'
 import { secondsText, stallNoteOf, stallOf } from './team/stall.ts'
@@ -466,6 +467,23 @@ export interface BridgeDeps {
 export interface ActCaller {
   /** 调用方的成员 id（宿主 `exec.agent.id`）；不传 = 队长/人。 */
   memberId?: string
+}
+
+/**
+ * r79：桥内可携带 HTTP 语义的错误。
+ *
+ * `snapshot(sessionId, runId)` 显式 runId 找不到/不属于本会话时抛出它（替代 r78 的
+ * 「返回空 state 的正常快照」）；http 路由把它映射成 `{ error: { code, message } }` + 404。
+ */
+export class BridgeError extends Error {
+  readonly code: 'NOT_FOUND'
+  readonly httpStatus: number
+  constructor(code: 'NOT_FOUND', message: string, httpStatus = 404) {
+    super(message)
+    this.name = 'BridgeError'
+    this.code = code
+    this.httpStatus = httpStatus
+  }
 }
 
 export interface Bridge {
@@ -2111,8 +2129,13 @@ export function createBridge(deps: BridgeDeps): Bridge {
     return updated
   }
 
-  function snapshot(sessionId: string, runId?: string): PanelSnapshot {
-    const state = refreshUsage(stateOf(sessionId, runId))
+  function snapshot(sessionId: string, runId?: string, absent = false): PanelSnapshot {
+    // r79：显式 runId 必须命中目标 run —— 找不到/不属于本会话抛 NOT_FOUND，
+    // 绝不再返回「看起来正常但目标不存在」的空快照（旧调用 runId 缺省行为不变）。
+    if (runId !== undefined && !absent && stateOf(sessionId, runId) === null) {
+      throw new BridgeError('NOT_FOUND', runNotFoundText(runId))
+    }
+    const state = refreshUsage(absent ? null : stateOf(sessionId, runId))
     const roles = deps.roles.list()
     // 一次快照只取一次时间：记忆视图的「相对时刻」与页脚时间必须来自同一个 now。
     const at = now()
@@ -2237,6 +2260,11 @@ export function createBridge(deps: BridgeDeps): Bridge {
     return { snapshot: snapshot(sessionId, runId), notices }
   }
 
+  // r79：执行体（executeActionUnlocked）内部把 accept/reject 的 runId 统一绑定到目标 run，
+  // 因此需要这两个不会被局部遮蔽的别名（见该函数开头的局部 accept/reject）。
+  const acceptAt = accept
+  const rejectAt = reject
+
   function bindingFor(state: RunState, taskId: string | undefined): RunState['bindings'][number] | undefined {
     if (taskId === undefined) return undefined
     return state.bindings.find((binding) => binding.taskId === taskId && binding.retired !== true)
@@ -2348,20 +2376,77 @@ export function createBridge(deps: BridgeDeps): Bridge {
    *    被同一条确认反复拦住（同一件事被做了两次，比失败严重得多）。
    *  - **执行走 `executeAction`**：与直接调用共用同一个执行体，不存在「确认后行为不一样」。
    */
+  /** r79：动作自带的 runId（仅 `dispatch` / `closeRun` 有）。 */
+  function embeddedRunIdOf(action: PanelAction): string | undefined {
+    return (action as { runId?: unknown }).runId as string | undefined
+  }
+
+  /**
+   * r79：显式 runId 缺失时的统一 NOT_FOUND 回执。
+   *
+   * 快照用「无 run」形态（`absent`），**不得**附最新 run 的快照来冒充目标。
+   */
+  function runMissingResult(sessionId: string, code: 'NOT_FOUND', message: string): ActResult {
+    return { snapshot: snapshot(sessionId, undefined, true), rejected: { code, message } }
+  }
+
+  /**
+   * r79：动作目标解析的唯一入口（body.runId > action.runId > 最新 run）。
+   *
+   * - 形状：出现即必须是非空字符串；
+   * - 会话级动作：忽略 runId，target = undefined（旧语义）；
+   * - 两来源同时给且不等 → BAD_REQUEST（不做优先级仲裁）；
+   * - 确认/拒绝必须显式给 runId；
+   * - 显式目标必须存在且属于本会话，否则 NOT_FOUND，绝不回落。
+   */
+  function resolveActRun(
+    sessionId: string,
+    action: PanelAction,
+    runId: string | undefined,
+  ):
+    | { ok: true; target: string | undefined }
+    | { ok: false; code: 'BAD_REQUEST' | 'NOT_FOUND'; message: string } {
+    if (runId !== undefined && (typeof runId !== 'string' || runId.trim() === '')) {
+      return { ok: false, code: 'BAD_REQUEST', message: 'runId 必须是非空字符串' }
+    }
+    if (!isRunScopedAction(action.type)) return { ok: true, target: undefined }
+
+    const embedded = action.type === 'dispatch' || action.type === 'closeRun' ? embeddedRunIdOf(action) : undefined
+    if (embedded !== undefined && runId !== undefined && embedded !== runId) {
+      return { ok: false, code: 'BAD_REQUEST', message: 'runId 与 action.runId 不一致' }
+    }
+    if (requiresExplicitRunId(action.type) && runId === undefined) {
+      return { ok: false, code: 'BAD_REQUEST', message: '确认/拒绝必须指定 runId' }
+    }
+    const target = runId ?? embedded
+    if (target === undefined) return { ok: true, target: undefined }
+    if (stateOf(sessionId, target) === null) {
+      return { ok: false, code: 'NOT_FOUND', message: runNotFoundText(target) }
+    }
+    return { ok: true, target }
+  }
+
+  /** r79：执行体内读目标 run 的唯一读口（runId 已由 resolveActRun 归一化）。 */
+  function targetStateOf(sessionId: string, runId?: string): RunState | null {
+    return runId !== undefined ? stateOf(sessionId, runId) : loadState(sessionId)
+  }
+
   async function resolvePending(
     sessionId: string,
     action: { type: 'confirmPending' | 'rejectPending'; pendingId: string },
+    runId: string,
   ): Promise<ActResult> {
-    const state = loadState(sessionId)
-    if (!state) return reject('NO_PLAN', '当前会话还没有执行计划', sessionId)
+    const state = stateOf(sessionId, runId)
+    if (state === null) return runMissingResult(sessionId, 'NOT_FOUND', runNotFoundText(runId))
     const pending = state.pendingConfirmation
-    if (!pending || pending.id !== action.pendingId) {
-      return reject('NOT_FOUND', '该确认已失效（可能已被处理或已刷新），请重新操作', sessionId)
+    // r79：pending 归属目标 run 才可核销 —— 拿别的 run 的 pendingId 来确认不会动它。
+    if (pending === undefined || pending.id !== action.pendingId || pending.runId !== runId) {
+      return reject('NOT_FOUND', '该确认已失效（可能已被处理或属于其他 run），请重新操作', sessionId, undefined, runId)
     }
     const cleared: RunState = { ...state, pendingConfirmation: undefined }
     if (action.type === 'rejectPending') {
       saveState(cleared)
-      return accept(sessionId, ['已取消该操作：状态未做任何改动'])
+      return accept(sessionId, ['已取消该操作：状态未做任何改动'], runId)
     }
     if (pending.action.type === 'forceParallel') {
       const ids = cleared.forceParallel ?? []
@@ -2372,7 +2457,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     } else {
       saveState(cleared)
     }
-    return executeAction(sessionId, pending.action)
+    return executeAction(sessionId, pending.action, runId)
   }
 
   /**
@@ -2383,9 +2468,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
    * 没有可锁的写目标，直接执行；新 run 的 runId 天然唯一，不存在同键竞争。
    */
   function lockKeyOf(sessionId: string, action: PanelAction, runId?: string): string | null {
-    if (runId !== undefined && runId !== '') return runId
-    const own = (action as { runId?: unknown }).runId
-    if (typeof own === 'string' && own !== '') return own
+    // r79：会话级动作的锁语义保持现状（不因 body.runId 改变锁键）。
+    if (isRunScopedAction(action.type)) {
+      if (typeof runId === 'string' && runId.trim() !== '') return runId
+      const own = (action as { runId?: unknown }).runId
+      if (typeof own === 'string' && own.trim() !== '') return own
+    }
     return loadState(sessionId)?.plan.runId ?? null
   }
 
@@ -2413,6 +2501,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
     runId?: string,
     caller?: ActCaller,
   ): Promise<ActResult> {
+    // r79：锁键就是显式 runId，所以形状校验必须在进锁**之前**做（非字符串/空串不进 store 的锁）。
+    if (runId !== undefined && (typeof runId !== 'string' || runId.trim() === '')) {
+      return reject('BAD_REQUEST', 'runId 必须是非空字符串', sessionId)
+    }
     return withRunLockOf(lockKeyOf(sessionId, action, runId), () =>
       actUnlocked(sessionId, action, runId, caller),
     )
@@ -2424,35 +2516,42 @@ export function createBridge(deps: BridgeDeps): Bridge {
     runId?: string,
     caller?: ActCaller,
   ): Promise<ActResult> {
-    // t3：显式 runId 只认那一份 —— 不存在/不属于本会话直接 NOT_FOUND，绝不静默回退到活动 run。
-    if (runId !== undefined && stateOf(sessionId, runId) === null) {
-      return reject('NOT_FOUND', runNotFoundText(runId), sessionId, undefined, runId)
+    // r79：目标 run 只由 resolveActRun 一处决定；之后一路透传到执行体。
+    const resolved = resolveActRun(sessionId, action, runId)
+    if (!resolved.ok) {
+      if (resolved.code === 'NOT_FOUND') return runMissingResult(sessionId, 'NOT_FOUND', resolved.message)
+      return reject(resolved.code, resolved.message, sessionId)
     }
+    const target = resolved.target
     if (action.type === 'confirmPending' || action.type === 'rejectPending') {
-      return resolvePending(sessionId, action)
+      // 解析已保证 target 为 string（RUN_ID_REQUIRED_TYPES）。
+      return resolvePending(sessionId, action, target as string)
     }
-    const blocked = preflightGate(sessionId, action, runId)
+    const blocked = preflightGate(sessionId, action, target)
     if (blocked) return blocked
-    if (!isIrreversibleAction(action)) return executeAction(sessionId, action, runId, caller)
+    if (!isIrreversibleAction(action)) return executeAction(sessionId, action, target, caller)
 
-    const state = loadState(sessionId)
+    const state = targetStateOf(sessionId, target)
     // 没有运行：交给执行体产出原来的 NO_PLAN / NOT_FOUND 语义（不在这里编第二套码）。
-    if (!state) return executeAction(sessionId, action)
+    if (!state) {
+      if (target !== undefined) return runMissingResult(sessionId, 'NOT_FOUND', runNotFoundText(target))
+      return executeAction(sessionId, action, target, caller)
+    }
     // 已授权过的强制并行：同一任务不再弹第二次（`RunState.forceParallel` 是持久授权）。
     if (action.type === 'forceParallel' && (state.forceParallel ?? []).includes(action.taskId)) {
-      return executeAction(sessionId, action)
+      return executeAction(sessionId, action, target, caller)
     }
     const existing = state.pendingConfirmation
     if (existing) {
       return {
-        ...reject('CONFIRM_REQUIRED', `已有待确认操作，请先处理：${existing.summary}`, sessionId),
+        ...reject('CONFIRM_REQUIRED', `已有待确认操作，请先处理：${existing.summary}`, sessionId, undefined, target),
         pendingId: existing.id,
       }
     }
     const pending = pendingFor(state, action, now())
     saveState({ ...state, pendingConfirmation: pending })
     return {
-      ...reject('CONFIRM_REQUIRED', `该操作不可逆，需确认：${pending.summary}`, sessionId),
+      ...reject('CONFIRM_REQUIRED', `该操作不可逆，需确认：${pending.summary}`, sessionId, undefined, target),
       pendingId: pending.id,
     }
   }
@@ -2468,8 +2567,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (flags[sessionId]?.enabled !== true) {
       return { ok: false, code: 'NOT_ENABLED', message: NOT_ENABLED_TEXT }
     }
-    const state = loadState(sessionId)
+    // r79：准入按**目标 run** 判（显式 runId 缺失时保持旧的最新-run 语义）。
+    const state = runId !== undefined ? stateOf(sessionId, runId) : loadState(sessionId)
     if (!state) {
+      if (runId !== undefined) {
+        return { ok: false, code: 'NOT_FOUND', message: runNotFoundText(runId) }
+      }
       return {
         ok: false,
         code: 'NO_PLAN',
@@ -2479,13 +2582,6 @@ export function createBridge(deps: BridgeDeps): Bridge {
     // PAUSED（r7 AC-16）：dispatch 属于 PAUSED_BLOCKED，暂停时一律不放行。
     if (state.plan.status === 'paused') {
       return { ok: false, code: 'PAUSED', message: PAUSED_TEXT }
-    }
-    if (runId !== undefined && runId !== state.plan.runId) {
-      return {
-        ok: false,
-        code: 'NOT_FOUND',
-        message: `找不到运行 ${runId}（当前会话最新运行是 ${state.plan.runId}）`,
-      }
     }
     const status = state.plan.status
     // r7：`paused` 已由上一道闸门拦掉，这里只留两个可派发状态 ——
@@ -2577,8 +2673,26 @@ export function createBridge(deps: BridgeDeps): Bridge {
     runId?: string,
     caller?: ActCaller,
   ): Promise<ActResult> {
+    // r79：入口归一化（不重新仲裁，只把已解析/动作自带的 runId 收敛成一个目标）。
+    const targetRunId = isRunScopedAction(action.type) ? (runId ?? embeddedRunIdOf(action)) : undefined
+    if (targetRunId !== undefined && stateOf(sessionId, targetRunId) === null) {
+      return runMissingResult(sessionId, 'NOT_FOUND', runNotFoundText(targetRunId))
+    }
+    // r79：执行体里所有回执（成功/拒绝/确认待处理）都是**目标 run** 的快照；
+    // 调用点沿用原来的 accept(sessionId, notices) / reject(code, msg, sessionId, notices)。
+    const accept = (sid: string, notices?: string[], explicitRunId?: string): ActResult =>
+      acceptAt(sid, notices, explicitRunId ?? targetRunId)
+    const reject = (
+      code: RejectionCode,
+      message: string,
+      sid: string,
+      notices?: string[],
+      explicitRunId?: string,
+    ): ActResult => rejectAt(code, message, sid, notices, explicitRunId ?? targetRunId)
+    /** r79：目标 run 的状态读口；显式目标缺失只报 NOT_FOUND，绝不回落到最新 run。 */
+    const targetState = (): RunState | null => targetStateOf(sessionId, targetRunId)
     try {
-      const blocked = preflightGate(sessionId, action, runId)
+      const blocked = preflightGate(sessionId, action, targetRunId)
       if (blocked) return blocked
 
       switch (action.type) {
@@ -2593,7 +2707,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         }
 
         case 'pause': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话没有可暂停的运行', sessionId)
           const current = state.plan.status
           if (current === 'terminated' || current === 'cancelled') {
@@ -2636,7 +2750,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         }
 
         case 'resumeTeam': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话没有可继续的运行', sessionId)
           const current = state.plan.status
           if (current === 'terminated' || current === 'cancelled') {
@@ -2680,9 +2794,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
         case 'dispatch': {
           // 判据在 `admissionOf`（与 precheckDispatch 同一处），这里只做「过闸→执行→组 notices」。
-          const admission = admissionOf(sessionId, action.runId)
+          const admission = admissionOf(sessionId, targetRunId)
           if (!admission.ok) return reject(admission.code, admission.message, sessionId)
-          const state = loadState(sessionId)
+          const state = targetState()
           // admissionOf 刚刚读过同一份状态且中间没有 await：这个分支只为让类型收敛，不可达。
           if (!state) return reject('NO_PLAN', '当前会话还没有执行计划', sessionId)
 
@@ -2763,7 +2877,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         }
 
         case 'cancel': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话没有进行中的运行', sessionId)
           if (state.plan.status === 'cancelled') return accept(sessionId, ['本次运行已取消'])
           if (state.plan.status === 'terminated') {
@@ -2789,7 +2903,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
          * 终止正在推进的 run 必须走「取消本次运行」，两条路径的副作用与文案都不同。
          */
         case 'closeRun': {
-          const state = deps.store.load(action.runId)
+          const state = targetState()
           if (!state) return reject('NOT_FOUND', `找不到运行 ${action.runId}`, sessionId)
           if (state.plan.sessionId !== sessionId) {
             return reject('NOT_FOUND', `运行 ${action.runId} 不属于当前会话`, sessionId)
@@ -2832,7 +2946,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
          * 这里绝不能自己起人，否则就出现第二条派发路径（绕过并发/依赖/暂停四道闸）。
          */
         case 'forceParallel': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话还没有执行计划', sessionId)
           const task = state.plan.tasks.find((item) => item.id === action.taskId)
           if (!task) return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId)
@@ -2853,7 +2967,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         }
 
         case 'setTaskRole': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话还没有执行计划', sessionId)
           const task = state.plan.tasks.find((item) => item.id === action.taskId)
           if (!task) return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId)
@@ -2876,7 +2990,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
          * `releaseScopes` 唤醒等它写域的成员 —— 中断失败不能让「取消」这个动作失败。
          */
         case 'cancelTask': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话还没有执行计划：没有可取消的任务', sessionId)
           const task = state.plan.tasks.find((item) => item.id === action.taskId)
           if (!task) return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId)
@@ -2969,7 +3083,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
          * 分支重算，桥里再算一遍就会写出第二份依赖文案。
          */
         case 'skipTask': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话还没有执行计划：没有可跳过的任务', sessionId)
           const task = state.plan.tasks.find((item) => item.id === action.taskId)
           if (!task) return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId)
@@ -3019,7 +3133,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
          * 否则面板每次点都显示「刚刚暂停」，而实际上冻结很久了。
          */
         case 'pauseTask': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话还没有执行计划：没有可暂停的任务', sessionId)
           const task = state.plan.tasks.find((item) => item.id === action.taskId)
           if (!task) return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId)
@@ -3064,7 +3178,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
          * **本动作不直接判 failed**（成员不在 ≠ 任务失败，可能只是重启后还没重新起人）。
          */
         case 'resumeTask': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话还没有执行计划：没有可继续的任务', sessionId)
           const task = state.plan.tasks.find((item) => item.id === action.taskId)
           if (!task) return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId)
@@ -3114,7 +3228,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
          * 不在这里长出第二条状态机路径。
          */
         case 'updateAcceptance': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话还没有执行计划：没有可改验收的任务', sessionId)
           const task = state.plan.tasks.find((item) => item.id === action.taskId)
           if (!task) return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId)
@@ -3183,7 +3297,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
         case 'message': {
           // t3：传了 runId 就只在该 run 里找成员（找不到 → NOT_FOUND，不跨 run 退避）。
-          const state = stateOf(sessionId, runId)
+          const state = targetState()
           if (!state) {
             return runId !== undefined
               ? reject('NOT_FOUND', runNotFoundText(runId), sessionId, undefined, runId)
@@ -3256,7 +3370,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         }
 
         case 'resume': {
-          const state = loadState(sessionId)
+          const state = targetState()
           if (!state) return reject('NO_PLAN', '当前会话没有可恢复的运行', sessionId)
           if (action.taskId !== undefined && !state.plan.tasks.some((task) => task.id === action.taskId)) {
             return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId)
@@ -3280,7 +3394,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         case 'receipt': {
           // t3：传了 runId 就只在该 run 上跑门禁（同一道 preflightGate + acceptance），
           // 不存在/不属于本会话在上游 act 已回 NOT_FOUND，这里不会回退到活动 run。
-          const state = stateOf(sessionId, runId)
+          const state = targetState()
           if (!state) {
             return runId !== undefined
               ? reject('NOT_FOUND', runNotFoundText(runId), sessionId, undefined, runId)
@@ -3473,7 +3587,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
          * fail → `rework`（attempts+1 由 applyReceipt 负责）+ 把 reasons 作为必改项发回原作者。
          */
         case 'reviewTask': {
-          const state = stateOf(sessionId, runId)
+          const state = targetState()
           if (!state) {
             return runId !== undefined
               ? reject('NOT_FOUND', runNotFoundText(runId), sessionId, undefined, runId)

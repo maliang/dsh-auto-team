@@ -265,7 +265,9 @@ function LibraryContent(props: LibraryPageProps & { root: 'library' | 'panellist
     setResumeBusy(true)
     setResumeNotice(null)
     try {
-      const feedback = await actFeedback(view.act, { type: 'resume', memberId })
+      // r79：资料库是历史 drill-in（只读视图），继续成员的目标必须是**正在浏览的那个 run**，
+      // 不能依赖顶部选中的 run。
+      const feedback = await actFeedback(view.act, { type: 'resume', memberId }, openRunId ?? undefined)
       setResumeNotice({
         memberId,
         text: hintOf(feedback) ?? (feedback.ok ? '已请求继续该成员的会话' : '继续未生效'),
