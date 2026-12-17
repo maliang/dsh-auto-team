@@ -22,10 +22,10 @@ import {
   FLOW_CARD_GAP,
   FLOW_CARD_HEIGHT,
   FLOW_CARD_MIN_WIDTH,
-  FLOW_CONNECTOR_INSET,
   FLOW_MIN_WIDTH,
   FLOW_PADDING,
-  FLOW_STAGE_GAP,
+  FLOW_LANE_GAP,
+  FLOW_LANE_ROW_GAP,
   FLOW_STAGE_HEAD_GAP,
   FLOW_STAGE_HEAD_HEIGHT,
   flowLayoutOf,
@@ -85,21 +85,22 @@ function sampleFlow(): FlowView {
 
 /* ─────────────────── ① 阶段序与阅读序 ─────────────────── */
 
-test('r52①：阶段自上而下 = 同一波次内角色首次出现顺序；阶段/卡片 DOM 顺序与布局展平顺序一致', () => {
+test('r52①（r81）：无依赖边按角色分泳道（计划序首现定列序）；阶段/卡片 DOM 顺序与布局展平顺序一致', () => {
   const flow = sampleFlow()
   for (const width of [240, 296, 320, 509, 760, 1000]) {
     const layout = flowLayoutOf(flow, width)
     assert.deepEqual(layout.stages.map((s) => s.name), ['产品经理', '开发', 'QA 测试工程师', '评审', '发布'], `w=${width}`)
     assert.deepEqual(layout.stages.map((s) => s.displayIndex), ['01', '02', '03', '04', '05'])
+    assert.equal(layout.width, 24 + 5 * 240 + 4 * FLOW_LANE_GAP, `w=${width} 5 条 240px 泳道整图横滚`)
     for (let i = 0; i < layout.stages.length; i += 1) {
       const stage = layout.stages[i]!
       assert.equal(stage.index, i)
+      assert.equal(stage.laneIndex, i)
       assert.equal(stage.count, stage.nodes.length)
-      if (i > 0) {
-        const prev = layout.stages[i - 1]!
-        assert.equal(stage.y, prev.y + prev.height + FLOW_STAGE_GAP, `w=${width} 阶段 ${i} 的 y`)
-        assert.ok(stage.y > prev.y, '阶段自上而下严格递增')
-      }
+      // r81：5 条泳道并排顶对齐，x 按 laneIndex 递增、留 28px 走廊。
+      assert.equal(stage.width, 240, `w=${width} 泳道 ${i} 最小宽 240`)
+      assert.equal(stage.x, 12 + i * (240 + FLOW_LANE_GAP), `w=${width} 泳道 ${i} 的 x`)
+      assert.equal(stage.y, FLOW_PADDING, `w=${width} 泳道 ${i} 顶对齐`)
     }
     assert.deepEqual(
       layout.nodes.map((c) => c.node.id),
@@ -129,7 +130,7 @@ function overlaps(
   return a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
 }
 
-test('r52②：任意面板宽度下，阶段内卡片两两不重叠、尺寸不小于 240、不越过阶段块', () => {
+test('r52②：任意面板宽度下，泳道内卡片两两不重叠、不越过泳道块，多条泳道并排不重叠', () => {
   const flow = sampleFlow()
   for (const width of [240, 296, 320, 400, 509, 510, 760, 1000]) {
     const layout = flowLayoutOf(flow, width)
@@ -137,7 +138,7 @@ test('r52②：任意面板宽度下，阶段内卡片两两不重叠、尺寸�
       assert.ok(stage.cols >= 1 && stage.rows >= 1)
       assert.equal(stage.cols * stage.rows >= stage.nodes.length, true)
       assert.equal(stage.headHeight, FLOW_STAGE_HEAD_HEIGHT)
-      assert.equal(stage.height, FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + stage.rows * FLOW_CARD_HEIGHT + (stage.rows - 1) * FLOW_CARD_GAP)
+      assert.equal(stage.height, FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + stage.rows * FLOW_CARD_HEIGHT + (stage.rows - 1) * FLOW_LANE_ROW_GAP)
       for (const [i, a] of stage.nodes.entries()) {
         num(a.x, 'card.x'); num(a.y, 'card.y'); num(a.width, 'card.width'); num(a.height, 'card.height')
         assert.equal(a.height, FLOW_CARD_HEIGHT)
@@ -158,7 +159,8 @@ test('r52②：任意面板宽度下，阶段内卡片两两不重叠、尺寸�
         // card.x 是视口内绝对坐标；stage.x 已含 12px 左内边距。
         assert.ok(Math.abs(card.x - (stage.x + col * (card.width + FLOW_CARD_GAP))) < 0.05)
       })
-      // 阶段内容宽不超出画布（布局自身不制造横向溢出；<240 的滚动由画布最小宽兜底）。
+      // r81：多条泳道放不下时保持 240px 最小宽、整图横向滚动（layout.width 可大于面板宽）。
+      assert.equal(layout.width, 24 + 5 * 240 + 4 * FLOW_LANE_GAP)
       assert.ok(stage.x >= 0 && stage.x + stage.width <= layout.width + 0.01)
     }
   }
@@ -166,62 +168,85 @@ test('r52②：任意面板宽度下，阶段内卡片两两不重叠、尺寸�
 
 /* ─────────────────── ③ 阶段连接线 ─────────────────── */
 
-test('r52③（r78/r80）：相邻波次从源波底中线分叉到目标波每块顶中线、两端各留 4px；同波块间零连线；无任务级边', () => {
-  // 同波 5 个角色块：块与块之间不连线（阅读顺序由纵向布局表达）。
-  const sameWave = sampleFlow()
+test('r52③（r81）：每条依赖边一条连线——同链贴卡竖线、跨链走泳道间隙折线；无依赖边零连线', () => {
+  // 无依赖边 → 5 条角色泳道、零连线。
+  const noEdges = sampleFlow()
   for (const width of [240, 296, 320, 509, 760, 1000]) {
-    const layout = flowLayoutOf(sameWave, width)
-    assert.equal(layout.stages.length, 5, `w=${width} 同波 5 个角色块`)
-    assert.deepEqual(layout.stageLinks, [], `w=${width} 同波块间零连线`)
+    const layout = flowLayoutOf(noEdges, width)
+    assert.equal(layout.stages.length, 5, `w=${width} 无依赖边 → 5 条角色泳道`)
+    assert.deepEqual(layout.stageLinks, [], `w=${width} 无依赖边 → 零连线`)
   }
-  // 两波样本：波0[9:00,9:01) = pm+dev×3；波1[10:00,10:01) = qa×2+review×2+ops×2。
-  const t0 = at(9)
-  const t1 = at(10)
-  const twoWave = flowOf(
-    sampleFlow().nodes.map((n, i) => ({
-      ...n,
-      duration: { ...n.duration, startAt: i < 4 ? t0 : t1, endAt: (i < 4 ? t0 : t1) + 60_000 },
-    })),
-  )
+  // 菱形并行链路：t1 → (t2,t3) 两个并行 dev 链，各自 t2→t5→t7→t9、t3→t6→t8→t10；t4 无依赖边自成一链。
+  const chained = sampleFlow()
+  chained.edges = [
+    { from: 't1', to: 't2', upstreamDone: true },
+    { from: 't1', to: 't3', upstreamDone: true },
+    { from: 't2', to: 't5', upstreamDone: true },
+    { from: 't3', to: 't6', upstreamDone: false },
+    { from: 't5', to: 't7', upstreamDone: true },
+    { from: 't6', to: 't8', upstreamDone: true },
+    { from: 't7', to: 't9', upstreamDone: false },
+    { from: 't8', to: 't10', upstreamDone: true },
+  ]
+  const expectedLinks: Array<[string, string, number, number, boolean]> = [
+    ['t1->t2', 'cross', 0, 1, true],
+    ['t1->t3', 'cross', 0, 2, true],
+    ['t2->t5', 'same', 1, 1, true],
+    ['t3->t6', 'same', 2, 2, false],
+    ['t5->t7', 'same', 1, 1, true],
+    ['t6->t8', 'same', 2, 2, true],
+    ['t7->t9', 'same', 1, 1, false],
+    ['t8->t10', 'same', 2, 2, true],
+  ]
   for (const width of [240, 296, 320, 509, 760, 1000]) {
-    const layout = flowLayoutOf(twoWave, width)
-    assert.deepEqual(layout.stages.map((s) => s.key), ['0:pm', '0:dev', '1:qa', '1:review', '1:ops'], `w=${width}`)
-    // r80：目标波（波1）并排时每块一条入线；退化（stacked）时只连首块。
-    const wave1 = layout.stages.filter((s) => s.key.startsWith('1:'))
-    const wave1Layout = wave1[0]!.waveLayout
-    const expectedTargets = wave1Layout === 'stacked' ? [wave1[0]!] : wave1
-    const expectedCount = wave1Layout === 'parallel' ? 3 : 1
-    assert.equal(expectedTargets.length, expectedCount, `w=${width} 波1 ${wave1Layout} 入线数`)
-    assert.equal(expectedTargets.length, width >= 756 ? 3 : 1, `w=${width} 756 起波1（3 块）可并排`)
-    assert.equal(layout.stageLinks.length, expectedTargets.length, '入线数 = 目标块数（退化仅首块）')
-    assert.equal(new Set(layout.stageLinks.map((l) => l.key)).size, layout.stageLinks.length, '连接线 key 唯一')
-    const wave0 = layout.stages.filter((s) => s.key.startsWith('0:'))
-    const sourceBottom = Math.max(...wave0.map((s) => s.y + s.height))
-    layout.stageLinks.forEach((link, i) => {
-      const prev = layout.stages[link.fromIndex]!
-      const next = layout.stages[link.toIndex]!
-      assert.equal(link.fromWave, 0)
-      assert.equal(link.toWave, 1)
-      assert.equal(link.fromIndex, 1, '锚点代表块 = 波0 最后一块（dev）')
-      assert.equal(link.toIndex, expectedTargets[i]!.index, '按块序依次连到目标块')
-      assert.equal(next.key, expectedTargets[i]!.key)
-      assert.equal(link.key, `${prev.key}->${next.key}`)
-      assert.equal(link.key, `0:dev->${next.key}`)
-      assert.equal(link.upstreamDone, false, '波0 含 running/pending 任务 → 非全完成')
+    const layout = flowLayoutOf(chained, width)
+    // t1 分叉 t2/t3 → 两条并行 dev 泳道；同角色在两条链上各自出现、不合并；t4 单卡一链。
+    assert.deepEqual(
+      layout.stages.map((s) => s.key),
+      ['lane:0:pm', 'lane:1:dev', 'lane:2:dev', 'lane:3:dev'],
+      `w=${width} 两条并行 dev 链 + 自成一链的 t4`,
+    )
+    assert.deepEqual(
+      layout.stages.map((s) => s.name),
+      ['产品经理', '开发 → QA 测试工程师 → 评审 → 发布', '开发 → QA 测试工程师 → 评审 → 发布', '开发'],
+      `w=${width} 链名折叠入口→末尾角色序列`,
+    )
+    assert.deepEqual(layout.stages.map((s) => s.count), [1, 4, 4, 1], `w=${width}`)
+    assert.equal(layout.width, 24 + 4 * 240 + 3 * FLOW_LANE_GAP, `w=${width} 4 条 240px 泳道整图横滚`)
+    for (let i = 1; i < layout.stages.length; i += 1) {
+      const prev = layout.stages[i - 1]!
+      const cur = layout.stages[i]!
+      assert.equal(cur.y, prev.y, '泳道顶对齐')
+      assert.equal(cur.x, prev.x + prev.width + FLOW_LANE_GAP, '泳道走廊 28px')
+    }
+    assert.equal(layout.stageLinks.length, 8, `w=${width} 每条依赖边一条连线`)
+    assert.equal(new Set(layout.stageLinks.map((l) => l.key)).size, 8, '连接线 key 唯一')
+    assert.deepEqual(
+      layout.stageLinks.map((l) => [l.key, l.kind, l.fromIndex, l.toIndex, l.upstreamDone]),
+      expectedLinks,
+      `w=${width} 连线起止泳道与实/虚线取边字段`,
+    )
+    for (const link of layout.stageLinks) {
+      const s = layout.nodes.find((c) => c.node.id === link.fromTask)!
+      const t = layout.nodes.find((c) => c.node.id === link.toTask)!
       assert.ok(!/NaN|undefined|Infinity/.test(link.d), `w=${width} d 串非法：${link.d}`)
-      const points = link.d.match(/-?\d+(?:\.\d+)?/g)!.map(Number)
-      assert.equal(points.length, 4, '直线 = 起止两点（x1 y1 x2 y2）')
-      assert.equal(points[0], layout.width / 2, '起点 x = 源波底中线')
-      assert.equal(points[2], Math.round((next.x + next.width / 2) * 100) / 100, '终点 x = 目标块顶中线（round2）')
-      assert.equal(points[1], Math.round((sourceBottom + FLOW_CONNECTOR_INSET) * 100) / 100, '起点：源波底 +4')
-      assert.equal(points[3], Math.round((next.y - FLOW_CONNECTOR_INSET) * 100) / 100, '终点：目标块顶 −4')
-      const tail = points[3]! - points[1]!
-      assert.ok(tail >= FLOW_ARROW_SIZE, `箭杆 ${tail}px 至少容纳 8px 箭头`)
-      assert.equal(tail, FLOW_STAGE_GAP - FLOW_CONNECTOR_INSET * 2, '波间距 28 − 两端内缩')
-      assert.ok(points[3]! <= next.y, '箭头尖端不进入下一块阶段头')
-    })
+      if (link.kind === 'same') {
+        // 同链：同列（cols=1）竖线，起于上卡底、止于下卡顶。
+        assert.ok(t.y > s.y)
+        assert.equal(link.d, `M ${s.x + s.width / 2} ${s.y + FLOW_CARD_HEIGHT} L ${t.x + t.width / 2} ${t.y}`)
+        assert.equal(s.x, t.x)
+      } else {
+        // 跨链：从源卡右边出、沿泳道间隙走廊折到目标卡左边。
+        const from = layout.stages[link.fromIndex]!
+        assert.equal(
+          link.d,
+          `M ${s.x + s.width} ${s.y + FLOW_CARD_HEIGHT / 2} H ${from.x + from.width + FLOW_LANE_GAP / 2} V ${t.y + FLOW_CARD_HEIGHT / 2} H ${t.x}`,
+        )
+        assert.ok(link.toIndex > link.fromIndex)
+      }
+    }
   }
-  // 单阶段：没有任务级边、没有阶段连接线。
+  // 单阶段：没有依赖边、没有连接线。
   const single = flowLayoutOf(flowOf([nodeOf('t1', 'pm', '产品经理')]), 296)
   assert.deepEqual(single.stageLinks, [])
 })
@@ -283,7 +308,7 @@ test('r52④：确定性与不改输入——同输入两次 deepEqual；计划/
   assert.deepEqual(a, b)
   assert.deepEqual(flow, snapshot, '布局不得改写输入（含 edges 顺序、column/row）')
 
-  // 同波内打乱出现顺序：块序 = 波内新首次出现顺序（同一波次内只依赖计划顺序）。
+  // 打乱出现顺序：無依赖边时泳道列序 = 计划首次出现顺序。
   const reordered = flowOf([
     nodeOf('x1', 'ops', '发布'),
     nodeOf('x2', 'dev', '开发'),
@@ -291,7 +316,7 @@ test('r52④：确定性与不改输入——同输入两次 deepEqual；计划/
     nodeOf('x4', 'pm', '产品经理'),
   ])
   const layout = flowLayoutOf(reordered, 296)
-  assert.deepEqual(layout.stages.map((s) => s.key), ['0:ops', '0:dev', '0:pm'])
+  assert.deepEqual(layout.stages.map((s) => s.key), ['lane:0:ops', 'lane:1:dev', 'lane:2:pm'])
   assert.deepEqual(layout.stages.map((s) => s.count), [2, 1, 1])
 })
 
@@ -321,8 +346,8 @@ test('r52⑤：两色区分实/虚线连接线，图例文字给出含义（不�
   assert.match(css, /\[data-flow-legend\] \[data-legend-line\]\s*\{[^}]*border-top:\s*2px solid var\(--dsw-alias-label-secondary/)
   assert.match(css, /\[data-legend-line="solid"\]\s*\{[^}]*border-top-color:\s*var\(--dsw-alias-state-success-primary/)
   assert.match(css, /\[data-legend-line="dashed"\]\s*\{[^}]*border-top-style:\s*dashed/)
-  assert.match(FLOW_SOURCE, /实线 = 上一波次全部完成/)
-  assert.match(FLOW_SOURCE, /虚线 = 上一波次未全部完成/)
+  assert.match(FLOW_SOURCE, /实线 = 上游已完成/)
+  assert.match(FLOW_SOURCE, /虚线 = 上游未完成/)
   // 依赖徽标：pending>0 用 warn 色 + 数字（↑N）+ title 全文；pending=0 不用警示色。
   assert.match(css, /\[data-flow-dep\]\[data-pending\]:not\(\[data-pending="0"\]\)\s*\{[^}]*color:\s*var\(--dsw-alias-state-warn-primary/)
   assert.match(FLOW_SOURCE, /data-flow-dep[\s\S]{0,200}?data-pending=\{String\(card\.upstreamPending\)\}/)

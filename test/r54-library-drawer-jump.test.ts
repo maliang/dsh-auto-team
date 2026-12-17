@@ -296,14 +296,14 @@ test('r54 ① 进行中 run：角色卡与流程图节点都能跳（同源判�
   // r75：阶段画布无障碍名 + 阶段头；单阶段无连接线，不追加线型说明。
   const canvas = byHook(flowNodes, 'data-flow-canvas')
   assert.ok(canvas, '必须渲染画布 [data-flow-canvas]')
-  assert.equal(canvas.props['aria-label'], '阶段流程，共 1 个阶段、1 个任务，自上而下')
+  assert.equal(canvas.props['aria-label'], '链路流程，共 1 条链路、1 个任务，每条链路自上而下流转')
   assert.equal(canvas.props.role, 'group')
   assert.equal(node.props['data-flow-stage-index'], '0', '节点所属阶段索引来自新布局')
   assert.equal(node.props['data-flow-row'], '0')
   assert.equal(node.props['data-flow-col'], '0')
   const stageHead = byHook(flowNodes, 'data-flow-stage-head')
   assert.ok(stageHead, '必须渲染阶段头 [data-flow-stage-head]')
-  assert.equal(stageHead.props['aria-label'], '阶段 01：高级全栈工程师，共 1 个任务')
+  assert.equal(stageHead.props['aria-label'], '链路 01：高级全栈工程师，共 1 个任务')
 
   // 三个入口的判定必须同一结果（不是各写一套）。
   const sources = [

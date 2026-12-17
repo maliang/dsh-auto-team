@@ -20,6 +20,8 @@ import { readFileSync } from 'node:fs'
 import * as viewmodel from '../src/client/viewmodel.ts'
 import {
   FLOW_CARD_HEIGHT,
+  FLOW_LANE_GAP,
+  FLOW_LANE_ROW_GAP,
   FLOW_ROLE_FALLBACK,
   FLOW_STAGE_HEAD_GAP,
   FLOW_STAGE_HEAD_HEIGHT,
@@ -28,7 +30,7 @@ import {
   flowRoleNameOf,
   statusBadge,
 } from '../src/client/viewmodel.ts'
-import type { FlowNodeView, FlowView, TaskStatus } from '../src/shared/types.ts'
+import type { FlowEdgeView, FlowNodeView, FlowView, TaskStatus } from '../src/shared/types.ts'
 
 const ROOT = new URL('../', import.meta.url)
 const SOURCE = readFileSync(new URL('../src/client/viewmodel.ts', import.meta.url), 'utf8')
@@ -65,8 +67,8 @@ function nodeOf(id: string, startAt: number | undefined, extra: Partial<FlowNode
   }
 }
 
-function flowOf(nodes: FlowNodeView[]): FlowView {
-  return { nodes, edges: [], columns: 1, rows: 1 }
+function flowOf(nodes: FlowNodeView[], edges: FlowEdgeView[] = []): FlowView {
+  return { nodes, edges, columns: 1, rows: 1 }
 }
 
 function geomOf(layout: ReturnType<typeof flowLayoutOf>) {
@@ -112,8 +114,8 @@ test('r71①：角色名 roleName → roleId → 兜底；阶段名与卡片 rol
     ]),
     296,
   )
-  // r78：a[9:00,11:00) 覆盖 b@10:00 → 同波同角色合并一块（阶段名取首节点）；无时间 c 归末尾波。
-  assert.deepEqual(layout.stages.map((s) => [s.key, s.name]), [['0:dev', '前端工程师'], [`1:${FLOW_ROLE_FALLBACK}`, FLOW_ROLE_FALLBACK]])
+  // r81：无依赖边 → 按角色分泳道；dev 泳道内两张卡按时间排序，链名折叠为「前端工程师 → 后端工程师」。
+  assert.deepEqual(layout.stages.map((s) => [s.key, s.name]), [['lane:0:dev', '前端工程师 → 后端工程师'], [`lane:1:${FLOW_ROLE_FALLBACK}`, FLOW_ROLE_FALLBACK]])
   assert.deepEqual(layout.stages[0]!.nodes.map((c) => c.cell.roleText), ['前端工程师', '后端工程师'])
   assert.equal(layout.stages[1]!.nodes[0]!.cell.roleText, FLOW_ROLE_FALLBACK)
   // FlowCanvas 首行角色前缀与阶段名同用 cell.roleText / stage.name。
@@ -136,10 +138,10 @@ test('r71②：阶段内已计时的按 startAt→endAt→计划序升序在前�
     nodeOf('none2', undefined),
   ]
   const layout = flowLayoutOf(flowOf(nodes), 510)
-  assert.deepEqual(layout.stages.map((s) => s.key), ['0:dev', '1:dev'])
-  assert.deepEqual(layout.stages.map((s) => s.count), [4, 2])
-  assert.deepEqual(layout.stages[0]!.nodes.map((c) => c.node.id), ['early', 'sameB', 'sameA', 'late'])
-  assert.deepEqual(layout.stages[1]!.nodes.map((c) => c.node.id), ['none1', 'none2'])
+  // r81：无依赖边 → 同角色 dev 全部落同一条泳道，已计时按时间升序在前、无时间按计划序在尾。
+  assert.deepEqual(layout.stages.map((s) => s.key), ['lane:0:dev'])
+  assert.deepEqual(layout.stages.map((s) => s.count), [6])
+  assert.deepEqual(layout.stages[0]!.nodes.map((c) => c.node.id), ['early', 'sameB', 'sameA', 'late', 'none1', 'none2'])
   assert.deepEqual(layout.nodes.map((c) => c.node.id), ['early', 'sameB', 'sameA', 'late', 'none1', 'none2'])
   // 同 startAt：endAt 早的在前。
   assert.equal(layout.stages[0]!.nodes[1]!.node.id, 'sameB')
@@ -152,11 +154,11 @@ test('r71②：阶段内已计时的按 startAt→endAt→计划序升序在前�
     ]),
     296,
   )
-  assert.deepEqual(statusMix.stages.map((s) => s.key), ['0:dev', '1:dev'])
+  assert.deepEqual(statusMix.stages.map((s) => s.key), ['lane:0:dev'])
   assert.deepEqual(statusMix.nodes.map((c) => c.node.id), ['datedPending', 'undatedDone'])
 })
 
-test('r71②：阶段内网格 row-major 且任意两张卡片矩形不重叠；阶段块自上而下不重叠', () => {
+test('r71②：阶段内网格 row-major 且任意两张卡片矩形不重叠；多条泳道并排不重叠', () => {
   const nodes: FlowNodeView[] = []
   // r78：7 卡同波（start 每 5 分钟递增，但全部 endAt 9:00 互相重叠）→ 一块 dev(4) + 一块 qa(3) 同一波内两角色块。
   for (let i = 0; i < 7; i += 1) nodes.push(nodeOf(`n${i}`, at(0, 8, i * 5), {
@@ -168,8 +170,9 @@ test('r71②：阶段内网格 row-major 且任意两张卡片矩形不重叠；
     a.x < b.x + b.width - 0.01 && b.x < a.x + a.width - 0.01 && a.y < b.y + b.height - 0.01 && b.y < a.y + a.height - 0.01
   for (const width of [240, 296, 510, 760, 1000]) {
     const layout = flowLayoutOf(flowOf(nodes), width)
-    assert.deepEqual(layout.stages.map((s) => [s.key, s.count]), [['0:dev', 4], ['0:qa', 3]], `w=${width} 同波两角色块、计划序首节点决定块序`)
-    assert.deepEqual(layout.stageLinks, [], `w=${width} 同波块间无连接线`)
+    // r81：无依赖边 → 按角色分泳道；计划序首次出现的角色决定列序（dev 在前）。
+    assert.deepEqual(layout.stages.map((s) => [s.key, s.count]), [['lane:0:dev', 4], ['lane:1:qa', 3]], `w=${width} 两角色各一条泳道、计划序首现定列序`)
+    assert.deepEqual(layout.stageLinks, [], `w=${width} 无依赖边 → 无任务级连线`)
     for (let i = 0; i < layout.nodes.length; i += 1) {
       const card = layout.nodes[i]!
       assert.ok(card.width > 0 && card.height === FLOW_CARD_HEIGHT)
@@ -184,32 +187,19 @@ test('r71②：阶段内网格 row-major 且任意两张卡片矩形不重叠；
     for (let i = 0; i < layout.stages.length; i += 1) {
       const stage = layout.stages[i]!
       assert.equal(stage.headHeight, FLOW_STAGE_HEAD_HEIGHT)
-      assert.equal(stage.height, FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + stage.rows * FLOW_CARD_HEIGHT + (stage.rows - 1) * 6)
+      assert.equal(stage.height, FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + stage.rows * FLOW_CARD_HEIGHT + (stage.rows - 1) * FLOW_LANE_ROW_GAP)
       assert.equal(stage.nodes.length, stage.count)
       // 阶段内 row-major：row = floor(i/cols)，col = i%cols，最后一行左对齐。
       stage.nodes.forEach((card, index) => {
         assert.equal(card.row, Math.floor(index / stage.cols))
         assert.equal(card.col, index % stage.cols)
       })
-      // r80：阶段块互不重叠——同波并排共享 y 且水平留 6px 间距；跨波/退化则竖向在上一波底 +28 之下。
-      const waveOf = (key: string): number => Number(key.split(':')[0])
+      // r81：多条泳道并排顶对齐、水平留 28px 走廊；宽度不够时仍保持 240px 最小宽（整图横向滚动）。
       for (let j = i + 1; j < layout.stages.length; j += 1) {
         const other = layout.stages[j]!
-        if (waveOf(stage.key) === waveOf(other.key)) {
-          assert.equal(stage.waveLayout, other.waveLayout, '同波块形态一致')
-          if (stage.waveLayout === 'parallel') {
-            assert.equal(stage.y, other.y, '并排同 y')
-            assert.ok(stage.x + stage.width + 6 <= other.x + 0.01, '并排块水平不重叠、间距 6')
-          } else {
-            assert.equal(stage.waveLayout, 'stacked')
-            assert.ok(other.y >= stage.y + stage.height + 28 - 0.01, '退化块竖向不重叠、间距 28')
-          }
-        } else {
-          const prevWaveBottom = Math.max(
-            ...layout.stages.filter((s) => waveOf(s.key) < waveOf(other.key)).map((s) => s.y + s.height),
-          )
-          assert.ok(other.y >= prevWaveBottom + 28 - 0.01, '跨波：下一波顶在上一波最高块底 +28 之下')
-        }
+        assert.equal(stage.y, other.y, '并排泳道顶对齐')
+        assert.equal(other.x, Math.round((stage.x + stage.width + FLOW_LANE_GAP) * 100) / 100, '泳道间距 28')
+        assert.ok(stage.width >= 240 - 0.01)
       }
     }
   }
@@ -234,15 +224,21 @@ test('r71③：阶段连接线 z2 在阶段头 z1 与卡片 z3 之间；卡片�
 
 test('r71③：未完成 = 虚线 label-secondary，上一阶段全完成 = 实线 success-primary；箭头两色分开', () => {
   const css = flowCssBlock()
-  // 两波之间一条线；上一波不是全 done → upstreamDone=false。
-  const pendingLink = flowLayoutOf(flowOf([nodeOf('a', at(0, 9), { roleId: 'pm', roleName: '产品经理' }), nodeOf('b', at(0, 10))]), 296).stageLinks[0]!
+  // r81：r81 起连线来自依赖边，upstreamDone 取边字段（不再由源块 allDone 推导）。
+  const pendingLink = flowLayoutOf(
+    flowOf(
+      [nodeOf('a', at(0, 9), { roleId: 'pm', roleName: '产品经理' }), nodeOf('b', at(0, 10))],
+      [{ from: 'a', to: 'b', upstreamDone: false }],
+    ),
+    296,
+  ).stageLinks[0]!
   assert.equal(pendingLink.upstreamDone, false)
-  // 上一阶段全 done → 实线。
+  assert.equal(pendingLink.kind, 'same', '单父单子 → 同链')
   const doneLink = flowLayoutOf(
-    flowOf([
-      nodeOf('a', at(0, 9), { roleId: 'pm', roleName: '产品经理', status: 'done' }),
-      nodeOf('b', at(0, 10), { status: 'pending' }),
-    ]),
+    flowOf(
+      [nodeOf('a', at(0, 9), { roleId: 'pm', roleName: '产品经理', status: 'done' }), nodeOf('b', at(0, 10), { status: 'pending' })],
+      [{ from: 'a', to: 'b', upstreamDone: true }],
+    ),
     296,
   ).stageLinks[0]!
   assert.equal(doneLink.upstreamDone, true)
@@ -266,11 +262,12 @@ test('r71③：未完成 = 虚线 label-secondary，上一阶段全完成 = 实�
 
   // 画布与图例文案解释两种线型；FlowCanvas 依据 layout.stageLinks 渲染并给 done/undone markerEnd。
   const canvas = readFileSync(new URL('../src/client/views/FlowCanvas.tsx', import.meta.url), 'utf8')
-  assert.match(canvas, /实线箭头表示上一波次全部完成，虚线表示未全部完成/)
-  // r80：两段图例文案仍在（title 改为按并集用「；」拼接），并新增「同时」语义段。
-  assert.match(canvas, /'实线 = 上一波次全部完成'/)
-  assert.match(canvas, /'虚线 = 上一波次未全部完成'/)
-  assert.match(canvas, /并排或标「同时」的阶段块 = 同一波次同时进行/)
+  // r81：画布 aria 与图例文案改为「上游已完成/未完成」，并解释并排链路 = 并行流转。
+  assert.match(canvas, /实线箭头表示上游已完成，虚线表示上游未完成/)
+  assert.match(canvas, /'实线 = 上游已完成'/)
+  assert.match(canvas, /'虚线 = 上游未完成'/)
+  assert.match(canvas, /并排的多条链路 = 并行流转，各自独立/)
+  assert.match(canvas, /并排的多条链路相互并行、各自独立/)
   assert.match(canvas, /\.join\('；'\)/)
   assert.match(canvas, /data-upstream-done=\{link\.upstreamDone \? 'true' : 'false'\}/)
   assert.match(canvas, /markerEnd=\{`url\(#\$\{markerId\}-\$\{link\.upstreamDone \? 'done' : 'undone'\}\)`\}/)
@@ -296,14 +293,14 @@ test('r71④：无时间轴/刻度/空档导出；任意时间跨度几何逐字
   const oneMinute = flowLayoutOf(make(at(0, 9), 60_000), 296)
   const thirtyDays = flowLayoutOf(make(at(0, 9), 30 * 24 * 60 * 60 * 1000), 296)
   const halfYear = flowLayoutOf(make(at(0, 9), 180 * 24 * 60 * 60 * 1000), 296)
-  // r78：重叠 1 分钟窗 → 同波两角色块无连线；30 天/180 天间隔 → 两波两块一条线（几何与空档大小无关）。
+  // r81：无依赖边 → 两角色两条泳道，时间跨度只影响泳道内时间排序，不改变几何（1 分钟/30 天/180 天一致）。
   assert.equal(oneMinute.stages.length, 2)
   assert.equal(oneMinute.stageLinks.length, 0)
   assert.equal(thirtyDays.stages.length, 2)
-  assert.equal(thirtyDays.stageLinks.length, 1)
+  assert.equal(thirtyDays.stageLinks.length, 0)
   assert.deepEqual(thirtyDays.stages.map((s) => [s.key, s.y, s.height]), halfYear.stages.map((s) => [s.key, s.y, s.height]))
   assert.deepEqual(geomOf(thirtyDays), geomOf(halfYear))
-  assert.notDeepEqual(geomOf(thirtyDays), geomOf(oneMinute))
+  assert.deepEqual(geomOf(thirtyDays), geomOf(oneMinute))
   // 布局对象没有旧时间轴字段。
   for (const field of ['axis', 'ticks', 'gaps', 'backlog', 'lanes', 'edges']) {
     assert.equal(field in oneMinute, false, `FlowLayout 不应再有 ${field}`)
@@ -318,7 +315,8 @@ test('r71④：无时间轴/刻度/空档导出；任意时间跨度几何逐字
 test('r71④：刻度/空档/未开始区/泳道 钩子与样式在 FlowCanvas 和 flow 样式段中计数为 0', () => {
   const canvas = readFileSync(new URL('../src/client/views/FlowCanvas.tsx', import.meta.url), 'utf8')
   const css = flowCssBlock()
-  for (const hook of ['data-flow-axis', 'data-flow-tick', 'data-flow-gap', 'data-gap-', 'data-flow-backlog', 'data-flow-lane', 'data-flow-zone', 'data-flow-edge-focus']) {
+  // r81：data-flow-lane-index 是新的泳道序号钩子（不再使用 data-flow-lane），其余旧钩子仍须为 0。
+  for (const hook of ['data-flow-axis', 'data-flow-tick', 'data-flow-gap', 'data-gap-', 'data-flow-backlog', 'data-flow-lane=', 'data-flow-lane ', 'data-flow-zone', 'data-flow-edge-focus']) {
     assert.ok(!canvas.includes(hook), `FlowCanvas 仍含旧钩子 ${hook}`)
     assert.ok(!css.includes(hook), `flow 样式仍含旧钩子 ${hook}`)
   }
@@ -336,10 +334,10 @@ test('r71：确定性——同输入两次 deepEqual；r78 布局阶段由时间
   ]
   const layout = flowLayoutOf(flowOf(nodes), 400)
   assert.deepEqual(flowLayoutOf(flowOf(nodes), 400), layout)
-  // r78：b(day0 8:00) → 0:dev；a(day3 9:00) → 1:qa；c 无时间 → 2:qa（同角色跨波重复，不合并）。
-  assert.deepEqual(layout.stages.map((s) => s.key), ['0:dev', '1:qa', '2:qa'])
-  assert.deepEqual(layout.stages.map((s) => s.nodes.map((c) => c.node.id)), [['b'], ['a'], ['c']])
-  assert.deepEqual(layout.nodes.map((c) => c.node.id), ['b', 'a', 'c'])
+  // r81：无依赖边 → 按计划序首次出现分泳道：qa（首卡 a）在前、dev（b）在后；qa 泳道内 a 已计时在前、c 无时间在后。
+  assert.deepEqual(layout.stages.map((s) => s.key), ['lane:0:qa', 'lane:1:dev'])
+  assert.deepEqual(layout.stages.map((s) => s.nodes.map((c) => c.node.id)), [['a', 'c'], ['b']])
+  assert.deepEqual(layout.nodes.map((c) => c.node.id), ['a', 'c', 'b'])
   // 空计划恒等。
   assert.deepEqual(flowLayoutOf({ nodes: [], edges: [], columns: 0, rows: 0 }, 296), {
     width: 296,

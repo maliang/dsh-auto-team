@@ -1142,7 +1142,7 @@ test('TaskTable：两行式任务行、token/用时 data-cell、展开详情与�
   assert.equal(code.includes('toLocaleString'), false, 'token 文案只能来自 viewmodel.tokenTextOf（动态单位）')
 })
 
-test('FlowCanvas：r75 竖向阶段流程——阶段头（序号/图标/名称/×N）+ 卡片 + 自上而下连接线', () => {
+test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/链路名/×N）+ 并排链路 + 卡片 + 任务级连线', () => {
   const code = viewCode('FlowCanvas')
   assert.match(code, /data-region="task-flow"/)
   assert.match(code, /data-flow-canvas/)
@@ -1156,9 +1156,12 @@ test('FlowCanvas：r75 竖向阶段流程——阶段头（序号/图标/名称/
   assert.match(code, /data-flow-stage-index=/)
   assert.match(code, /data-flow-row=/)
   assert.match(code, /data-flow-col=/)
+  // r81：泳道 wrapper 带 laneIndex 索引属性；旧的同名泳道钩子 data-flow-lane=（r70 时间轴）已退场。
+  assert.match(code, /data-flow-lane-index=\{String\(stage\.laneIndex\)\}/)
+  assert.equal(code.includes('data-flow-lane='), false, '旧 r70 data-flow-lane= 应已删除')
   for (const retired of [
-    'data-flow-lane-index',
-    'data-flow-lane',
+    'data-flow-lane=',
+    'data-flow-lane ',
     'data-flow-zone',
     'data-flow-backlog',
     'data-flow-axis',
@@ -1179,7 +1182,7 @@ test('FlowCanvas：r75 竖向阶段流程——阶段头（序号/图标/名称/
   assert.match(code, /STAGE_ICON_PATHS\[stage\.icon\]/)
   assert.match(code, /data-flow-stage-name title=\{stage\.name\}/)
   assert.match(code, /×\$\{stage\.count\}/)
-  assert.match(code, /阶段 \$\{stage\.displayIndex\}：\$\{stage\.name\}，共 \$\{stage\.count\} 个任务/)
+  assert.match(code, /链路 \$\{stage\.displayIndex\}：\$\{stage\.name\}，共 \$\{stage\.count\} 个任务/)
   // 卡片：首行 角色 · 标题，第二行 时长 / 上游 / 状态 / 跳转箭头。
   assert.match(code, /data-flow-line="title"/)
   assert.match(code, /data-flow-node-role title=\{cell\.roleText\}/)
@@ -1188,15 +1191,20 @@ test('FlowCanvas：r75 竖向阶段流程——阶段头（序号/图标/名称/
   assert.match(code, /data-flow-status/)
   assert.match(code, /data-flow-dep/)
   assert.match(code, /data-flow-node-jump/)
-  // 图例：线型表达「上一波次是否全部完成」。
+  // 图例：并排链路并行语义 + 线型表达「上游是否已完成」。
   assert.match(code, /data-flow-legend/)
+  assert.match(code, /data-legend-lanes="parallel"/)
   assert.match(code, /data-legend-line="solid"/)
   assert.match(code, /data-legend-line="dashed"/)
-  assert.match(code, /实线 = 上一波次全部完成/)
-  assert.match(code, /虚线 = 上一波次未全部完成/)
+  assert.match(code, /并排的多条链路 = 并行流转，各自独立/)
+  assert.match(code, /实线 = 上游已完成/)
+  assert.match(code, /虚线 = 上游未完成/)
   // 无障碍名 + 稳定 id + 宽度量测。
-  assert.match(code, /阶段流程，共 \$\{layout\.stages\.length\} 个阶段、\$\{layout\.nodes\.length\} 个任务，自上而下/)
-  assert.match(code, /实线箭头表示上一波次全部完成，虚线表示未全部完成/)
+  assert.match(code, /链路流程，共 \$\{layout\.stages\.length\} 条链路、\$\{layout\.nodes\.length\} 个任务，每条链路自上而下流转/)
+  assert.match(code, /实线箭头表示上游已完成，虚线表示上游未完成/)
+  assert.match(code, /并排的多条链路相互并行、各自独立/)
+  assert.ok(!code.includes('waveLayout'))
+  assert.ok(!code.includes('上一波次'))
   assert.match(code, /useId\(/)
   assert.match(code, /ResizeObserver/)
   assert.match(code, /clientWidth/)
