@@ -2658,83 +2658,33 @@ export interface TaskOverviewView {
 }
 
 /**
- * 「进行中」口径的唯一判定（r74；见 docs/teamflow/2026-11-05-r18-panel-refine/t1-task-list.md §3.1）：
- * `status ∉ { done, cancelled, skipped }`。pending / blocked / ready / running / paused / gate /
- * review / rework / waiting / failed / interrupted 都仍需用户关注，全部算进行中；
- * cancelled / skipped 是用户主动终止的终态，两个分组都不出现。
- */
-export function isOngoingTaskStatus(status: string | null | undefined): boolean {
-  return status !== 'done' && status !== 'cancelled' && status !== 'skipped'
-}
-
-/** 最近完成的排序键：只有有限正数的 `evidence.at` 才算门禁时间，其余（缺失/非数字/非有限/非正）一律当「没有」。 */
-function evidenceAtScoreOf(task: { evidence?: { at?: unknown } | null } | null | undefined): number {
-  const at = (task as { evidence?: { at?: unknown } | null } | null | undefined)?.evidence?.at
-  return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : -Infinity
-}
-
-/**
- * 「最近完成」的唯一判定点（r74；纯函数，可单测）：只在 `status === 'done'` 的任务里挑，
- * 排序键按字典序：
- *  ① `evidence.at` 为有限正数的任务优先于没有的；
- *  ② 都有时比 `evidence.at`，大者胜；
- *  ③ 时间相等，或都没有时，回退到计划索引，靠后者胜（遍历到相等/都缺失时后来者覆盖）。
- */
-export function recentCompletedTaskOf<
-  T extends { status?: unknown; evidence?: { at?: unknown } | null },
->(tasks: readonly T[] | null | undefined): T | undefined {
-  const list: readonly T[] = Array.isArray(tasks) ? tasks : []
-  let best: T | undefined
-  let bestAt = -Infinity
-  for (const task of list) {
-    if ((task as { status?: unknown } | null | undefined)?.status !== 'done') continue
-    const at = evidenceAtScoreOf(task)
-    if (best === undefined || at >= bestAt) {
-      best = task
-      bestAt = at
-    }
-  }
-  return best
-}
-
-/**
- * 任务总览的**唯一**派生点（r14 AC-10 / AC-11；r74 恢复「只列进行中」列表口径；r65 换新计数口径）。
+ * 任务总览的**唯一**派生点（r14 AC-10 / AC-11；r18b 恢复全量列表；r65 换新计数口径）。
  *
  * 一次调用同时产出环的比例、圆心文本与两个分组 —— 组件不再自己做除法或二次过滤，
  * 所以「改一个任务 running→done」时环与两组必然同一帧一致（AC-11）。
  *
- * 口径：
- *  - **环**（与宿主 `src/host/plan/plan.ts:100 progressOf` 逐字一致）：**分子**只认
- *    `status === 'done'`；**分母排除** `cancelled` 与 `skipped`（用户口径：取消的任务不算
- *    「要完成的总数」，否则「39 done / 46 total」永远到不了 100%）；
+ * 口径（r65 用户要求，与宿主 `src/host/plan/plan.ts:100 progressOf` 逐字一致）：
+ *  - **分子**只认 `status === 'done'`；**分母排除** `cancelled` 与 `skipped`
+ *    （用户口径：取消的任务不算「要完成的总数」，否则「39 done / 46 total」永远到不了 100%）；
  *  - `ratio = total === 0 ? 0 : done / total`（环的除零退化为空弧；注意宿主 run 级是 1，
  *    两者语义不同：宿主判「结清」，环画「进度」）；
  *  - 被排除的取消任务数单列 `cancelled`，`cancelled > 0` 时给 `title` 说明；
- *  - **列表只列进行中**（r74，r18b 的全量口径已按用户要求改回新口径）：
- *    `groups.open` = 全部进行中任务（`isOngoingTaskStatus`），保持计划顺序；`groups.done = []`；
- *    只有当 `groups.open` 为空且存在 `done` 时，`groups.done` 才放 `recentCompletedTaskOf`
- *    选出的那 1 个；`cancelled`/`skipped` 两组都不出现。
+ *  - **列表仍是全量**：`groups.open` = 所有非 done 任务（`cancelled`/`skipped` 留在未完成组，
+ *    用户要能看见并处理它们），`groups.done` = 所有 done 任务；两组都保持计划顺序。
  *
  * 空组的隐藏不在这里做：由 TaskTable 的 grouped 分支按 `rows.length === 0` 过滤
- * （全部完成或只有取消/跳过时 open 组为空，因此不会出现「进行中 · 0」组头）。
+ * （全部完成或没有任务时 open 组为空，因此「全部完成时没有『未完成 · 0』组头」仍然成立）。
  */
 export function taskOverviewOf(
   tasks: readonly TaskDetailView[],
   expandedTaskId?: string,
 ): TaskOverviewView {
   const open: TaskRowView[] = []
-  const doneAll: { task: TaskDetailView; row: TaskRowView }[] = []
+  const done: TaskRowView[] = []
   for (const task of tasks) {
     const row = taskRowOf(task, task.id === expandedTaskId)
-    if (isOngoingTaskStatus(task.status)) open.push(row)
-    else if (task.status === 'done') doneAll.push({ task, row })
-  }
-  // r74：有进行中任务时 done 组为空；没有进行中任务且存在 done 时，只放最近完成的一个。
-  let done: TaskRowView[] = []
-  if (open.length === 0 && doneAll.length > 0) {
-    const recent = recentCompletedTaskOf(tasks)
-    const hit = doneAll.find((entry) => entry.task === recent)
-    if (hit !== undefined) done = [hit.row]
+    if (task.status === 'done') done.push(row)
+    else open.push(row)
   }
   const progress = runProgressOf(tasks)
   const { done: doneCount, total, cancelled } = progress

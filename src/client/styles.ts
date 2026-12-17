@@ -3547,7 +3547,7 @@ export const AUTO_TEAM_CSS = `
   font-variant-numeric: tabular-nums;
 }
 
-/* 分组：进行中在前、最近完成在后，组头 sticky 24px（计数由 taskOverviewOf 给） */
+/* 分组：未完成在前、已完成在后，组头 sticky 24px（计数由 taskOverviewOf 给） */
 [data-region="task-list"] [data-task-group] {
   display: block;
 }
@@ -3565,7 +3565,7 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-label-secondary, inherit);
   letter-spacing: 0.02em;
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  /* r74：「进行中 · N」/「最近完成 · N」的计数是同一位置的两个数字，等宽才不会跳动 */
+  /* r18b：「未完成 · N」/「已完成 · N」的计数是同一位置的两个数字，等宽才不会跳动 */
   font-variant-numeric: tabular-nums;
 }
 [data-region="task-list"] [data-task-group="done"] [data-group-head] {

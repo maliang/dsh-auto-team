@@ -9,11 +9,11 @@
  * r14 的两种形态：
  *  - 默认（历史页/抽屉等宽容器）：`[data-task-head]` 表头 + 单一 `ul`；
  *  - `grouped`（右栏任务总览 220px 列表）：**去掉 sticky 表头**（220px 塞不下 r13 的
- *    `1fr 76px 84px` 网格，硬留会把 token 截断），改成两个分组 `进行中 · N` / `最近完成 · N`，
+ *    `1fr 76px 84px` 网格，硬留会把 token 截断），改成两个分组 `未完成 · N` / `已完成 · N`，
  *    组头 sticky 24px。分组与进度环**同源**：都调 `taskOverviewOf`（AC-11 的同帧一致）。
- *    r74：列表只列进行中任务，只有没有进行中任务时才放最近完成的一个（过滤全部发生在
- *    `taskOverviewOf`，本组件不做二次过滤 —— 否则列表与环会分叉）；**空组整组不渲染**
- *    （含组头，两组都空时整块列表不渲染）：全部完成时只有「最近完成 · N」，不会出现「进行中 · 0」。
+ *    r18b：分组内容是**全量**任务（用户要求；r18 的列表过滤口径已回滚），
+ *    本组件不再二次过滤内容 —— 否则列表与环会分叉。但**空组整组不渲染**（含组头，
+ *    两组都空时整块列表不渲染）：全部完成时只有「已完成 · N」，不会出现「未完成 · 0」。
  *
  * 交互：整行是一个按钮（点击展开/收起），`aria-expanded` + `aria-controls` 指向详情块；
  * 展开是内联的（DESIGN §3.2），不做抽屉 —— 抽屉会把面板里的其它任务全遮住。
@@ -59,12 +59,12 @@ export interface TaskTableProps {
 }
 
 /**
- * 组头文案（r74）：`open` 是进行中任务，`done` 是没有进行中任务时选出的最近完成一个。
+ * 组头文案（r18b 恢复）：两组都是全量任务，`open` 含所有非 done 状态。
  * 文案只允许出现在这里（TaskTable 是 props 驱动，历史详情页也用同一个组件）。
  */
 const GROUP_LABEL: Record<'open' | 'done', string> = {
-  open: '进行中',
-  done: '最近完成',
+  open: '未完成',
+  done: '已完成',
 }
 
 function TaskRow(props: {
@@ -536,9 +536,9 @@ export function TaskTable(props: TaskTableProps): React.ReactElement {
     // 与进度环同一派生函数（AC-11）：环的比例与两个分组的计数不可能分叉。
     const overview = taskOverviewOf(tasks, expandedTaskId)
     const byId = new Map(tasks.map((task) => [task.id, task]))
-    // r74：分组数据已由 taskOverviewOf 过滤（只列进行中；没有进行中时只放最近完成一个）；
-    // 空组（含组头）依旧整组不渲染 —— 全部完成时只出「最近完成 · N」，不会出现「进行中 · 0」。
-    // 组件不做二次过滤；环仍由 taskOverviewOf 按全量任务算，不受影响。
+    // r18b：分组数据已是全量；空组（含组头）依旧整组不渲染 —— 全部完成时只出
+    // 「已完成 · N」，不会出现「未完成 · 0」。过滤只发生在**渲染层**，环仍由
+    // taskOverviewOf 按全量任务算，不受影响。
     const groups = (['open', 'done'] as const)
       .map((key) => ({ key, rows: overview.groups[key] }))
       .filter((group) => group.rows.length > 0)

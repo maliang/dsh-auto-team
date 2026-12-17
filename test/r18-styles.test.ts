@@ -495,7 +495,7 @@ test('r18b t8 ③ 旧纵向整宽行与卡片/下拉/返回键规则已删，样
 
 /* ───────────────────────────── ④ 分组标题 ───────────────────────────── */
 
-test('r18b t3 ④ 分组标题：24px 组头、11px 二级色、计数等宽（r74：进行中 / 最近完成）', () => {
+test('r18b t3 ④ 分组标题：24px 组头、11px 二级色、计数等宽（未完成 / 已完成）', () => {
   const head = '[data-region="task-list"] [data-group-head]'
   expectDecl(head, 'display: flex')
   expectDecl(head, 'align-items: center')
@@ -509,14 +509,14 @@ test('r18b t3 ④ 分组标题：24px 组头、11px 二级色、计数等宽（r
   // 「N」在两组里出现在同一位置：等宽数字才不会让标题左右跳
   expectDecl(head, 'font-variant-numeric: tabular-nums')
 
-  // 组头文案仍是 TaskTable 的单一来源（r74 恢复「进行中 / 最近完成」）
-  assert.match(TASK_TABLE, /open: '进行中'/)
-  assert.match(TASK_TABLE, /done: '最近完成'/)
-  assert.equal(/open: '未完成'|done: '已完成'/.test(TASK_TABLE_CODE), false, '旧分组文案「未完成 / 已完成」不得回流')
+  // 组头文案仍是 TaskTable 的单一来源（t5 已恢复为「未完成 / 已完成」）
+  assert.match(TASK_TABLE, /open: '未完成'/)
+  assert.match(TASK_TABLE, /done: '已完成'/)
+  assert.equal(/最近完成/.test(TASK_TABLE_CODE), false, '分组文案里不得再出现旧的「最近完成」')
   assert.match(TASK_TABLE, /data-group-head/)
   assert.match(TASK_TABLE, /\$\{GROUP_LABEL\[key\]\} · \$\{rows\.length\}/)
   // 样式表的注释也应跟着改（只改注释，不改规则）
-  assert.match(SOURCE, /「进行中 · N」\/「最近完成 · N」/)
+  assert.match(SOURCE, /「未完成 · N」\/「已完成 · N」/)
 })
 
 /* ───────────────────────────── ⑤ 样式纪律 ───────────────────────────── */

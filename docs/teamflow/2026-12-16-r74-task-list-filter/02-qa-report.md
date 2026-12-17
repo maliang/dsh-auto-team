@@ -1,3 +1,5 @@
+> **后续状态（2026-12-17，r76，v0.3.2）：本报告验收的 r74「任务列表只显示执行中任务」过滤已被 r76 撤销。** 任务列表恢复全量分组（`open` = 全部非 done 任务，cancelled/skipped 留在 open 且可见；`done` = 全部 done；组头「未完成 · N」/「已完成 · N」），进度环与 done/total 仍按全量；顶部任务卡 `activeRunRowsOf` 口径不变。当前口径以 `docs/teamflow/2026-12-17-r76-task-list-restore/02-qa-report.md` 与 `test/r74-task-list-full.test.ts`、`test/r76-task-list-restore-qa.test.ts` 为准，本报告仅作历史记录保留。
+
 # r74 任务列表只显示执行中任务 · QA 验收报告（u2）
 
 - 结论：**通过**（独立验收，无必改项；遗留风险见 §6）
