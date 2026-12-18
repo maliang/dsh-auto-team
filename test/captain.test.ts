@@ -159,16 +159,26 @@ test('r49：拿不准一律按代码处理；开关打开时队长不得自己�
   assert.ok(text.length <= SECTION_MAX, `段落长度 ${text.length} 超过 ${SECTION_MAX}`)
 })
 
-test('r13：派发提醒指向真实入口（任务卡 / 设置页），不再指引已删除的面板「计划」页', () => {
+test('r83：派发前提醒已删除，队长规则重排为 1–9（续聊第 5、任务卡要小第 9）', () => {
   const text = sectionOf(makeSnapshot())
-  assert.equal(text.includes('面板「计划」页'), false, '不得再指引已删除的面板「计划」页')
-  assert.equal(text.includes('取消后成员数为 0'), false, '不得保留旧「计划」页的取消语义')
-  const ruleLine = text.split('\n').find((line) => line.startsWith('5. '))
-  assert.ok(ruleLine, '缺少第 5 条派发提醒')
-  for (const token of ['任务卡', '设置页', '暂停', '跳过', '取消', '改验收']) {
-    assert.ok(ruleLine.includes(token), `第 5 条缺少真实入口关键词：${token}`)
+  for (const token of [
+    '派发前提醒',
+    '任务可在任务卡展开后',
+    'maxConcurrent',
+    '面板「计划」页',
+    '取消后成员数为 0',
+  ]) {
+    assert.equal(text.includes(token), false, `不得残留已删除的规则文案：${token}`)
   }
-  assert.ok(ruleLine.includes('maxConcurrent'), '第 5 条必须保留并发上限说明')
+  const ruleLines = text.split('\n').filter((line) => /^\d+\. /.test(line))
+  assert.equal(ruleLines.length, 9, '队长规则必须恰好 9 条')
+  assert.deepEqual(
+    ruleLines.map((line) => Number(line.slice(0, line.indexOf('.')))),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9],
+    '规则编号必须从 1 到 9 连续',
+  )
+  assert.match(ruleLines[4], /^5\. 成员是\*\*可续聊\*\*的独立 Agent/, '第 5 条必须是成员续聊')
+  assert.match(ruleLines[8], /^9\. \*\*任务卡要小\*\*/, '第 9 条必须是任务卡要小')
   assert.ok(text.length <= SECTION_MAX, `段落长度 ${text.length} 超过 ${SECTION_MAX}`)
 })
 
