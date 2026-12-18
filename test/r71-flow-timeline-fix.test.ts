@@ -114,8 +114,8 @@ test('r71①：角色名 roleName → roleId → 兜底；阶段名与卡片 rol
     ]),
     296,
   )
-  // r81：无依赖边 → 按角色分泳道；dev 泳道内两张卡按时间排序，链名折叠为「前端工程师 → 后端工程师」。
-  assert.deepEqual(layout.stages.map((s) => [s.key, s.name]), [['lane:0:dev', '前端工程师 → 后端工程师'], [`lane:1:${FLOW_ROLE_FALLBACK}`, FLOW_ROLE_FALLBACK]])
+  // r82：按角色分列；dev 列内两张卡按时间排序，列名取列内首卡的角色名「前端工程师」。
+  assert.deepEqual(layout.stages.map((s) => [s.key, s.name]), [['lane:0:dev', '前端工程师'], [`lane:1:${FLOW_ROLE_FALLBACK}`, FLOW_ROLE_FALLBACK]])
   assert.deepEqual(layout.stages[0]!.nodes.map((c) => c.cell.roleText), ['前端工程师', '后端工程师'])
   assert.equal(layout.stages[1]!.nodes[0]!.cell.roleText, FLOW_ROLE_FALLBACK)
   // FlowCanvas 首行角色前缀与阶段名同用 cell.roleText / stage.name。
@@ -233,7 +233,7 @@ test('r71③：未完成 = 虚线 label-secondary，上一阶段全完成 = 实�
     296,
   ).stageLinks[0]!
   assert.equal(pendingLink.upstreamDone, false)
-  assert.equal(pendingLink.kind, 'same', '单父单子 → 同链')
+  assert.equal(pendingLink.kind, 'cross', 'pm 与 dev 是不同角色列 → 跨列走廊连线')
   const doneLink = flowLayoutOf(
     flowOf(
       [nodeOf('a', at(0, 9), { roleId: 'pm', roleName: '产品经理', status: 'done' }), nodeOf('b', at(0, 10), { status: 'pending' })],
@@ -266,8 +266,8 @@ test('r71③：未完成 = 虚线 label-secondary，上一阶段全完成 = 实�
   assert.match(canvas, /实线箭头表示上游已完成，虚线表示上游未完成/)
   assert.match(canvas, /'实线 = 上游已完成'/)
   assert.match(canvas, /'虚线 = 上游未完成'/)
-  assert.match(canvas, /并排的多条链路 = 并行流转，各自独立/)
-  assert.match(canvas, /并排的多条链路相互并行、各自独立/)
+  assert.match(canvas, /同角色的任务在同一列 = 按时间自上而下/)
+  assert.match(canvas, /并排的多个角色列相互独立/)
   assert.match(canvas, /\.join\('；'\)/)
   assert.match(canvas, /data-upstream-done=\{link\.upstreamDone \? 'true' : 'false'\}/)
   assert.match(canvas, /markerEnd=\{`url\(#\$\{markerId\}-\$\{link\.upstreamDone \? 'done' : 'undone'\}\)`\}/)
@@ -321,9 +321,10 @@ test('r71④：刻度/空档/未开始区/泳道 钩子与样式在 FlowCanvas �
     assert.ok(!css.includes(hook), `flow 样式仍含旧钩子 ${hook}`)
   }
   assert.ok(!/data-flow-edge(?!s)/.test(canvas))
-  // 画布不再固定 600 高、不再有 absolute+translate3d 的平移视口。
+  // 画布不再固定 600 高；r82 恢复 translate3d 平移视口（固定最大高 480 + overflow hidden）。
   assert.ok(!/height:\s*600px/.test(css))
-  assert.ok(!canvas.includes('translate3d'))
+  assert.ok(canvas.includes('translate3d'))
+  assert.ok(/max-height:\s*480px/.test(css))
 })
 
 test('r71：确定性——同输入两次 deepEqual；r78 布局阶段由时间波次与波内角色首现顺序决定，与状态/边无关', () => {
@@ -334,10 +335,10 @@ test('r71：确定性——同输入两次 deepEqual；r78 布局阶段由时间
   ]
   const layout = flowLayoutOf(flowOf(nodes), 400)
   assert.deepEqual(flowLayoutOf(flowOf(nodes), 400), layout)
-  // r81：无依赖边 → 按计划序首次出现分泳道：qa（首卡 a）在前、dev（b）在后；qa 泳道内 a 已计时在前、c 无时间在后。
-  assert.deepEqual(layout.stages.map((s) => s.key), ['lane:0:qa', 'lane:1:dev'])
-  assert.deepEqual(layout.stages.map((s) => s.nodes.map((c) => c.node.id)), [['a', 'c'], ['b']])
-  assert.deepEqual(layout.nodes.map((c) => c.node.id), ['a', 'c', 'b'])
+  // r82：角色列序按时间首现：b(dev day0) 在前、a(qa day3) 在后；dev 列 [b]，qa 列 [a(已计时), c(无时间)]。
+  assert.deepEqual(layout.stages.map((s) => s.key), ['lane:0:dev', 'lane:1:qa'])
+  assert.deepEqual(layout.stages.map((s) => s.nodes.map((c) => c.node.id)), [['b'], ['a', 'c']])
+  assert.deepEqual(layout.nodes.map((c) => c.node.id), ['b', 'a', 'c'])
   // 空计划恒等。
   assert.deepEqual(flowLayoutOf({ nodes: [], edges: [], columns: 0, rows: 0 }, 296), {
     width: 296,

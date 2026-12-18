@@ -108,29 +108,29 @@ test('r75/r81 泳道分组：无依赖边按角色分泳道（计划序首现）
   ])
   const layout = flowLayoutOf(flow, 296)
   assert.deepEqual(layout.stages.map((s) => s.key), ['lane:0:qa', 'lane:1:dev', 'lane:2:r1', 'lane:3:r2', `lane:4:${FLOW_ROLE_FALLBACK}`])
-  assert.deepEqual(layout.stages.map((s) => s.name), ['QA', '开发 → 前端', '同名', '同名', FLOW_ROLE_FALLBACK])
+  assert.deepEqual(layout.stages.map((s) => s.name), ['QA', '开发', '同名', '同名', FLOW_ROLE_FALLBACK])
   assert.deepEqual(layout.stages.map((s) => s.count), [2, 2, 1, 1, 2])
   assert.deepEqual(layout.stages.map((s) => s.index), [0, 1, 2, 3, 4])
   assert.deepEqual(layout.stages.map((s) => s.laneIndex), [0, 1, 2, 3, 4])
   assert.deepEqual(layout.stages.map((s) => s.displayIndex), ['01', '02', '03', '04', '05'])
   assert.deepEqual(layout.stages.map((s) => s.roleId), ['qa', 'dev', 'r1', 'r2', undefined])
-  // r81：泳道名 = 链内角色名去重序列（同 roleId 的 d1/d2 同链，名字不同 → 「开发 → 前端」）
-  assert.equal(layout.stages[1]!.name, '开发 → 前端')
-  assert.deepEqual(layout.stages[1]!.laneRoles, ['开发', '前端'])
+  // r82：角色列名 = 列内首卡角色名；同 roleId 的 d1/d2 同列（名字不同也不拆）。
+  assert.equal(layout.stages[1]!.name, '开发')
+  assert.deepEqual(layout.stages[1]!.laneRoles, ['开发'])
   assert.deepEqual(layout.stages[1]!.nodes.map((c) => c.node.id), ['d1', 'd2'])
   // 无角色信息 → 单泳道兜底「角色未记录」，图标 generic
   assert.equal(layout.stages[4]!.icon, 'generic')
   assert.equal(layout.stages[4]!.roleId, undefined)
-  // r81：同角色跨时间点（无依赖边）仍并入自己那条泳道、按时间排；不会按时间波拆成多条线。
+  // r82：同角色跨时间点仍并入自己那条角色列、按时间排；列序按时间首现（d1 dev@1000 先于 q1 qa@9000）。
   const scattered = flowLayoutOf(flowOf([
     nodeOf('q1', { roleId: 'qa', roleName: 'QA', startAt: 9000 }),
     nodeOf('d1', { roleId: 'dev', roleName: '开发', startAt: 1000 }),
     nodeOf('d2', { roleId: 'dev', roleName: '前端', startAt: 2000 }),
   ]), 296)
-  assert.deepEqual(scattered.stages.map((s) => s.key), ['lane:0:qa', 'lane:1:dev'])
-  assert.deepEqual(scattered.stages.map((s) => s.name), ['QA', '开发 → 前端'])
-  assert.deepEqual(scattered.stages.map((s) => s.count), [1, 2])
-  assert.deepEqual(scattered.stages[1]!.nodes.map((c) => c.node.id), ['d1', 'd2'], '同一泳道内按时间排序')
+  assert.deepEqual(scattered.stages.map((s) => s.key), ['lane:0:dev', 'lane:1:qa'])
+  assert.deepEqual(scattered.stages.map((s) => s.name), ['开发', 'QA'])
+  assert.deepEqual(scattered.stages.map((s) => s.count), [2, 1])
+  assert.deepEqual(scattered.stages[0]!.nodes.map((c) => c.node.id), ['d1', 'd2'], '同一角色列内按时间排序')
 })
 
 test('r75 分组：count/allDone 与状态一致；displayIndex 两位起、≥100 三位', () => {
@@ -240,31 +240,31 @@ test('r75 空计划：不产出任何节点/阶段/连接线，宽高有限（he
 
 /* ─────────────────────── 3. 几何公式 ─────────────────────── */
 
-test('r75 几何：W=240/296/509/510/760/1000 的 cols/cardW/坐标 round2 与列排布', () => {
+test('r75 几何（r82）：W=240/296/509/510/760/1000 一律单列纵向，cardW=W−24、y 恒定 84 行距', () => {
   const { flow } = flowWithCounts([3])
-  // [W, cols, cardW]：C=W-24；cols=max(1,floor((C+6)/246))；cardW=round2((C-(cols-1)*6)/cols)
+  // r82：cols 恒 1；cardW=W−24；行高 84（卡 56 + 行距 28）；阶段高 = 16 + 84×rows。
   const table: Array<[number, number, number]> = [
     [240, 1, 216],
     [296, 1, 272],
     [509, 1, 485],
-    [510, 2, 240],
-    [760, 3, 241.33],
-    [1000, 3, 321.33],
+    [510, 1, 486],
+    [760, 1, 736],
+    [1000, 1, 976],
   ]
   for (const [width, cols, cardW] of table) {
     const layout = flowLayoutOf(flow, width)
     assert.equal(layout.width, width)
     const stage = layout.stages[0]!
-    assert.deepEqual([stage.cols, stage.rows, stage.width, stage.height], [cols, Math.ceil(3 / cols), width - 24, 44 + Math.ceil(3 / cols) * 56 + (Math.ceil(3 / cols) - 1) * FLOW_LANE_ROW_GAP], `W=${width}`)
+    assert.deepEqual([stage.cols, stage.rows, stage.width, stage.height], [cols, 3, width - 24, 16 + 3 * 84], `W=${width}`)
     assert.deepEqual(layout.nodes.map((c) => c.width), [cardW, cardW, cardW], `W=${width} cardW`)
     assert.equal(layout.height, stage.y + stage.height + FLOW_PADDING, `W=${width} 总高 = 末阶段底 + padding`)
-    // row-major：row = k/cols, col = k%cols；x = 12 + col*(cardW+6)，y = 阶段 y + 44 + row*62
+    // 单列纵向：col 恒 0，x 恒 12，y = 56 + k*84。
     for (let k = 0; k < 3; k += 1) {
       const c = layout.nodes[k]!
-      assert.equal(c.row, Math.floor(k / cols))
-      assert.equal(c.col, k % cols)
-      assert.equal(c.x, Math.round((FLOW_PADDING + (k % cols) * (cardW + FLOW_CARD_GAP)) * 100) / 100)
-      assert.equal(c.y, Math.round((stage.y + FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + Math.floor(k / cols) * (FLOW_CARD_HEIGHT + FLOW_LANE_ROW_GAP)) * 100) / 100)
+      assert.equal(c.row, k)
+      assert.equal(c.col, 0)
+      assert.equal(c.x, FLOW_PADDING)
+      assert.equal(c.y, stage.y + FLOW_STAGE_HEAD_HEIGHT + FLOW_STAGE_HEAD_GAP + k * (FLOW_CARD_HEIGHT + FLOW_LANE_ROW_GAP))
       assert.equal(c.height, FLOW_CARD_HEIGHT)
     }
     // 同阶段任意两张卡不重叠
@@ -310,29 +310,31 @@ test('r75 几何（r81）：算例 [1,3,2]（3 条泳道/6 卡）与 [1,1,3,1,1]
   assert.deepEqual(ys, [56, 140, 224])
 })
 
-test('r75 几何：宽面板换行左对齐（W=510 双列 / W=760 三列），不溢出右缘', () => {
+test('r75 几何（r82）：宽面板仍单列（W=510 / 760 五卡上下排），不溢出右缘', () => {
   const { flow } = flowWithCounts([5])
   const w510 = flowLayoutOf(flow, 510)
-  assert.deepEqual([w510.stages[0]!.cols, w510.stages[0]!.rows, w510.stages[0]!.width, w510.stages[0]!.height], [2, 3, 486, 44 + 3 * 56 + 2 * FLOW_LANE_ROW_GAP])
+  assert.deepEqual([w510.stages[0]!.cols, w510.stages[0]!.rows, w510.stages[0]!.width, w510.stages[0]!.height], [1, 5, 486, 16 + 5 * 84])
   assert.deepEqual(w510.nodes.map((c) => [c.row, c.col, c.x]), [
-    [0, 0, 12], [0, 1, 258], [1, 0, 12], [1, 1, 258], [2, 0, 12],
+    [0, 0, 12], [1, 0, 12], [2, 0, 12], [3, 0, 12], [4, 0, 12],
   ])
+  assert.deepEqual(w510.nodes.map((c) => c.y), [56, 140, 224, 308, 392])
   assert.equal(w510.nodes.every((c) => c.x + c.width <= 498), true, '所有卡在阶段块内（x+w ≤ 12+486）')
   assert.equal(w510.stages[0]!.nodes.every((c) => c.stageKey === w510.stages[0]!.key), true)
   assert.equal(w510.nodes.every((c) => c.stageIndex === 0), true)
   assert.equal(w510.nodes.every((c) => c.stageKey === 'lane:0:r0'), true)
 
   const w760 = flowLayoutOf(flow, 760)
-  assert.deepEqual([w760.stages[0]!.cols, w760.stages[0]!.rows, w760.stages[0]!.width, w760.stages[0]!.height], [3, 2, 736, 44 + 2 * 56 + 1 * FLOW_LANE_ROW_GAP])
+  assert.deepEqual([w760.stages[0]!.cols, w760.stages[0]!.rows, w760.stages[0]!.width, w760.stages[0]!.height], [1, 5, 736, 16 + 5 * 84])
   assert.deepEqual(w760.nodes.map((c) => [c.row, c.col, c.x]), [
-    [0, 0, 12], [0, 1, 259.33], [0, 2, 506.66], [1, 0, 12], [1, 1, 259.33],
+    [0, 0, 12], [1, 0, 12], [2, 0, 12], [3, 0, 12], [4, 0, 12],
   ])
+  assert.deepEqual(w760.nodes.map((c) => c.width), [736, 736, 736, 736, 736])
   assert.equal(w760.nodes.every((c) => c.x + c.width <= 748), true)
 })
 
 /* ─────────────────────── 4. 阶段间连接线 ─────────────────────── */
 
-test('r75 连接线（r81）：无依赖边零连线；有边时每条依赖边一条连线、两卡上下相接、upstreamDone 取边字段', () => {
+test('r75 连接线（r82）：无依赖边零连线；有边时每条依赖边一条连线、角色列间走廊/同列纵向、upstreamDone 取边字段', () => {
   const base = [
     nodeOf('a1', { roleId: 'a', startAt: 0, endAt: 10 }),
     nodeOf('a2', { roleId: 'a', startAt: 0, endAt: 10 }),
@@ -345,7 +347,7 @@ test('r75 连接线（r81）：无依赖边零连线；有边时每条依赖边�
   assert.deepEqual(noEdges.stages.map((s) => s.key), ['lane:0:a', 'lane:1:b', 'lane:2:c'])
   assert.deepEqual(noEdges.stageLinks, [])
 
-  // a1→b1、a2→b2、b1→c1：a 分叉成 a1/b1/c1 链与 a2/b2 链两条并行链，每条边一条同链竖线。
+  // a1→b1、a2→b2、b1→c1：r82 归为 a/b/c 三个角色列，每条边一条连线（均为跨列走廊）。
   const flow = flowOf(base, [
     { from: 'a1', to: 'b1', upstreamDone: true },
     { from: 'a2', to: 'b2', upstreamDone: false },
@@ -353,29 +355,31 @@ test('r75 连接线（r81）：无依赖边零连线；有边时每条依赖边�
   ])
   const layout = flowLayoutOf(flow, 296)
   assert.deepEqual(layout.stages.map((s) => [s.key, s.name, s.count]), [
-    ['lane:0:a', 'a → b → c', 3],
-    ['lane:1:a', 'a → b', 2],
+    ['lane:0:a', 'a', 2],
+    ['lane:1:b', 'b', 2],
+    ['lane:2:c', 'c', 1],
   ])
-  // 2 条 240px 泳道 + 28 走廊 → 整图横滚；x=12 / 280，泳道内单列、行距 28。
-  assert.equal(layout.width, 24 + 2 * 240 + FLOW_LANE_GAP)
+  // 3 条 240px 角色列 + 28 走廊 → 整图撑宽 800；x=12 / 280 / 548，列内单列、行距 84。
+  assert.equal(layout.width, 24 + 3 * 240 + 2 * FLOW_LANE_GAP)
   assert.deepEqual(layout.nodes.map((c) => [c.node.id, c.stageIndex, c.row, c.col, c.x, c.y]), [
     ['a1', 0, 0, 0, 12, 56],
-    ['b1', 0, 1, 0, 12, 140],
-    ['c1', 0, 2, 0, 12, 224],
-    ['a2', 1, 0, 0, 280, 56],
+    ['a2', 0, 1, 0, 12, 140],
+    ['b1', 1, 0, 0, 280, 56],
     ['b2', 1, 1, 0, 280, 140],
+    ['c1', 2, 0, 0, 548, 56],
   ])
   assert.deepEqual(layout.stageLinks, [
-    { key: 'a1->b1', kind: 'same', fromTask: 'a1', toTask: 'b1', fromIndex: 0, toIndex: 0, d: 'M 132 112 L 132 140', upstreamDone: true },
-    { key: 'a2->b2', kind: 'same', fromTask: 'a2', toTask: 'b2', fromIndex: 1, toIndex: 1, d: 'M 400 112 L 400 140', upstreamDone: false },
-    { key: 'b1->c1', kind: 'same', fromTask: 'b1', toTask: 'c1', fromIndex: 0, toIndex: 0, d: 'M 132 196 L 132 224', upstreamDone: true },
+    { key: 'a1->b1', kind: 'cross', fromTask: 'a1', toTask: 'b1', fromIndex: 0, toIndex: 1, d: 'M 252 84 H 266 V 84 H 280', upstreamDone: true },
+    { key: 'a2->b2', kind: 'cross', fromTask: 'a2', toTask: 'b2', fromIndex: 0, toIndex: 1, d: 'M 252 168 H 266 V 168 H 280', upstreamDone: false },
+    { key: 'b1->c1', kind: 'cross', fromTask: 'b1', toTask: 'c1', fromIndex: 1, toIndex: 2, d: 'M 520 84 H 534 V 84 H 548', upstreamDone: true },
   ])
-  // 非整数中心：W=241 → 单泳道宽 217、cx=120.5
+  // W=241 放不下 2 列 240 → 仍 laneW=240、x=[12,280]；跨列走廊（整数）。
   const odd = flowLayoutOf(flowOf([
     nodeOf('x1', { roleId: 'x', startAt: 1 }),
     nodeOf('y1', { roleId: 'y', startAt: 2 }),
   ], [{ from: 'x1', to: 'y1', upstreamDone: true }]), 241)
-  assert.equal(odd.stageLinks[0]!.d, 'M 120.5 112 L 120.5 140')
+  assert.equal(odd.width, 24 + 2 * 240 + FLOW_LANE_GAP)
+  assert.equal(odd.stageLinks[0]!.d, 'M 252 84 H 266 V 84 H 280')
   // 无依赖边单节点 → 零连线
   const single = flowLayoutOf(flowOf([nodeOf('only', { roleId: 'solo', startAt: 1 })]), 296)
   assert.deepEqual(single.stageLinks, [])
@@ -401,18 +405,16 @@ test('r75 依赖：upstream 按边序、只计 upstreamDone=false 的待定数�
     ],
   )
   const layout = flowLayoutOf(flow, 296)
-  // r81：有依赖边时按链路分配：n1 分叉给 n3、n4 → n3 与 n4 各自成链；n2 无父另起一链。
+  // r82：不再按依赖拆列：dev 列 [n1,n4]、qa 列 [n2,n3]（同角色同列、按时间/计划序）。
   assert.deepEqual(layout.stages.map((s) => [s.key, s.nodes.map((c) => c.node.id)]), [
-    ['lane:0:dev', ['n1']],
-    ['lane:1:dev', ['n4']],
-    ['lane:2:qa', ['n2']],
-    ['lane:3:qa', ['n3']],
+    ['lane:0:dev', ['n1', 'n4']],
+    ['lane:1:qa', ['n2', 'n3']],
   ])
-  // 每条有效依赖边一条连线（n1→n3、n2→n3、n1→n4），全部跨链；自环/悬空边不画。
+  // 每条有效依赖边一条连线：n1→n3 跨列、n2→n3 同列纵向、n1→n4 同列纵向；自环/悬空边不画。
   assert.deepEqual(layout.stageLinks.map((l) => [l.key, l.kind, l.fromIndex, l.toIndex, l.upstreamDone]), [
-    ['n1->n3', 'cross', 0, 3, false],
-    ['n2->n3', 'cross', 2, 3, true],
-    ['n1->n4', 'cross', 0, 1, false],
+    ['n1->n3', 'cross', 0, 1, false],
+    ['n2->n3', 'same', 1, 1, true],
+    ['n1->n4', 'same', 0, 0, false],
   ])
   const byId = new Map(layout.nodes.map((c) => [c.node.id, c]))
   assert.deepEqual([byId.get('n1')!.upstream, byId.get('n1')!.upstreamPending], [[], 0])

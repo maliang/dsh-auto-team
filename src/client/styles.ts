@@ -2247,8 +2247,11 @@ export const AUTO_TEAM_CSS = `
   isolation: isolate;
   box-sizing: border-box;
   width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
+  max-height: 480px;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   border: 1px solid var(--dsw-alias-border-l1, currentColor);
   border-radius: var(--dsw-radius-sm, 8px);
   background: var(--dsw-alias-bg-base, transparent);
@@ -2256,6 +2259,54 @@ export const AUTO_TEAM_CSS = `
 [data-region="task-flow"] [data-flow-canvas]:focus-visible {
   outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);
   outline-offset: -2px;
+}
+[data-region="task-flow"] [data-flow-canvas][data-can-pan="true"] {
+  cursor: grab;
+}
+[data-region="task-flow"] [data-flow-canvas][data-dragging="true"] {
+  cursor: grabbing;
+}
+[data-region="task-flow"] [data-flow-toolbar] {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 24px;
+  margin: 0 0 6px;
+}
+[data-region="task-flow"] [data-flow-pan-hint] {
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
+}
+[data-region="task-flow"] [data-flow-reset] {
+  box-sizing: border-box;
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l1, currentColor);
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: var(--dsw-alias-bg-layer-1, transparent);
+  color: var(--dsw-alias-label-primary, inherit);
+  font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
+  cursor: pointer;
+}
+[data-region="task-flow"] [data-flow-reset]:hover:not(:disabled) {
+  background: var(--dsw-alias-bg-layer-2, transparent);
+}
+[data-region="task-flow"] [data-flow-reset]:focus-visible {
+  outline: 2px solid var(--dsw-alias-state-business-primary, currentColor);
+  outline-offset: 2px;
+}
+[data-region="task-flow"] [data-flow-reset]:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+[data-region="task-flow"] [data-flow-canvas][data-resetting="true"] [data-flow-viewport] {
+  transition: transform 180ms ease;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-region="task-flow"] [data-flow-canvas][data-resetting="true"] [data-flow-viewport] {
+    transition: none;
+  }
 }
 [data-region="task-flow"] [data-flow-viewport] {
   position: relative;

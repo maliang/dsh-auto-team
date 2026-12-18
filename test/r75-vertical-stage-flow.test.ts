@@ -250,21 +250,21 @@ test('r75 v4 ①：阶段按首次出现顺序自上而下排布，阶段块互�
   const flow = demoFlow()
   const layout = flowLayoutOf(flow, 296)
 
-  // r81：有效边 t1→t2、t2→t4 → 沿下游逐级并入同一链路 [t1,t2,t4]；t3、t5 无依赖边各自成链。
-  assert.deepEqual(layout.stages.map((s) => s.key), ['lane:0:prd-writing', 'lane:1:prd-writing', 'lane:2:testing'])
+  // r82：按角色分列，列序按时间/计划首现：prd-writing @0（t1,t3）→ dev @20（t2,t4）→ testing @40（t5）。
+  assert.deepEqual(layout.stages.map((s) => s.key), ['lane:0:prd-writing', 'lane:1:dev', 'lane:2:testing'])
   assert.deepEqual(layout.stages.map((s) => s.displayIndex), ['01', '02', '03'])
-  assert.deepEqual(layout.stages.map((s) => s.name), ['需求 → 开发', '需求', '测试'])
+  assert.deepEqual(layout.stages.map((s) => s.name), ['需求', '开发', '测试'])
   assert.deepEqual(layout.stages.map((s) => s.index), [0, 1, 2])
-  assert.deepEqual(layout.stages.map((s) => s.count), [3, 1, 1])
-  assert.deepEqual(layout.stages.map((s) => s.allDone), [false, true, true])
+  assert.deepEqual(layout.stages.map((s) => s.count), [2, 2, 1])
+  assert.deepEqual(layout.stages.map((s) => s.allDone), [true, false, true])
 
-  // 296 宽下 3 条 240px 泳道放不下 → 整图横滚：x=12/280/548，宽 800，H=268/100/100，总高 292。
+  // 296 宽下 3 条 240px 角色列放不下 → 整图横滚：x=12/280/548，宽 800，H=184/184/100（单列纵向），总高 208。
   assert.equal(layout.width, 800)
-  assert.equal(layout.height, 292)
+  assert.equal(layout.height, 208)
   assert.deepEqual(layout.stages.map((s) => s.x), [12, 280, 548])
   assert.deepEqual(layout.stages.map((s) => s.y), [12, 12, 12])
   assert.deepEqual(layout.stages.map((s) => s.width), [240, 240, 240])
-  assert.deepEqual(layout.stages.map((s) => s.height), [268, 100, 100])
+  assert.deepEqual(layout.stages.map((s) => s.height), [184, 184, 100])
   for (let i = 1; i < layout.stages.length; i += 1) {
     const prev = layout.stages[i - 1]!
     const cur = layout.stages[i]!
@@ -275,10 +275,10 @@ test('r75 v4 ①：阶段按首次出现顺序自上而下排布，阶段块互�
     assert.equal(cur.y, prev.y, '泳道并排顶对齐')
   }
 
-  // 渲染树：阶段 wrapper 的先后 = 布局阶段序；style.top 严格递增且等于布局 y。
+  // 渲染树：角色列 wrapper 的先后 = 布局角色列序；left 按列递增。
   const nodes = renderFlow(flow)
   const wrappers = nodes.filter((n) => typeof n.props['data-flow-stage'] === 'string')
-  assert.deepEqual(wrappers.map((w) => w.props['data-flow-stage']), ['lane:0:prd-writing', 'lane:1:prd-writing', 'lane:2:testing'])
+  assert.deepEqual(wrappers.map((w) => w.props['data-flow-stage']), ['lane:0:prd-writing', 'lane:1:dev', 'lane:2:testing'])
   wrappers.forEach((w, i) => {
     const stage = layout.stages[i]!
     assert.equal(styleOf(w).left, 12 + i * (240 + 28))
@@ -291,7 +291,7 @@ test('r75 v4 ①：阶段按首次出现顺序自上而下排布，阶段块互�
   const lefts = wrappers.map((w) => styleOf(w).left as number)
   assert.deepEqual([...lefts].sort((a, b) => a - b), lefts, 'DOM 中的泳道顺序必须与视觉 left 自左而右顺序一致')
 
-  // r81：无依赖边 → 按角色分泳道；同角色分散时间也仍落回自己那条泳道（3 泳道）
+  // r82：无依赖边 → 按角色分列；同角色分散时间也仍落回自己那条角色列（3 列）
   const scattered = flowLayoutOf(flowOf([
     nodeOf('t1', { roleId: 'prd-writing', roleName: '需求', startAt: 10 }),
     nodeOf('t2', { roleId: 'dev', roleName: '开发', startAt: 20 }),
@@ -306,7 +306,7 @@ test('r75 v4 ①：阶段按首次出现顺序自上而下排布，阶段块互�
 
 /* ═══════════════════════ ② 同阶段多卡片不重叠 / 换行 ═══════════════════════ */
 
-test('r75 v4 ②（r81）：同链路多卡片在任意宽度两两不重叠、不越链路块；760 宽三列两行 row-major、末行左对齐', () => {
+test('r75 v4 ②（r82）：同角色列多卡片在任意宽度两两不重叠、不越列块；列内恒单列纵向', () => {
   // 单阶段（同一波次）5 张卡，开始时间重叠、计划顺序打乱 → 显示顺序 w1,w4,w2,w3,w0。
   const flow = flowOf([
     nodeOf('w0', { roleId: 'implementation', roleName: '实现', status: 'done', startAt: 50, endAt: 60 }),
@@ -370,35 +370,36 @@ test('r75 v4 ②（r81）：同链路多卡片在任意宽度两两不重叠、�
   assert.equal(tiny.stages[0]!.cols, 1)
   assert.equal(tiny.stages[0]!.nodes[0]!.width, 216)
 
-  // 760 宽：C=736 → cols=3、cardW=241.33、5 张卡 = 两行（3+2）；末行左对齐不拉伸。
+  // 760 宽（r82）：仍恒单列纵向，cardW=736、5 行、y=56+84k、阶段高 16+5*84=436。
   const wide = flowLayoutOf(flow, 760)
   const st = wide.stages[0]!
-  assert.equal(st.cols, 3) // 3 列（字面量写出，避免用实现公式自证）
-  assert.equal(st.rows, 2)
+  assert.equal(st.cols, 1)
+  assert.equal(st.rows, 5)
   assert.equal(st.x, 12)
   assert.equal(st.width, 736)
-  assert.equal(st.height, 184)
-  assert.equal(wide.height, 12 + 184 + 12)
+  assert.equal(st.height, 436)
+  assert.equal(wide.height, 12 + 436 + 12)
   const [a0, a1, a2, b0, b1] = st.nodes
-  assert.equal(a0!.width, 241.33)
+  assert.equal(a0!.width, 736)
   assert.equal(a0!.row, 0)
   assert.equal(a0!.col, 0)
-  assert.equal(a1!.row, 0)
-  assert.equal(a1!.col, 1)
-  assert.equal(a2!.row, 0)
-  assert.equal(a2!.col, 2)
-  assert.equal(a0!.y, a1!.y)
-  assert.equal(a1!.y, a2!.y)
-  assert.equal(b0!.row, 1)
+  assert.equal(a1!.row, 1)
+  assert.equal(a1!.col, 0)
+  assert.equal(a2!.row, 2)
+  assert.equal(a2!.col, 0)
+  assert.equal(a0!.y, 56)
+  assert.equal(a1!.y, 140)
+  assert.equal(a2!.y, 224)
+  assert.equal(b0!.row, 3)
   assert.equal(b0!.col, 0)
-  assert.equal(b1!.row, 1)
-  assert.equal(b1!.col, 1)
-  assert.equal(b0!.y, a0!.y + 84)
-  assert.equal(b1!.y, b0!.y)
-  assert.equal(b0!.x, a0!.x, '末行首卡必须从第 0 列左对齐起排')
-  assert.equal(b1!.x, a1!.x)
+  assert.equal(b1!.row, 4)
+  assert.equal(b1!.col, 0)
+  assert.equal(b0!.y, 308)
+  assert.equal(b1!.y, 392)
+  assert.equal(b0!.x, 12)
+  assert.equal(b1!.x, 12)
 
-  // 296 宽：单列 5 行；H=36+8+5*56+4*28=436。
+  // 296 宽：单列 5 行；H=16+5*84=436（r82 卡高 56 + 行距 28）。
   const narrow = flowLayoutOf(flow, 296)
   assert.equal(narrow.stages[0]!.cols, 1)
   assert.equal(narrow.stages[0]!.rows, 5)
@@ -415,27 +416,37 @@ test('r75 v4 ②（r81）：同链路多卡片在任意宽度两两不重叠、�
 
 /* ═══════════════════════ ③ 阶段间连线 / 箭头与层级 ═══════════════════════ */
 
-test('r75 v4 ③：阶段间连接线与箭头路径存在、双色 done/undone、层级 卡3 > 线2 > 头1 且 svg 不吃指针', () => {
+test('r75 v4 ③（r82）：角色列间/列内连接线与箭头路径存在、双色 done/undone、层级 卡3 > 线2 > 头1 且 svg 不吃指针', () => {
   const flow = demoFlow()
   const layout = flowLayoutOf(flow, 296)
 
   assert.equal(layout.stageLinks.length, 2)
   assert.deepEqual(layout.stageLinks.map((l) => l.key), ['t1->t2', 't2->t4'])
-  assert.deepEqual(layout.stageLinks.map((l) => l.d), ['M 132 112 L 132 140', 'M 132 196 L 132 224'])
+  assert.deepEqual(layout.stageLinks.map((l) => l.d), ['M 252 84 H 266 V 84 H 280', 'M 400 112 L 400 140'])
   assert.deepEqual(layout.stageLinks.map((l) => l.upstreamDone), [true, false])
-  assert.deepEqual(layout.stageLinks.map((l) => [l.fromIndex, l.toIndex]), [[0, 0], [0, 0]])
-  assert.deepEqual(layout.stageLinks.map((l) => l.kind), ['same', 'same'])
-  // 同链上下相邻：竖线贴卡边，起于上卡底、止于下卡顶，中间留 28px 行缝。
+  assert.deepEqual(layout.stageLinks.map((l) => [l.fromIndex, l.toIndex]), [[0, 1], [1, 1]])
+  assert.deepEqual(layout.stageLinks.map((l) => l.kind), ['cross', 'same'])
+  // t1→t2 跨角色列走列间走廊；t2→t4 同角色列上下相邻：竖线贴卡中线，起于上卡底、止于下卡顶。
   for (const [i, link] of layout.stageLinks.entries()) {
     const from = layout.nodes.find((c) => c.node.id === link.fromTask)!
     const to = layout.nodes.find((c) => c.node.id === link.toTask)!
-    const m = link.d.match(/^M (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) L (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)$/)
-    assert.ok(m, `同链连线 d 不符 M x y1 L x y2 格式：${link.d}`)
-    assert.equal(Number(m![1]), from.x + from.width / 2, '竖线 x = 卡片水平中线')
-    assert.equal(Number(m![3]), to.x + to.width / 2)
-    assert.equal(Number(m![2]), from.y + FLOW_CARD_HEIGHT)
-    assert.equal(Number(m![4]), to.y)
-    assert.ok(Number(m![2]) < Number(m![4]), `第 ${i} 条同链连线 yStart 必须小于 yEnd`)
+    if (link.kind === 'same') {
+      const m = link.d.match(/^M (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) L (\d+(?:\.\d+)?) (\d+(?:\.\d+)?)$/)
+      assert.ok(m, `同列连线 d 不符 M x y1 L x y2 格式：${link.d}`)
+      assert.equal(Number(m![1]), from.x + from.width / 2, '竖线 x = 卡片水平中线')
+      assert.equal(Number(m![3]), to.x + to.width / 2)
+      assert.equal(Number(m![2]), from.y + FLOW_CARD_HEIGHT)
+      assert.equal(Number(m![4]), to.y)
+      assert.ok(Number(m![2]) < Number(m![4]), `第 ${i} 条同列连线 yStart 必须小于 yEnd`)
+    } else {
+      const m = link.d.match(/^M (\d+(?:\.\d+)?) (\d+(?:\.\d+)?) H (\d+(?:\.\d+)?) V (\d+(?:\.\d+)?) H (\d+(?:\.\d+)?)$/)
+      assert.ok(m, `跨列连线 d 不符 M x1 y1 H gx V y2 H x2 格式：${link.d}`)
+      assert.equal(Number(m![1]), from.x + from.width, '跨列线起于源卡右缘中点')
+      assert.equal(Number(m![2]), from.y + from.height / 2)
+      assert.equal(Number(m![5]), to.x, '跨列线止于目标卡左缘中点')
+      assert.equal(Number(m![4]), to.y + to.height / 2)
+      assert.ok(Number(m![3]) > from.x + from.width && Number(m![3]) < to.x, '走廊 x 落在两角色列之间')
+    }
   }
 
   const nodes = renderFlow(flow)
@@ -443,8 +454,8 @@ test('r75 v4 ③：阶段间连接线与箭头路径存在、双色 done/undone�
   assert.ok(svg, '缺少阶段连接线层 [data-flow-edges]')
   assert.equal(svg!.type, 'svg')
   assert.equal(svg!.props.width, 800)
-  assert.equal(svg!.props.height, 292)
-  assert.equal(svg!.props.viewBox, '0 0 800 292')
+  assert.equal(svg!.props.height, 208)
+  assert.equal(svg!.props.viewBox, '0 0 800 208')
   assert.equal(svg!.props['aria-hidden'], 'true')
 
   const arrows = byHook(nodes, 'data-flow-arrow')
@@ -537,7 +548,7 @@ test('r75 v4 ③b：CSS 层级可见——卡片 z3 > 连接线 z2 > 阶段头 z
 
 /* ═══════════════════════ ④ 阶段头与卡片内容 ═══════════════════════ */
 
-test('r75 v4 ④（r81）：泳道头含序号徽标/图标/链名/×N；卡片含角色前缀+标题+时长+状态胶囊+↗（含 5 态来源）', () => {
+test('r75 v4 ④（r82）：角色列头含序号徽标/图标/角色名/×N；卡片含角色前缀+标题+时长+状态胶囊+↗（含 5 态来源）', () => {
   const flow = demoFlow()
   const layout = flowLayoutOf(flow, 296)
   const nodes = renderFlow(flow, { members: [memberOf()] })
@@ -550,10 +561,10 @@ test('r75 v4 ④（r81）：泳道头含序号徽标/图标/链名/×N；卡片�
   assert.equal(heads.length, 3)
   assert.deepEqual(badges.map((b) => textOf(b.props.children)), ['01', '02', '03'])
   badges.forEach((b) => assert.equal(b.props['aria-hidden'], 'true'))
-  assert.deepEqual(icons.map((i) => i.props['data-icon']), ['doc', 'doc', 'check'])
+  assert.deepEqual(icons.map((i) => i.props['data-icon']), ['doc', 'code', 'check'])
   const expectedPaths = [
     'M3.5 2.5h6l3 3v8h-9z M9.5 2.5v3h3',
-    'M3.5 2.5h6l3 3v8h-9z M9.5 2.5v3h3',
+    'M5.5 5L2.5 8l3 3 M10.5 5l3 3-3 3 M9 3.5L7 12.5',
     'M2.5 8.5l3 3 7-7',
   ]
   icons.forEach((icon, i) => {
@@ -565,10 +576,10 @@ test('r75 v4 ④（r81）：泳道头含序号徽标/图标/链名/×N；卡片�
     const [path] = elementsOf(icon.props.children as unknown)
     assert.equal(path!.props.d, expectedPaths[i])
   })
-  assert.deepEqual(names.map((n) => textOf(n.props.children)), ['需求 → 开发', '需求', '测试'])
+  assert.deepEqual(names.map((n) => textOf(n.props.children)), ['需求', '开发', '测试'])
   names.forEach((n, i) => assert.equal(n.props.title, layout.stages[i]!.name))
-  assert.equal(counts.length, 1, '×N 只在 count>1 的链路渲染；单任务链路不渲染数量徽标')
-  assert.deepEqual(counts.map((c) => textOf(c.props.children)), ['×3'])
+  assert.equal(counts.length, 2, '×N 只在 count>1 的角色列渲染；单任务列不渲染数量徽标')
+  assert.deepEqual(counts.map((c) => textOf(c.props.children)), ['×2', '×2'])
   counts.forEach((c) => assert.equal(c.props['aria-hidden'], 'true'))
 
   heads.forEach((head, i) => {
@@ -576,7 +587,7 @@ test('r75 v4 ④（r81）：泳道头含序号徽标/图标/链名/×N；卡片�
     assert.equal(head.type, 'div')
     assert.equal(head.props.role, 'heading')
     assert.equal(head.props['aria-level'], 3)
-    const expectedLabel = `链路 ${stage.displayIndex}：${stage.name}，共 ${stage.count} 个任务${stage.allDone ? '，全部完成' : ''}`
+    const expectedLabel = `角色列 ${stage.displayIndex}：${stage.name}，共 ${stage.count} 个任务${stage.allDone ? '，全部完成' : ''}`
     assert.equal(head.props['aria-label'], expectedLabel)
     // 阶段头静态、不可聚焦、不可点
     assert.equal(head.props.tabIndex, undefined)
@@ -751,7 +762,7 @@ test('r75 v4 ④（r81）：泳道头含序号徽标/图标/链名/×N；卡片�
 
 /* ═══════════════════════ ⑤ 空态 / 单阶段 / 全取消 / 无开始时间 ═══════════════════════ */
 
-test('r75 v4 ⑤a：空态只渲染新文案、不渲染画布/图例/连接线；单阶段无连线无图例、aria 不带箭头说明', () => {
+test('r75 v4 ⑤a（r82）：空态只渲染新文案、不渲染画布/图例/连接线；单角色列无连线无图例、aria 不带箭头说明', () => {
   // 空计划
   const emptyFlow = flowOf([])
   const emptyLayout = flowLayoutOf(emptyFlow, 296)
@@ -761,11 +772,11 @@ test('r75 v4 ⑤a：空态只渲染新文案、不渲染画布/图例/连接线�
   assert.equal(emptyNodes.length, 2, '空态只有 section 壳 + 一句话')
   const section = emptyNodes.find((n) => n.type === 'section' && n.props['data-region'] === 'task-flow')
   assert.ok(section, '空态仍保留 [data-region="task-flow"] 区域壳')
-  assert.equal(section!.props['aria-label'], '链路流程')
+  assert.equal(section!.props['aria-label'], '角色流程')
   const empty = byHook(emptyNodes, 'data-flow-empty')
   assert.equal(empty.length, 1)
   assert.equal(empty[0]!.type, 'p')
-  assert.equal(textOf(empty[0]!.props.children), '计划里还没有任务，落盘后这里会按链路列出任务')
+  assert.equal(textOf(empty[0]!.props.children), '计划里还没有任务，落盘后这里会按角色列出任务')
   assert.equal(byHook(emptyNodes, 'data-flow-canvas').length, 0, '空态不得渲染画布')
   assert.equal(byHook(emptyNodes, 'data-flow-legend').length, 0, '空态不得渲染图例')
   assert.equal(byHook(emptyNodes, 'data-flow-edges').length, 0, '空态不得渲染连接线')
@@ -786,12 +797,12 @@ test('r75 v4 ⑤a：空态只渲染新文案、不渲染画布/图例/连接线�
   assert.equal(byHook(singleNodes, 'data-flow-legend').length, 0, '单阶段（stageLinks=0）不得渲染图例')
   assert.equal(byHook(singleNodes, 'data-flow-stage-link').length, 0)
   const singleCanvas = byHook(singleNodes, 'data-flow-canvas')[0]!
-  assert.equal(singleCanvas.props['aria-label'], '链路流程，共 1 条链路、3 个任务，每条链路自上而下流转')
+  assert.equal(singleCanvas.props['aria-label'], '角色流程，共 1 个角色列、3 个任务，同一角色的任务在同一列按时间自上而下排列')
   assert.equal(singleCanvas.props.role, 'group')
   assert.equal(singleCanvas.props.tabIndex, -1)
   // 阶段头：×3 徽标仍在，aria 不追加「全部完成」
   const singleHead = byHook(singleNodes, 'data-flow-stage-head')[0]!
-  assert.equal(singleHead.props['aria-label'], '链路 01：开发，共 3 个任务')
+  assert.equal(singleHead.props['aria-label'], '角色列 01：开发，共 3 个任务')
   assert.equal(textOf(byHook(singleNodes, 'data-flow-stage-count')[0]!.props.children), '×3')
 })
 
@@ -807,7 +818,7 @@ test('r75 v4 ⑤b：全取消阶段不算全部完成（连线 undone 虚线）�
   )
   const layout = flowLayoutOf(cancelledFlow, 296)
   assert.deepEqual(layout.stages.map((s) => s.allDone), [false, false], '全部取消不是全部完成')
-  assert.deepEqual(layout.stages.map((s) => s.name), ['测试 → 评审', '测试'])
+  assert.deepEqual(layout.stages.map((s) => s.name), ['测试', '评审'])
   assert.deepEqual(layout.stageLinks.map((l) => l.upstreamDone), [false])
   assert.equal(layout.stageLinks.length, 1)
 
@@ -839,8 +850,8 @@ test('r75 v4 ⑤b：全取消阶段不算全部完成（连线 undone 虚线）�
   const legendText = textOf(legend[0]!.props.children)
   assert.ok(legendText.includes('实线 = 上游已完成'), '图例缺实线语义')
   assert.ok(legendText.includes('虚线 = 上游未完成'), '图例缺虚线语义')
-  assert.ok(legendText.includes('并排的多条链路 = 并行流转，各自独立'), '图例缺并行链路语义')
-  assert.equal(legend[0]!.props.title, '并排的多条链路 = 并行流转，各自独立；实线 = 上游已完成；虚线 = 上游未完成')
+  assert.ok(legendText.includes('同角色的任务在同一列 = 按时间自上而下'), '图例缺角色列纵向语义')
+  assert.equal(legend[0]!.props.title, '同角色的任务在同一列 = 按时间自上而下；实线 = 上游已完成；虚线 = 上游未完成')
   const legendLines = elementsOf(legend[0]!.props.children).filter((d) => d.props['data-legend-line'] !== undefined)
   assert.deepEqual(legendLines.map((d) => d.props['data-legend-line']), ['solid', 'dashed'])
   const canvasIndex = multiNodes.findIndex((n) => n.props['data-flow-canvas'] !== undefined)
@@ -947,11 +958,11 @@ test('r75 v4 ⑥：键盘可达——卡片是原生 button type=button（非 di
   assert.equal(canvas.props.role, 'group')
   assert.equal(
     canvas.props['aria-label'],
-    '链路流程，共 3 条链路、5 个任务，每条链路自上而下流转；实线箭头表示上游已完成，虚线表示上游未完成；并排的多条链路相互并行、各自独立',
+    '角色流程，共 3 个角色列、5 个任务，同一角色的任务在同一列按时间自上而下排列；实线箭头表示上游已完成，虚线表示上游未完成；并排的多个角色列相互独立',
   )
   assert.equal(
     byHook(nodes, 'data-flow-legend')[0]!.props.title,
-    '并排的多条链路 = 并行流转，各自独立；实线 = 上游已完成；虚线 = 上游未完成',
+    '同角色的任务在同一列 = 按时间自上而下；实线 = 上游已完成；虚线 = 上游未完成',
   )
 
   // 键盘焦点样式存在：卡片 2px business-primary 描边 + offset 1px；画布 2px 描边且内缩。

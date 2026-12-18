@@ -1168,12 +1168,13 @@ test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/�
     'data-flow-tick',
     'data-flow-column',
     'data-canvas-reset',
-    'requestAnimationFrame',
-    'translate3d',
-    'clientHeight',
   ]) {
     assert.equal(code.includes(retired), false, `旧 r70/r16 钩子应已删除：${retired}`)
   }
+  // r82：平移视口（rAF 节流 + translate3d + clientHeight 量测）重新启用，旧 data-flow-lane 钩子仍不得回归。
+  assert.match(code, /requestAnimationFrame/)
+  assert.match(code, /translate3d/)
+  assert.match(code, /clientHeight/)
   assert.match(code, /layout\.stageLinks\.map/)
   assert.match(code, /data-flow-stage-head/)
   assert.match(code, /data-flow-stage-badge/)
@@ -1182,7 +1183,7 @@ test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/�
   assert.match(code, /STAGE_ICON_PATHS\[stage\.icon\]/)
   assert.match(code, /data-flow-stage-name title=\{stage\.name\}/)
   assert.match(code, /×\$\{stage\.count\}/)
-  assert.match(code, /链路 \$\{stage\.displayIndex\}：\$\{stage\.name\}，共 \$\{stage\.count\} 个任务/)
+  assert.match(code, /角色列 \$\{stage\.displayIndex\}：\$\{stage\.name\}，共 \$\{stage\.count\} 个任务/)
   // 卡片：首行 角色 · 标题，第二行 时长 / 上游 / 状态 / 跳转箭头。
   assert.match(code, /data-flow-line="title"/)
   assert.match(code, /data-flow-node-role title=\{cell\.roleText\}/)
@@ -1191,18 +1192,19 @@ test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/�
   assert.match(code, /data-flow-status/)
   assert.match(code, /data-flow-dep/)
   assert.match(code, /data-flow-node-jump/)
-  // 图例：并排链路并行语义 + 线型表达「上游是否已完成」。
+  // 图例：同角色同列的纵向语义 + 线型表达「上游是否已完成」。
   assert.match(code, /data-flow-legend/)
   assert.match(code, /data-legend-lanes="parallel"/)
   assert.match(code, /data-legend-line="solid"/)
   assert.match(code, /data-legend-line="dashed"/)
-  assert.match(code, /并排的多条链路 = 并行流转，各自独立/)
+  assert.match(code, /同角色的任务在同一列 = 按时间自上而下/)
+  assert.match(code, /并排的多个角色列相互独立/)
   assert.match(code, /实线 = 上游已完成/)
   assert.match(code, /虚线 = 上游未完成/)
   // 无障碍名 + 稳定 id + 宽度量测。
-  assert.match(code, /链路流程，共 \$\{layout\.stages\.length\} 条链路、\$\{layout\.nodes\.length\} 个任务，每条链路自上而下流转/)
+  assert.match(code, /角色流程，共 \$\{layout\.stages\.length\} 个角色列、\$\{layout\.nodes\.length\} 个任务，同一角色的任务在同一列按时间自上而下排列/)
   assert.match(code, /实线箭头表示上游已完成，虚线表示上游未完成/)
-  assert.match(code, /并排的多条链路相互并行、各自独立/)
+  assert.match(code, /并排的多个角色列相互独立/)
   assert.ok(!code.includes('waveLayout'))
   assert.ok(!code.includes('上一波次'))
   assert.match(code, /useId\(/)

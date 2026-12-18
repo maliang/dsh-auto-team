@@ -99,7 +99,8 @@ test('r19→r75 画布高度由内容撑开：无固定高度声明、无 600/30
   const heights = canvasRules()
     .flatMap((rule) => declsOf(rule.body))
     .filter((decl) => /^(height|max-height|min-height):/.test(decl))
-  assert.deepEqual(heights, [], `r75 画布不得再写死高度（由阶段块撑开）：实际为：${heights.join('; ')}`)
+  // r82：固定最大高视口，只允许 max-height: 480px；不得有固定 height/min-height。
+  assert.deepEqual(heights, ['max-height: 480px'], `r82 画布只允许 max-height: 480px：实际为：${heights.join('; ')}`)
 
   assert.ok(decls.includes('width: 100%'), `画布宽度占满容器；实际为：${decls.join('; ')}`)
   assert.equal(decls.some((decl) => /^height: (300|600)px$/.test(decl)), false, '画布规则不得再出现 height: 300px/600px')
@@ -120,11 +121,14 @@ test('r19→r75 高度只有一处：外层 task-flow 不给画布设固定高�
 
   for (const rule of canvasRules()) {
     const decls = declsOf(rule.body)
-    assert.equal(
-      decls.some((decl) => /^(height|max-height|min-height):/.test(decl)),
-      false,
-      `画布规则不得出现高度类声明（高度由 SVG/阶段块撑开）：${rule.selectors.join(', ')}`,
-    )
+    const heightDecls = decls.filter((decl) => /^(height|max-height|min-height):/.test(decl))
+    for (const decl of heightDecls) {
+      assert.equal(
+        decl,
+        'max-height: 480px',
+        `画布规则只允许 max-height: 480px（r82 固定视口），不得有 height/min-height：${rule.selectors.join(', ')}`,
+      )
+    }
   }
 
   // 画布高度不跟视口单位绑定：宿主面板高度不确定，vh 会让取景随窗口抖动。
@@ -136,17 +140,20 @@ test('r19→r75 高度只有一处：外层 task-flow 不给画布设固定高�
 
 test('r19→r75 视口契约：overflow-x auto + overflow-y hidden + position relative + isolation isolate', () => {
   const decls = declsFor(CANVAS)
-  assert.ok(decls.includes('overflow-x: auto'), `画布必须允许横向滚动（320px 窄宽）；实际为：${decls.join('; ')}`)
-  assert.ok(decls.includes('overflow-y: hidden'), `画布不得纵向滚动（高度由内容撑开）；实际为：${decls.join('; ')}`)
-  assert.equal(decls.includes('overflow: hidden'), false, '画布不得写 overflow: hidden（会裁掉纵向内容）')
+  // r82：固定最大高视口 + 溢出隐藏，内容由组件平移（拖拽/键盘/复位）查看。
+  assert.ok(decls.includes('max-height: 480px'), `画布必须固定最大高 480px；实际为：${decls.join('; ')}`)
+  assert.ok(decls.includes('overflow: hidden'), `画布必须 overflow: hidden（视口裁切，平移查看内容）；实际为：${decls.join('; ')}`)
+  assert.equal(decls.includes('overflow-x: auto'), false, 'r82 不再用原生横向滚动承接溢出')
+  assert.equal(decls.includes('overflow-y: hidden'), false, 'r82 不再单独声明 overflow-y')
   assert.ok(decls.includes('position: relative'), `画布必须保持 position: relative；实际为：${decls.join('; ')}`)
   assert.ok(decls.includes('isolation: isolate'), `画布必须 isolation: isolate 隔离层级；实际为：${decls.join('; ')}`)
 
-  // 组件侧不得对画布高度有任何假设：不再有 clientHeight / 平移层。
+  // 组件侧：r82 必须量视口并平移内容层。
   assert.equal(CANVAS_SOURCE.includes('300'), false, 'FlowCanvas 不得出现写死的 300')
   assert.equal(CANVAS_SOURCE.includes('600'), false, 'FlowCanvas 不得出现写死的 600')
-  assert.equal(/clientHeight/.test(CANVAS_SOURCE), false, 'FlowCanvas 不读 clientHeight')
-  assert.equal(/translate3d|scrollTop/.test(CANVAS_SOURCE), false, 'FlowCanvas 不再有平移视口')
+  assert.equal(/clientHeight/.test(CANVAS_SOURCE), true, 'r82 FlowCanvas 必须读 clientHeight 量视口')
+  assert.equal(/translate3d/.test(CANVAS_SOURCE), true, 'r82 FlowCanvas 必须有平移视口')
+  assert.equal(/scrollTop/.test(CANVAS_SOURCE), false, 'r82 平移不靠 scrollTop')
   // 挂载面唯一：FlowCanvas 渲染 data-flow-canvas 且带 data-flow-stage-count 供宿主/QA 定位。
   assert.match(CANVAS_SOURCE, /data-flow-canvas/)
   assert.ok(CANVAS_SOURCE.includes('data-flow-stage-count'), 'FlowCanvas 应输出 data-flow-stage-count')

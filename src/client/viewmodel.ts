@@ -3135,21 +3135,84 @@ function flowLayoutWidthOf(width: number): number {
   return Math.max(FLOW_MIN_WIDTH, Math.floor(width))
 }
 
+/** r82：拖拽进入平移的累计位移阈值（px）。 */
+export const FLOW_DRAG_THRESHOLD = 4
+/** r82：键盘单步平移距离（px）。 */
+export const FLOW_KEY_STEP = 24
+
+/** r82：画布平移量（内容层相对视口的偏移；0 ≤ -x ≤ maxX）。 */
+export interface FlowPan {
+  x: number
+  y: number
+}
+
+/** r82：平移相关数值可带符号（与 `usableNumber` 的非负语义不同）；非有限一律不采用。 */
+function flowSignedNumber(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value)
+}
+
+/** r82：累计位移是否达到拖动阈值；非有限输入一律不算移动。 */
+export function flowDragMoved(dx: number, dy: number): boolean {
+  if (!flowSignedNumber(dx) || !flowSignedNumber(dy)) return false
+  return Math.hypot(dx, dy) >= FLOW_DRAG_THRESHOLD
+}
+
+/** r82：可平移范围（各轴最大位移，非负像素）。 */
+export interface FlowPanBounds {
+  maxX: number
+  maxY: number
+}
+
+/** r82：可平移范围（内容超出视口的像素）；任何非有限输入按 0 处理。 */
+export function flowPanMaxOf(contentW: number, contentH: number, viewW: number, viewH: number): FlowPanBounds {
+  const cw = flowSignedNumber(contentW) ? contentW : 0
+  const ch = flowSignedNumber(contentH) ? contentH : 0
+  const vw = flowSignedNumber(viewW) ? viewW : 0
+  const vh = flowSignedNumber(viewH) ? viewH : 0
+  return { maxX: Math.max(0, cw - vw), maxY: Math.max(0, ch - vh) }
+}
+
+/** r82：把平移量夹在 [-max, 0]；非有限平移量分量按 0，非有限 max 按 0。 */
+export function clampFlowPan(pan: FlowPan, maxX: number, maxY: number): FlowPan {
+  const mx = flowSignedNumber(maxX) ? Math.max(0, maxX) : 0
+  const my = flowSignedNumber(maxY) ? Math.max(0, maxY) : 0
+  const x = flowSignedNumber(pan.x) ? pan.x : 0
+  const y = flowSignedNumber(pan.y) ? pan.y : 0
+  const cx = Math.min(0, Math.max(-mx, x))
+  const cy = Math.min(0, Math.max(-my, y))
+  return { x: cx === 0 ? 0 : cx, y: cy === 0 ? 0 : cy }
+}
+
+/** r82：键盘平移一步（方向键 24px、Home/r/R 复位）；其他键返回 null（不拦截）。 */
+export function flowPanByKey(pan: FlowPan, key: string, maxX: number, maxY: number): FlowPan | null {
+  let next: FlowPan
+  if (key === 'ArrowLeft') next = { x: pan.x + FLOW_KEY_STEP, y: pan.y }
+  else if (key === 'ArrowRight') next = { x: pan.x - FLOW_KEY_STEP, y: pan.y }
+  else if (key === 'ArrowUp') next = { x: pan.x, y: pan.y + FLOW_KEY_STEP }
+  else if (key === 'ArrowDown') next = { x: pan.x, y: pan.y - FLOW_KEY_STEP }
+  else if (key === 'Home' || key === 'r' || key === 'R') return { x: 0, y: 0 }
+  else return null
+  return clampFlowPan(next, maxX, maxY)
+}
+
+/** r82：角色键（roleId → roleName → 兜底，全部 trim；空白视为缺失）。 */
+function flowRoleKeyOf(node: Pick<FlowNodeView, 'roleId' | 'roleName'>): string {
+  return (node.roleId ?? '').trim() || (node.roleName ?? '').trim() || FLOW_ROLE_FALLBACK
+}
+
 /**
- * 流转图布局（r81：并行流转链路分线/泳道 —— 唯一派生点）。
+ * 流转图布局（r82：按角色泳道分列 + 列内恒定单列纵向 —— 唯一派生点）。
  *
- * - 链路推导：按时间排序后的顺序遍历任务；无有效父（根/分叉/环入口/孤立）→ 新开一条链路；
- *   有已分配父时取 `(laneIndex, 父的 planIndex)` 最小的 primary：primary 的 children 去重后
- *   恰为 1 → 并入 primary 所在链路，否则（分叉 ≥2）新开一条链路。每个任务恰属一条链路；
- *   同一角色但来自不同上游的下游任务各自落在各自链路，绝不合并成同一列/同一块。
- * - 无有效依赖边（edges 缺失/空/非数组/过滤后为 0）：按角色分泳道（计划序首次出现定列序），
- *   同角色内按时间排序；此分支不画任务级连线。
- * - 几何：每列泳道宽 `laneW`；L≥2 且 C ≥ L×240+(L−1)×28 时均分；否则 laneW=240、
- *   layout.width = 24 + L×240 + (L−1)×28，由画布横向滚动。泳道顶对齐 y=12；泳道内网格
- *   `cols = max(1, floor((laneW+6)/246))`，行优先、时间排序；行距统一 28。
- *   泳道高 H = 36+8+rows×56+(rows−1)×28；总高 = 24 + max(H)。
- * - 连线：每条有效边（去重、非自环、两端存在）一条；同泳道沿卡边上下直连/走行缝折线，
- *   跨泳道从源卡左右缘中点走泳道间隙中线到目标卡对应边缘。upstreamDone 取 edge 字段。
+ * - 角色列：roleKey = roleId.trim() || roleName.trim() || 兜底；全部任务按 roleKey 归列，
+ *   同一角色的任务永远在同一列（不再按依赖链路/根/分叉/波次拆列）。
+ *   列序 = 时间排序（有 startAt 在前；startAt→endAt→计划序）扫描时的首次出现。
+ *   列内顺序 = 同一时间排序，恒定单列自上而下、每任务一行；cancelled/skipped 仍保留。
+ * - 几何：每列宽 `laneW`；L≥2 且 C ≥ L×240+(L−1)×28 时均分，否则 laneW=240、
+ *   layout.width = 24 + L×240 + (L−1)×28，由画布横向滚动（宽度不足整图滚动，不竖排不缩列）。
+ *   列内恒 cols=1、rows=n：cardW=laneW、x=列 x、y=列 y+36+8+i×(56+28)；行距统一 28。
+ *   列高 H = 36+8+n×56+(n−1)×28 = 16+84n；总高 = 24 + max(H)。L=1 时 laneW=C。
+ * - 连线：每条有效边（去重、非自环、两端存在）一条；同列上下沿列中线直连（向上反向），
+ *   跨列从源卡右/左缘中点走两列间隙中线（各 14px）到目标卡对应边缘。upstreamDone 取 edge 字段。
  * - 空计划：`{ width: W, height: 0, nodes: [], stages: [], stageLinks: [] }`。
  *
  * 纯函数：只读输入，不读时钟/随机数/全局；同一输入两次调用 deepEqual 相同。
@@ -3188,8 +3251,6 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
   // 2. 有效依赖边：两端存在、非自环、同一 (from,to) 只保留首次出现。
   const validEdges: FlowEdgeView[] = []
   const seenEdge = new Set<string>()
-  const parentIds = new Map<string, string[]>()
-  const childIds = new Map<string, string[]>()
   for (const edge of rawEdges) {
     if (edge.from === edge.to) continue
     if (!byId.has(edge.from) || !byId.has(edge.to)) continue
@@ -3197,12 +3258,6 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
     if (seenEdge.has(edgeKey)) continue
     seenEdge.add(edgeKey)
     validEdges.push(edge)
-    const parents = parentIds.get(edge.to)
-    if (parents === undefined) parentIds.set(edge.to, [edge.from])
-    else parents.push(edge.from)
-    const children = childIds.get(edge.from)
-    if (children === undefined) childIds.set(edge.from, [edge.to])
-    else children.push(edge.to)
   }
 
   // 3. 时间排序：有 startAt 在前；再 startAt、endAt、planIndex。
@@ -3222,56 +3277,22 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
   }
   const sorted = entries.slice().sort(byTime)
 
-  // 4. 链路分配。
+  // 4. 角色列：同一 roleKey 全部归同一列（列序 = sorted 扫描首次出现），列内保持 sorted 顺序。
+  //    有无有效依赖边一律走这里 —— edges 不参与分列，只决定连线与卡片的 upstream。
   const lanes: FlowGroupEntry[][] = []
-  if (validEdges.length === 0) {
-    // 退化：按角色键分泳道；列序 = 计划序首次出现；列内按时间排序。
-    const byRole = new Map<string, FlowGroupEntry[]>()
-    for (const entry of entries) {
-      const roleKey = entry.node.roleId ?? entry.node.roleName ?? FLOW_ROLE_FALLBACK
-      const list = byRole.get(roleKey)
-      if (list === undefined) byRole.set(roleKey, [entry])
-      else list.push(entry)
-    }
-    for (const list of byRole.values()) {
-      list.sort(byTime)
-      lanes.push(list)
-    }
-  } else {
-    const laneOf = new Map<string, number>()
-    for (const entry of sorted) {
-      const id = entry.node.id
-      const parents = parentIds.get(id) ?? []
-      let primary: string | undefined
-      let primaryLane = Number.POSITIVE_INFINITY
-      let primaryPlan = Number.POSITIVE_INFINITY
-      for (const parent of parents) {
-        const parentLane = laneOf.get(parent)
-        if (parentLane === undefined) continue
-        const parentPlan = planIndexOf.get(parent) ?? 0
-        if (parentLane < primaryLane || (parentLane === primaryLane && parentPlan < primaryPlan)) {
-          primary = parent
-          primaryLane = parentLane
-          primaryPlan = parentPlan
-        }
-      }
-      if (primary === undefined) {
-        laneOf.set(id, lanes.length)
-        lanes.push([entry])
-        continue
-      }
-      const children = new Set(childIds.get(primary) ?? [])
-      if (children.size === 1) {
-        laneOf.set(id, primaryLane)
-        lanes[primaryLane]!.push(entry)
-      } else {
-        laneOf.set(id, lanes.length)
-        lanes.push([entry])
-      }
+  const laneOfRole = new Map<string, number>()
+  for (const entry of sorted) {
+    const roleKey = flowRoleKeyOf(entry.node)
+    const existing = laneOfRole.get(roleKey)
+    if (existing === undefined) {
+      laneOfRole.set(roleKey, lanes.length)
+      lanes.push([entry])
+    } else {
+      lanes[existing]!.push(entry)
     }
   }
 
-  // 5. 几何：泳道宽/列宽/卡网格。
+  // 5. 几何：角色列宽 / 卡宽 / 单列纵向排布。
   const L = lanes.length
   let laneW: number
   let laneWExact: number
@@ -3290,11 +3311,8 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
       contentW = 2 * FLOW_PADDING + L * FLOW_LANE_MIN_WIDTH + (L - 1) * FLOW_LANE_GAP
     }
   }
-  const cols = Math.max(
-    1,
-    Math.floor((laneW + FLOW_CARD_GAP) / (FLOW_CARD_MIN_WIDTH + FLOW_CARD_GAP)),
-  )
-  const cardW = round2((laneW - (cols - 1) * FLOW_CARD_GAP) / cols)
+  const cols = 1
+  const cardW = laneW
 
   const stages: FlowStageView[] = []
   const cardsById = new Map<string, FlowCardView>()
@@ -3302,30 +3320,27 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
   for (let laneIndex = 0; laneIndex < L; laneIndex += 1) {
     const list = lanes[laneIndex]!
     const first = list[0]!.node
-    const entryRoleKey = first.roleId ?? first.roleName ?? FLOW_ROLE_FALLBACK
+    const entryRoleKey = flowRoleKeyOf(first)
     const key = `lane:${laneIndex}:${entryRoleKey}`
     const x = round2(FLOW_PADDING + laneIndex * (laneWExact + FLOW_LANE_GAP))
     const y = FLOW_PADDING
     const n = list.length
-    const rows = Math.max(1, Math.ceil(n / cols))
+    const rows = n
     const height =
       FLOW_STAGE_HEAD_HEIGHT +
       FLOW_STAGE_HEAD_GAP +
-      rows * FLOW_CARD_HEIGHT +
-      (rows - 1) * FLOW_LANE_ROW_GAP
-    const laneRoles: string[] = []
-    for (const entry of list) {
-      const roleName = flowRoleNameOf(entry.node)
-      if (laneRoles[laneRoles.length - 1] !== roleName) laneRoles.push(roleName)
-    }
-    const roleId = first.roleId
+      n * FLOW_CARD_HEIGHT +
+      (n - 1) * FLOW_LANE_ROW_GAP
+    const laneRoles = [flowRoleNameOf(first)]
+    const cleanedRoleId = (first.roleId ?? '').trim()
+    const roleId = cleanedRoleId === '' ? undefined : cleanedRoleId
     const stage: FlowStageView = {
       key,
       index: laneIndex,
       laneIndex,
       displayIndex: String(laneIndex + 1).padStart(2, '0'),
       ...(roleId === undefined ? {} : { roleId }),
-      name: laneRoles.join(' → '),
+      name: flowRoleNameOf(first),
       icon: flowStageIconOf(roleId, entryRoleKey),
       count: n,
       allDone: list.every((entry) => entry.node.status === 'done'),
@@ -3342,9 +3357,9 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
     }
     for (let i = 0; i < n; i += 1) {
       const entry = list[i]!
-      const renderRow = Math.floor(i / cols)
-      const renderCol = i % cols
-      const cardX = round2(x + renderCol * (cardW + FLOW_CARD_GAP))
+      const renderRow = i
+      const renderCol = 0
+      const cardX = round2(x)
       const cardY = round2(
         y +
           FLOW_STAGE_HEAD_HEIGHT +
@@ -3374,7 +3389,7 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
   }
   const height = round2(FLOW_PADDING + maxHeight + FLOW_PADDING)
 
-  // 6. 连接线：每条有效边一条；同泳道贴卡边直连/走行缝折线，跨泳道走泳道间隙走廊。
+  // 6. 连接线：每条有效边一条；同列沿列中线上下直连，跨列走列间 28px 间隙中线（各 14px）。
   const stageLinks: FlowStageLinkView[] = []
   for (const edge of validEdges) {
     const s = cardsById.get(edge.from)!

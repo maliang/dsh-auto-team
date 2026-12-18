@@ -1,24 +1,30 @@
 /**
- * 链路泳道流程画布（r81，取代 r78/r80 的时间波次 + 角色块）。
+ * 角色泳道流程画布（r82，取代 r81 的并行链路分线）。
  *
- * 结构：`[data-flow-canvas]`（宽度自适应；多泳道放不下时整图横向滚动）
- *      → `[data-flow-viewport]`（内容层，内联 width/height）
- *        → 依赖连线 SVG（有效依赖边 from→to：同泳道上下直连、跨泳道走间隙走廊 + 8×8 箭头）
- *        → 链路泳道（每条并行流转链路一列；链路头：序号/图标/链路名/×N + 卡片按钮）
- *      → `[data-flow-legend]`（画布下方文档流；多条链路或有连线时出现）
+ * 结构：`[data-flow-canvas]` 视口（固定高度上限 480px、溢出隐藏、可拖拽平移）
+ *      → `[data-flow-viewport]` 内容层（内联 width/height + translate3d 平移）
+ *        → 依赖连线 SVG（有效依赖边 from→to：同列上下直连、跨列走列间走廊 + 8×8 箭头）
+ *        → 角色列（同一角色一列；列头：序号/图标/角色名/×N + 卡片按钮单列纵向）
+ *      → `[data-flow-legend]`（画布下方文档流；并列或多线时出现）
  *
- * 几何一律来自纯函数 `flowLayoutOf(flow, width)` —— 组件只量宽度（`clientWidth` /
- * `ResizeObserver`）、渲染、派发点击，不自己投影分组/行/列，也不读 `node.column`。
- * 所有内容都在宽度内（≥240），纵向由页面滚动；不再有拖拽平移/复位。
- *
- * 卡片整卡是一个 `<button type="button">`：可跳成员时 `onJump`；不可跳时把原因交给
- * `onJump` 并选中任务（`onSelectTask`）滚到任务行。`jump` 由 `memberJumpOf` 一次给出。
- * 轮询重绘后若当前聚焦的卡片已消失，焦点回到 `[data-flow-canvas]`，不掉到 body。
+ * 几何一律来自纯函数 `flowLayoutOf(flow, width)` —— 组件只量宽度、渲染、派发点击与平移；
+ * 平移夹紧/阈值/键盘步进/复位几何来自 `flowDragMoved`/`flowPanMaxOf`/`clampFlowPan`/`flowPanByKey`。
+ * 拖拽仅在累计位移达到阈值后才算拖动（并捕获指针、抑制紧随的 click）；子元素点击只由
+ * button 自身的 onClick 处理，不因 pointerdown 被吞。
  */
 import * as React from 'react'
 import type { FlowView, MemberView } from '../../shared/types.ts'
-import { durationTitleOf, flowLayoutOf, memberJumpOf } from '../viewmodel.ts'
-import type { FlowIconKind, MemberJumpView } from '../viewmodel.ts'
+import {
+  clampFlowPan,
+  durationTitleOf,
+  FLOW_KEY_STEP,
+  flowDragMoved,
+  flowLayoutOf,
+  flowPanByKey,
+  flowPanMaxOf,
+  memberJumpOf,
+} from '../viewmodel.ts'
+import type { FlowIconKind, FlowPan, MemberJumpView } from '../viewmodel.ts'
 
 export interface FlowCanvasProps {
   flow: FlowView
@@ -33,6 +39,9 @@ export interface FlowCanvasProps {
 /** 首帧未量到宽度时的缺省值：右栏 320 扣掉区域左右内边距 24 后 = 296。 */
 export const FLOW_DEFAULT_WIDTH = 296
 
+/** 首帧未量到高度时的缺省值（与视口上限一致的保守值；量到后立即替换）。 */
+export const FLOW_DEFAULT_HEIGHT = 480
+
 /** 阶段图标路径（16×16 viewBox，无外部依赖；只作装饰，语义由阶段名承担）。 */
 const STAGE_ICON_PATHS: Record<FlowIconKind, string> = {
   doc: 'M3.5 2.5h6l3 3v8h-9z M9.5 2.5v3h3',
@@ -43,37 +52,161 @@ const STAGE_ICON_PATHS: Record<FlowIconKind, string> = {
   generic: 'M8 2.5l5.5 5.5L8 13.5 2.5 8z',
 }
 
+interface FlowSize {
+  width: number
+  height: number
+}
+
+interface FlowDragState {
+  pointerId: number
+  startX: number
+  startY: number
+  base: FlowPan
+  moved: boolean
+}
+
+const RESET_ANIMATION_MS = 180
+
 export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
   const { flow, onSelectTask, members, onJump, closedRun } = props
   const empty = flow.nodes.length === 0
   const canvasRef = React.useRef<HTMLDivElement | null>(null)
+  const viewportRef = React.useRef<HTMLDivElement | null>(null)
   const focusedNodeIdRef = React.useRef<string | null>(null)
-  const [width, setWidth] = React.useState(0)
+  const panRef = React.useRef<FlowPan>({ x: 0, y: 0 })
+  const dragRef = React.useRef<FlowDragState | null>(null)
+  const frameRef = React.useRef<number | null>(null)
+  const pendingRef = React.useRef<FlowPan | null>(null)
+  const suppressClickRef = React.useRef(false)
+  const resetTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [size, setSize] = React.useState<FlowSize>({ width: 0, height: 0 })
+  const [dragging, setDragging] = React.useState(false)
+  const [panned, setPanned] = React.useState(false)
+  const [resetting, setResetting] = React.useState(false)
 
   const layout = React.useMemo(
-    () => flowLayoutOf(flow, width > 0 ? width : FLOW_DEFAULT_WIDTH),
-    [flow, width],
+    () => flowLayoutOf(flow, size.width > 0 ? size.width : FLOW_DEFAULT_WIDTH),
+    [flow, size.width],
   )
 
-  // 量测 `[data-flow-canvas]` 的 clientWidth（不含 2px 边框）；空态分支不渲染画布，
+  // 视口尺寸（Node 无布局时恒 0 → 不可平移；SSR/测试环境保持静态渲染）。
+  const bounds = React.useMemo(
+    () => flowPanMaxOf(layout.width, layout.height, size.width, size.height),
+    [layout.width, layout.height, size.width, size.height],
+  )
+  const boundsRef = React.useRef(bounds)
+  boundsRef.current = bounds
+  // 尚未量到视口（size 0：首帧 / 无布局环境）时不可平移，避免在得到视口尺寸前把整图当溢出。
+  const canPan = !empty && size.width > 0 && size.height > 0 && (bounds.maxX > 0 || bounds.maxY > 0)
+
+  const paint = React.useCallback((next: FlowPan): void => {
+    panRef.current = next
+    const el = viewportRef.current
+    if (el !== null) el.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`
+    setPanned(next.x !== 0 || next.y !== 0)
+  }, [])
+
+  const schedulePaint = React.useCallback(
+    (next: FlowPan): void => {
+      pendingRef.current = next
+      if (frameRef.current !== null) return
+      if (typeof requestAnimationFrame !== 'function') {
+        pendingRef.current = null
+        paint(next)
+        return
+      }
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = null
+        const pending = pendingRef.current
+        pendingRef.current = null
+        if (pending !== null) paint(pending)
+      })
+    },
+    [paint],
+  )
+
+  const resetPan = React.useCallback(
+    (animate: boolean): void => {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+      }
+      pendingRef.current = null
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = null
+      }
+      setDragging(false)
+      paint({ x: 0, y: 0 })
+      if (animate) {
+        setResetting(true)
+        resetTimerRef.current = setTimeout(() => {
+          resetTimerRef.current = null
+          setResetting(false)
+        }, RESET_ANIMATION_MS)
+      } else {
+        setResetting(false)
+      }
+    },
+    [paint],
+  )
+
+  // 量测 `[data-flow-canvas]` 的 clientWidth / clientHeight（不含边框）；空态分支不渲染画布，
   // 所以 effect 依赖 [empty]，从空态变为有数据时重新绑定观察器。
   React.useLayoutEffect(() => {
     if (empty) return
     const el = canvasRef.current
     if (el === null) return
-    const measure = () => {
-      const next = el.clientWidth
-      if (next > 0) setWidth(next)
+    const apply = (rawW: number, rawH: number): void => {
+      const w = rawW > 0 && Number.isFinite(rawW) ? rawW : 0
+      const h = rawH > 0 && Number.isFinite(rawH) ? rawH : 0
+      if (w === 0 || h === 0) return
+      setSize((prev) => (prev.width === w && prev.height === h ? prev : { width: w, height: h }))
     }
+    const measure = () => apply(el.clientWidth, el.clientHeight)
     measure()
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver((entries) => {
-      const next = entries[0]?.contentRect.width
-      if (typeof next === 'number' && Number.isFinite(next) && next > 0) setWidth(next)
+      const rect = entries[0]?.contentRect
+      if (rect !== undefined) apply(rect.width, rect.height)
     })
     observer.observe(el)
     return () => observer.disconnect()
   }, [empty])
+
+  // 布局尺寸变化（换 run / 改宽 / 省略号收窄）后把已有平移量夹回新范围；只夹紧，不重置。
+  React.useLayoutEffect(() => {
+    if (empty) {
+      if (frameRef.current !== null) {
+        cancelAnimationFrame(frameRef.current)
+        frameRef.current = null
+      }
+      pendingRef.current = null
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = null
+      }
+      dragRef.current = null
+      panRef.current = { x: 0, y: 0 }
+      if (viewportRef.current !== null) viewportRef.current.style.transform = ''
+      setPanned(false)
+      setDragging(false)
+      setResetting(false)
+      return
+    }
+    const current = panRef.current
+    const next = clampFlowPan(current, bounds.maxX, bounds.maxY)
+    if (next.x !== current.x || next.y !== current.y) paint(next)
+  }, [empty, bounds.maxX, bounds.maxY, paint])
+
+  // 卸载：取消未执行的 rAF / 复位定时器。
+  React.useEffect(
+    () => () => {
+      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current)
+      if (resetTimerRef.current !== null) clearTimeout(resetTimerRef.current)
+    },
+    [],
+  )
 
   // 轮询重绘后原聚焦卡片已不在布局里（任务被删/重排）→ 焦点回到画布，绝不掉到 body。
   React.useEffect(() => {
@@ -87,30 +220,163 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
   const instanceId = React.useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const markerId = `auto-team-flow-arrow-${instanceId}`
 
+  const endDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
+    const drag = dragRef.current
+    if (drag === null || drag.pointerId !== event.pointerId) return
+    dragRef.current = null
+    if (!drag.moved) return
+    suppressClickRef.current = true
+    setTimeout(() => { suppressClickRef.current = false }, 0)
+    setDragging(false)
+    const el = canvasRef.current
+    if (el !== null && typeof el.hasPointerCapture === 'function' && el.hasPointerCapture(event.pointerId)) {
+      el.releasePointerCapture(event.pointerId)
+    }
+  }
+
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0 || event.isPrimary === false) return
+    if (!canPan || dragRef.current !== null) return
+    suppressClickRef.current = false
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      base: { x: panRef.current.x, y: panRef.current.y },
+      moved: false,
+    }
+  }
+
+  const onPointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
+    const drag = dragRef.current
+    if (drag === null || drag.pointerId !== event.pointerId) return
+    const dx = event.clientX - drag.startX
+    const dy = event.clientY - drag.startY
+    if (!drag.moved) {
+      if (!flowDragMoved(dx, dy)) return
+      drag.moved = true
+      setDragging(true)
+      setResetting(false)
+      if (resetTimerRef.current !== null) {
+        clearTimeout(resetTimerRef.current)
+        resetTimerRef.current = null
+      }
+      const el = canvasRef.current
+      if (el !== null && typeof el.setPointerCapture === 'function') {
+        try {
+          el.setPointerCapture(event.pointerId)
+        } catch {
+          // 指针已失效（指针在 move 前被系统取消）时忽略；后续 up 仍会结束拖动。
+        }
+      }
+    }
+    const max = boundsRef.current
+    const next = clampFlowPan(
+      { x: drag.base.x + dx, y: drag.base.y + dy },
+      max.maxX,
+      max.maxY,
+    )
+    schedulePaint(next)
+  }
+
+  const onPointerUp = (event: React.PointerEvent<HTMLDivElement>): void => {
+    endDrag(event)
+  }
+  const onPointerCancel = (event: React.PointerEvent<HTMLDivElement>): void => {
+    endDrag(event)
+  }
+  const onLostPointerCapture = (event: React.PointerEvent<HTMLDivElement>): void => {
+    endDrag(event)
+  }
+
+  const onClickCapture = (event: React.MouseEvent<HTMLDivElement>): void => {
+    if (!suppressClickRef.current) return
+    suppressClickRef.current = false
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  const onDoubleClick = (event: React.MouseEvent<HTMLDivElement>): void => {
+    if (!canPan || !panned) return
+    const target = event.target as Element | null
+    if (target !== null && typeof target.closest === 'function' && target.closest('[data-flow-node]') !== null) return
+    resetPan(true)
+  }
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (event.target !== event.currentTarget) return
+    if (!canPan) return
+    const max = boundsRef.current
+    const next = flowPanByKey(panRef.current, event.key, max.maxX, max.maxY)
+    if (next === null) return
+    event.preventDefault()
+    if (next.x === 0 && next.y === 0) {
+      resetPan(true)
+      return
+    }
+    setResetting(false)
+    schedulePaint(clampFlowPan(next, max.maxX, max.maxY))
+  }
+
+  const onResetClick = (): void => {
+    resetPan(true)
+    canvasRef.current?.focus()
+  }
+
   if (empty) {
     return (
-      <section data-region="task-flow" aria-label="链路流程">
-        <p data-flow-empty>计划里还没有任务，落盘后这里会按链路列出任务</p>
+      <section data-region="task-flow" aria-label="角色流程">
+        <p data-flow-empty>计划里还没有任务，落盘后这里会按角色列出任务</p>
       </section>
     )
   }
 
   const hasLanes = layout.stages.length > 1
   const hasLinks = layout.stageLinks.length > 0
-  const canvasLabel = `链路流程，共 ${layout.stages.length} 条链路、${layout.nodes.length} 个任务，每条链路自上而下流转${
+  const canvasLabel = `角色流程，共 ${layout.stages.length} 个角色列、${layout.nodes.length} 个任务，同一角色的任务在同一列按时间自上而下排列${
     hasLinks ? '；实线箭头表示上游已完成，虚线表示上游未完成' : ''
-  }${hasLanes ? '；并排的多条链路相互并行、各自独立' : ''}`
+  }${hasLanes ? '；并排的多个角色列相互独立' : ''}${
+    canPan ? '；可拖动平移，方向键移动，Home 键复位' : ''
+  }`
+  const panStepHint = `方向键平移 ${FLOW_KEY_STEP}px`
 
   return (
-    <section data-region="task-flow" aria-label="链路流程">
+    <section data-region="task-flow" aria-label="角色流程">
+      {canPan ? (
+        <div data-flow-toolbar>
+          <span data-flow-pan-hint title={panStepHint}>
+            拖动平移
+          </span>
+          <button
+            type="button"
+            data-flow-reset
+            disabled={!panned}
+            onClick={onResetClick}
+          >
+            复位视图
+          </button>
+        </div>
+      ) : null}
       <div
         ref={canvasRef}
         data-flow-canvas
-        tabIndex={-1}
+        data-can-pan={canPan ? 'true' : 'false'}
+        data-dragging={dragging ? 'true' : 'false'}
+        data-resetting={resetting ? 'true' : 'false'}
+        tabIndex={canPan ? 0 : -1}
         role="group"
         aria-label={canvasLabel}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+        onLostPointerCapture={onLostPointerCapture}
+        onClickCapture={onClickCapture}
+        onDoubleClick={onDoubleClick}
+        onKeyDown={onKeyDown}
       >
         <div
+          ref={viewportRef}
           data-flow-viewport
           style={{ width: layout.width, height: layout.height }}
         >
@@ -180,7 +446,7 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                 data-flow-stage-head
                 role="heading"
                 aria-level={3}
-                aria-label={`链路 ${stage.displayIndex}：${stage.name}，共 ${stage.count} 个任务${
+                aria-label={`角色列 ${stage.displayIndex}：${stage.name}，共 ${stage.count} 个任务${
                   stage.allDone ? '，全部完成' : ''
                 }`}
                 style={{ width: stage.headWidth, height: stage.headHeight }}
@@ -345,12 +611,12 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
         <p
           data-flow-legend
           title={[
-            ...(hasLanes ? ['并排的多条链路 = 并行流转，各自独立'] : []),
+            ...(hasLanes ? ['同角色的任务在同一列 = 按时间自上而下'] : []),
             ...(hasLinks ? ['实线 = 上游已完成', '虚线 = 上游未完成'] : []),
           ].join('；')}
         >
           {hasLanes ? (
-            <span data-legend-lanes="parallel">并排的多条链路 = 并行流转，各自独立</span>
+            <span data-legend-lanes="parallel">同角色的任务在同一列 = 按时间自上而下</span>
           ) : null}
           {hasLanes && hasLinks ? '；' : null}
           {hasLinks ? (

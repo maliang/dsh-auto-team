@@ -176,7 +176,7 @@ test('r52③（r81）：每条依赖边一条连线——同链贴卡竖线、�
     assert.equal(layout.stages.length, 5, `w=${width} 无依赖边 → 5 条角色泳道`)
     assert.deepEqual(layout.stageLinks, [], `w=${width} 无依赖边 → 零连线`)
   }
-  // 菱形并行链路：t1 → (t2,t3) 两个并行 dev 链，各自 t2→t5→t7→t9、t3→t6→t8→t10；t4 无依赖边自成一链。
+  // 菱形并行链路：t1 → (t2,t3) 后各自流转；r82 起仅按角色分列：pm/dev/qa/review/ops。
   const chained = sampleFlow()
   chained.edges = [
     { from: 't1', to: 't2', upstreamDone: true },
@@ -190,33 +190,33 @@ test('r52③（r81）：每条依赖边一条连线——同链贴卡竖线、�
   ]
   const expectedLinks: Array<[string, string, number, number, boolean]> = [
     ['t1->t2', 'cross', 0, 1, true],
-    ['t1->t3', 'cross', 0, 2, true],
-    ['t2->t5', 'same', 1, 1, true],
-    ['t3->t6', 'same', 2, 2, false],
-    ['t5->t7', 'same', 1, 1, true],
-    ['t6->t8', 'same', 2, 2, true],
-    ['t7->t9', 'same', 1, 1, false],
-    ['t8->t10', 'same', 2, 2, true],
+    ['t1->t3', 'cross', 0, 1, true],
+    ['t2->t5', 'cross', 1, 2, true],
+    ['t3->t6', 'cross', 1, 2, false],
+    ['t5->t7', 'cross', 2, 3, true],
+    ['t6->t8', 'cross', 2, 3, true],
+    ['t7->t9', 'cross', 3, 4, false],
+    ['t8->t10', 'cross', 3, 4, true],
   ]
   for (const width of [240, 296, 320, 509, 760, 1000]) {
     const layout = flowLayoutOf(chained, width)
-    // t1 分叉 t2/t3 → 两条并行 dev 泳道；同角色在两条链上各自出现、不合并；t4 单卡一链。
+    // r82 角色泳道：同角色（dev 的 t2/t3/t4 等）全部并进同一列，依赖边不再拆列。
     assert.deepEqual(
       layout.stages.map((s) => s.key),
-      ['lane:0:pm', 'lane:1:dev', 'lane:2:dev', 'lane:3:dev'],
-      `w=${width} 两条并行 dev 链 + 自成一链的 t4`,
+      ['lane:0:pm', 'lane:1:dev', 'lane:2:qa', 'lane:3:review', 'lane:4:ops'],
+      `w=${width} 五个角色各一列`,
     )
     assert.deepEqual(
       layout.stages.map((s) => s.name),
-      ['产品经理', '开发 → QA 测试工程师 → 评审 → 发布', '开发 → QA 测试工程师 → 评审 → 发布', '开发'],
-      `w=${width} 链名折叠入口→末尾角色序列`,
+      ['产品经理', '开发', 'QA 测试工程师', '评审', '发布'],
+      `w=${width} 列名 = 该角色列名称`,
     )
-    assert.deepEqual(layout.stages.map((s) => s.count), [1, 4, 4, 1], `w=${width}`)
-    assert.equal(layout.width, 24 + 4 * 240 + 3 * FLOW_LANE_GAP, `w=${width} 4 条 240px 泳道整图横滚`)
+    assert.deepEqual(layout.stages.map((s) => s.count), [1, 3, 2, 2, 2], `w=${width}`)
+    assert.equal(layout.width, 24 + 5 * 240 + 4 * FLOW_LANE_GAP, `w=${width} 5 条 240px 泳道整图撑宽（由画布平移查看）`)
     for (let i = 1; i < layout.stages.length; i += 1) {
       const prev = layout.stages[i - 1]!
       const cur = layout.stages[i]!
-      assert.equal(cur.y, prev.y, '泳道顶对齐')
+      assert.equal(cur.y, prev.y, '角色列顶对齐')
       assert.equal(cur.x, prev.x + prev.width + FLOW_LANE_GAP, '泳道走廊 28px')
     }
     assert.equal(layout.stageLinks.length, 8, `w=${width} 每条依赖边一条连线`)
@@ -230,20 +230,13 @@ test('r52③（r81）：每条依赖边一条连线——同链贴卡竖线、�
       const s = layout.nodes.find((c) => c.node.id === link.fromTask)!
       const t = layout.nodes.find((c) => c.node.id === link.toTask)!
       assert.ok(!/NaN|undefined|Infinity/.test(link.d), `w=${width} d 串非法：${link.d}`)
-      if (link.kind === 'same') {
-        // 同链：同列（cols=1）竖线，起于上卡底、止于下卡顶。
-        assert.ok(t.y > s.y)
-        assert.equal(link.d, `M ${s.x + s.width / 2} ${s.y + FLOW_CARD_HEIGHT} L ${t.x + t.width / 2} ${t.y}`)
-        assert.equal(s.x, t.x)
-      } else {
-        // 跨链：从源卡右边出、沿泳道间隙走廊折到目标卡左边。
-        const from = layout.stages[link.fromIndex]!
-        assert.equal(
-          link.d,
-          `M ${s.x + s.width} ${s.y + FLOW_CARD_HEIGHT / 2} H ${from.x + from.width + FLOW_LANE_GAP / 2} V ${t.y + FLOW_CARD_HEIGHT / 2} H ${t.x}`,
-        )
-        assert.ok(link.toIndex > link.fromIndex)
-      }
+      // 本夹具全部是跨角色列连线：从源卡右边出、沿角色列间隙走廊折到目标卡左边。
+      const from = layout.stages[link.fromIndex]!
+      assert.equal(
+        link.d,
+        `M ${s.x + s.width} ${s.y + FLOW_CARD_HEIGHT / 2} H ${from.x + from.width + FLOW_LANE_GAP / 2} V ${t.y + FLOW_CARD_HEIGHT / 2} H ${t.x}`,
+      )
+      assert.ok(link.toIndex > link.fromIndex)
     }
   }
   // 单阶段：没有依赖边、没有连接线。
@@ -379,7 +372,11 @@ test('r52⑤：不可跳转的卡片：↗ 用 visibility 隐藏（不改变布�
   assert.ok(!/display:\s*none/.test(hidden), '不得 display:none（会改变点击命中区/布局）')
   // 卡片是原生 <button type="button">：Tab 聚焦、Enter/Space 触发由浏览器提供。
   assert.match(FLOW_SOURCE, /<button[\s\S]{0,200}?type="button"[\s\S]{0,200}?data-flow-node=\{node\.id\}/)
-  assert.ok(!/tabIndex=\{(?!-1\})/.test(FLOW_SOURCE), '卡片不接管 tabIndex，画布只保留 tabIndex=-1 作焦点兜底')
+  // r82：只有画布按 canPan 条件进入 Tab 序（tabIndex={canPan ? 0 : -1}），卡片仍不接管 tabIndex。
+  const nodeAt = FLOW_SOURCE.indexOf('data-flow-node={node.id}')
+  const nodeButton = FLOW_SOURCE.slice(FLOW_SOURCE.lastIndexOf('<button', nodeAt), FLOW_SOURCE.indexOf('</button>', nodeAt))
+  assert.equal(nodeButton.includes('tabIndex'), false, '卡片不接管 tabIndex（原生 button 自带键盘可达）')
+  assert.match(FLOW_SOURCE, /tabIndex=\{canPan \? 0 : -1\}/, '画布按可平移条件进入 Tab 序')
   assert.match(FLOW_SOURCE, /data-member-jump=\{jump\.available \? 'available' : 'unavailable'\}/)
   assert.match(FLOW_SOURCE, /data-member-id=\{jump\.memberId\}/)
   // 可跳转的可用性由成员决定：传了成员就能跳。

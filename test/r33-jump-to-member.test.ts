@@ -529,8 +529,10 @@ test('r33 ③ 流程图节点：原生 button，可跳优先、不可跳给原�
   const nodeAt = source.indexOf('data-flow-node={node.id}')
   const nodeRegion = source.slice(source.lastIndexOf('<button', nodeAt), source.indexOf('</button>', nodeAt))
   assert.equal(nodeRegion.includes('stopPropagation'), false, '节点本身不吞事件')
-  // r75：画布不再有拖动平移，旧的 click 捕获抑制退场；卡片是纯按钮语义。
-  assert.equal(source.includes('onClickCapture'), false, 'r75 画布无拖拽平移，不应再有 onClickCapture')
+  // r82：画布恢复拖动平移，click 捕获只用于抑制拖动后的误触；卡片仍是纯按钮语义。
+  assert.match(source, /onClickCapture=\{onClickCapture\}/, 'r82 画布用 click 捕获抑制拖动后的误触')
+  assert.ok(source.includes('suppressClickRef'), 'r82 拖动后必须抑制那一次 click')
+  assert.equal(nodeRegion.includes('onClickCapture'), false, '卡片自身不挂 click 捕获')
   assert.match(source, /onFocus=\{\(\) => \{/, '聚焦卡片记录，供重绘后焦点归还')
   assert.match(source, /onBlur=\{\(\) => \{/)
 })
