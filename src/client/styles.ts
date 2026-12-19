@@ -2324,6 +2324,7 @@ export const AUTO_TEAM_CSS = `
   stroke: var(--dsw-alias-label-secondary, currentColor);
   stroke-dasharray: 6 4;
   stroke-linecap: round;
+  stroke-linejoin: round;
 }
 [data-region="task-flow"] [data-flow-stage-link][data-upstream-done="true"] {
   stroke: var(--dsw-alias-state-success-primary, currentColor);
@@ -2337,8 +2338,32 @@ export const AUTO_TEAM_CSS = `
   fill: var(--dsw-alias-label-secondary, currentColor);
   stroke: none;
 }
+[data-region="task-flow"] [data-flow-tier] {
+  position: absolute;
+  left: 0;
+}
+[data-region="task-flow"] [data-flow-tier-head] {
+  position: absolute;
+  left: 12px;
+  top: 0;
+  z-index: 4;
+  box-sizing: border-box;
+  height: 20px;
+  display: inline-flex;
+  align-items: center;
+  padding-right: 8px;
+  white-space: nowrap;
+  background: var(--dsw-alias-bg-base, transparent);
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 500;
+}
 [data-region="task-flow"] [data-flow-stage] {
   position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--dsw-alias-border-l2, currentColor);
+  border-radius: var(--dsw-radius-sm, 8px);
+  background: var(--dsw-alias-bg-layer-1, transparent);
 }
 [data-region="task-flow"] [data-flow-stage-head] {
   position: absolute;
@@ -2346,33 +2371,16 @@ export const AUTO_TEAM_CSS = `
   top: 0;
   z-index: 1;
   box-sizing: border-box;
+  width: 100%;
+  height: 32px;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 10px;
+  padding: 0 8px;
   overflow: hidden;
-  border: 1px solid var(--dsw-alias-border-l1, currentColor);
-  border-radius: var(--dsw-radius-sm, 8px);
+  border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor);
+  border-radius: var(--dsw-radius-sm, 8px) var(--dsw-radius-sm, 8px) 0 0;
   background: var(--dsw-alias-bg-layer-2, transparent);
-}
-[data-region="task-flow"] [data-flow-stage-badge] {
-  flex: 0 0 auto;
-  box-sizing: border-box;
-  min-width: 26px;
-  height: 18px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 4px;
-  overflow: hidden;
-  white-space: nowrap;
-  border: 1px solid var(--dsw-alias-border-l1, currentColor);
-  border-radius: var(--dsw-radius-xs, 4px);
-  background: var(--dsw-alias-bg-layer-1, transparent);
-  color: var(--dsw-alias-label-secondary, inherit);
-  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
 }
 [data-region="task-flow"] [data-flow-stage-icon] {
   flex: 0 0 auto;
@@ -2393,17 +2401,18 @@ export const AUTO_TEAM_CSS = `
 [data-region="task-flow"] [data-flow-stage-count] {
   flex: 0 0 auto;
   box-sizing: border-box;
+  min-width: 26px;
   height: 18px;
   padding: 0 6px;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   white-space: nowrap;
-  border: 1px solid var(--dsw-alias-border-l1, currentColor);
   border-radius: 999px;
-  background: var(--dsw-alias-bg-layer-1, transparent);
+  background: var(--dsw-alias-bg-base, transparent);
   color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
-  font-weight: 500;
+  font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 [data-region="task-flow"] [data-flow-node] {
@@ -2589,6 +2598,11 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
+[data-region="task-flow"] [data-flow-legend] [data-legend-levels],
+[data-region="task-flow"] [data-flow-legend] [data-legend-containers] {
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+}
 [data-region="task-flow"] [data-flow-legend] [data-legend-line] {
   display: inline-block;
   width: 14px;
@@ -2605,8 +2619,8 @@ export const AUTO_TEAM_CSS = `
 }
 [data-region="task-flow"] [data-flow-empty] {
   margin: 0;
-  padding: 12px 0;
-  color: var(--dsw-alias-label-tertiary, inherit);
+  padding: 12px;
+  color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
 }
 

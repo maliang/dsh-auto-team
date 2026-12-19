@@ -1142,7 +1142,7 @@ test('TaskTable：两行式任务行、token/用时 data-cell、展开详情与�
   assert.equal(code.includes('toLocaleString'), false, 'token 文案只能来自 viewmodel.tokenTextOf（动态单位）')
 })
 
-test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/链路名/×N）+ 并排链路 + 卡片 + 任务级连线', () => {
+test('FlowCanvas（r84）：依赖层级 + 角色容器——层头（第 N 层）+ 容器头（图标/角色名/×N）+ 卡片网格 + 容器级连线', () => {
   const code = viewCode('FlowCanvas')
   assert.match(code, /data-region="task-flow"/)
   assert.match(code, /data-flow-canvas/)
@@ -1151,17 +1151,28 @@ test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/�
   assert.match(code, /data-flow-stage-link=/)
   assert.match(code, /data-upstream-done=/)
   assert.match(code, /data-flow-node=/)
-  // r75：新钩子——阶段块、阶段头四件套、卡片行列；旧 r70/r71 钩子全部退场。
+  // r75→r84：容器块、容器头、卡片行列；旧 r70/r71 钩子全部退场。
   assert.match(code, /data-flow-stage=\{stage\.key\}/)
   assert.match(code, /data-flow-stage-index=/)
   assert.match(code, /data-flow-row=/)
   assert.match(code, /data-flow-col=/)
-  // r81：泳道 wrapper 带 laneIndex 索引属性；旧的同名泳道钩子 data-flow-lane=（r70 时间轴）已退场。
-  assert.match(code, /data-flow-lane-index=\{String\(stage\.laneIndex\)\}/)
-  assert.equal(code.includes('data-flow-lane='), false, '旧 r70 data-flow-lane= 应已删除')
+  // r84：层行 wrapper（tier/level）+ 层内容器列号；旧泳道/波次/角色列钩子已退场。
+  assert.match(code, /data-flow-tier=\{level\.key\}/)
+  assert.match(code, /data-flow-level=\{String\(level\.level\)\}/)
+  assert.match(code, /data-flow-tier-head/)
+  assert.match(code, /data-flow-container-col=\{String\(stage\.col\)\}/)
+  assert.match(code, /data-flow-link-kind=\{link\.kind\}/)
+  assert.match(code, /data-flow-link-from-stage=\{link\.fromStage\}/)
+  assert.match(code, /data-flow-link-to-stage=\{link\.toStage\}/)
+  assert.match(code, /data-flow-link-from-level=/)
+  assert.match(code, /data-flow-link-to-level=/)
   for (const retired of [
     'data-flow-lane=',
     'data-flow-lane ',
+    'data-flow-lane-index',
+    'data-flow-stage-badge',
+    'data-flow-wave-layout',
+    'data-flow-stage-concurrent',
     'data-flow-zone',
     'data-flow-backlog',
     'data-flow-axis',
@@ -1169,21 +1180,21 @@ test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/�
     'data-flow-column',
     'data-canvas-reset',
   ]) {
-    assert.equal(code.includes(retired), false, `旧 r70/r16 钩子应已删除：${retired}`)
+    assert.equal(code.includes(retired), false, `旧 r70/r81/r82 钩子应已删除：${retired}`)
   }
-  // r82：平移视口（rAF 节流 + translate3d + clientHeight 量测）重新启用，旧 data-flow-lane 钩子仍不得回归。
+  // r82：平移视口（rAF 节流 + translate3d + clientHeight 量测）保留；旧 data-flow-lane 钩子仍不得回归。
   assert.match(code, /requestAnimationFrame/)
   assert.match(code, /translate3d/)
   assert.match(code, /clientHeight/)
   assert.match(code, /layout\.stageLinks\.map/)
   assert.match(code, /data-flow-stage-head/)
-  assert.match(code, /data-flow-stage-badge/)
-  assert.match(code, /stage\.displayIndex/)
   assert.match(code, /data-flow-stage-icon/)
   assert.match(code, /STAGE_ICON_PATHS\[stage\.icon\]/)
   assert.match(code, /data-flow-stage-name title=\{stage\.name\}/)
   assert.match(code, /×\$\{stage\.count\}/)
-  assert.match(code, /角色列 \$\{stage\.displayIndex\}：\$\{stage\.name\}，共 \$\{stage\.count\} 个任务/)
+  // 容器头 aria：第 N 层角色容器：角色名，共 M 个任务（allDone 追加）。
+  assert.match(code, /第 \$\{stage\.level \+ 1\} 层角色容器：\$\{stage\.name\}，共 \$\{stage\.count\} 个任务/)
+  assert.match(code, /第 \$\{level\.level \+ 1\} 层：\$\{level\.containerCount\} 个角色容器，\$\{level\.count\} 个任务/)
   // 卡片：首行 角色 · 标题，第二行 时长 / 上游 / 状态 / 跳转箭头。
   assert.match(code, /data-flow-line="title"/)
   assert.match(code, /data-flow-node-role title=\{cell\.roleText\}/)
@@ -1192,21 +1203,24 @@ test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/�
   assert.match(code, /data-flow-status/)
   assert.match(code, /data-flow-dep/)
   assert.match(code, /data-flow-node-jump/)
-  // 图例：同角色同列的纵向语义 + 线型表达「上游是否已完成」。
+  // 图例：层行/容器语义 + 线型表达「上游是否已完成」；旧泳道/波次文案清零。
   assert.match(code, /data-flow-legend/)
-  assert.match(code, /data-legend-lanes="parallel"/)
+  assert.match(code, /data-legend-levels="rows"/)
+  assert.match(code, /data-legend-containers="role"/)
   assert.match(code, /data-legend-line="solid"/)
   assert.match(code, /data-legend-line="dashed"/)
-  assert.match(code, /同角色的任务在同一列 = 按时间自上而下/)
-  assert.match(code, /并排的多个角色列相互独立/)
+  assert.match(code, /自上而下 = 依赖层级/)
+  assert.match(code, /同层同一角色的任务 = 一个角色容器/)
   assert.match(code, /实线 = 上游已完成/)
   assert.match(code, /虚线 = 上游未完成/)
-  // 无障碍名 + 稳定 id + 宽度量测。
-  assert.match(code, /角色流程，共 \$\{layout\.stages\.length\} 个角色列、\$\{layout\.nodes\.length\} 个任务，同一角色的任务在同一列按时间自上而下排列/)
+  // 无障碍名 + 使用量。
+  assert.match(code, /依赖流程图，共 \$\{layout\.levels\.length\} 层（依赖层级）、\$\{layout\.stages\.length\} 个角色容器、\$\{layout\.nodes\.length\} 个任务；每层自上而下，同一层内角色容器从左到右/)
   assert.match(code, /实线箭头表示上游已完成，虚线表示上游未完成/)
-  assert.match(code, /并排的多个角色列相互独立/)
   assert.ok(!code.includes('waveLayout'))
   assert.ok(!code.includes('上一波次'))
+  assert.ok(!code.includes('laneIndex'))
+  assert.ok(!code.includes('displayIndex'))
+  assert.ok(!code.includes('data-legend-lanes'))
   assert.match(code, /useId\(/)
   assert.match(code, /ResizeObserver/)
   assert.match(code, /clientWidth/)
@@ -1214,7 +1228,6 @@ test('FlowCanvas（r81）：链路泳道流程——链路头（序号/图标/�
   // 不引图形库（零运行时依赖）。
   assert.equal(/from '(d3|mermaid|reactflow|cytoscape)/.test(code), false)
 })
-
 test('ProgressRing：80×80、viewBox 80、r=34、stroke=8、两档字号，环内文字严格是 done/total', () => {
   const code = viewCode('ProgressRing')
   assert.match(code, /data-progress-ring/)

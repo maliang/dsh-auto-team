@@ -288,6 +288,8 @@ test('P0-2 scanAwaitingReceipts：一拍 tick 内 3 个终态 run 各只 load 3 
   const ACTIVE = 'run-active-scan'
   const loads: string[] = []
   const originalLoad = RunsStore.prototype.load
+  const originalList = RunsStore.prototype.list
+  let lists = 0
   let harness: ReturnType<typeof makeHostCtx> | null = null
   try {
     // 夹具先落盘（在 patch 之前，避免把夹具写入计入 load 计数）。
@@ -303,6 +305,12 @@ test('P0-2 scanAwaitingReceipts：一拍 tick 内 3 个终态 run 各只 load 3 
       loads.push(runId)
       return originalLoad.call(this, runId)
     }
+    // r85：同时数全局 list 次数 —— list 内部会对每个 run 调一次 load，
+    // 「多一次全局枚举」就是「每个 run 多一次 load」的直接来源。
+    RunsStore.prototype.list = function patchedList(): ReturnType<typeof originalList> {
+      lists += 1
+      return originalList.call(this)
+    }
 
     harness = makeHostCtx()
     apply(harness.ctx, { workspace: home })
@@ -310,10 +318,16 @@ test('P0-2 scanAwaitingReceipts：一拍 tick 内 3 个终态 run 各只 load 3 
     // 这里量的是「每拍 tick 的新增 load」，所以先记下装配后的基线。
     const baseline = new Map<string, number>(terminatedIds.map((id) => [id, loads.filter((item) => item === id).length]))
     const activeBaseline = loads.filter((item) => item === ACTIVE).length
+    const listBaseline = lists
 
     // 等第一拍 watcher tick（1500ms）落地：list 被调用 3 次（dispatch / scan / watcher），
     // 终态 run 每拍只被 3 次 list 各读 1 次 = 3 次；旧实现还会在 scan 循环 load 1 次、
     // watcher 循环因未跳过而拿锁基线 load 1 次 + 对账 load 1 次 → 每拍 6 次。
+    // r85 首拍即「巡检到期」拍（receiptWatchdogDue 对 undefined 恒 true）：sweepStuckReceipts
+    // 复用 scanAwaitingReceipts 刚读到的 summaries、不额外 store.list，且 summaryIsSettled 的
+    // 终态 run 在 store.load 之前就被跳过 —— 所以终态 run 每拍仍恰 3 次 load、全局 list 恰 3 次。
+    // 不变量：终态 run 不得因巡检多读；巡检的额外 load 只允许落在「到期拍的非终态 run」上，
+    // 且不得新增全局 store.list（一旦新增，断言即红，不允许把 3 放宽成 4）。
     // 轮询到符合即关闭，避免第二拍干扰。
     const deadline = Date.now() + 6_000
     let reached = false
@@ -326,6 +340,11 @@ test('P0-2 scanAwaitingReceipts：一拍 tick 内 3 个终态 run 各只 load 3 
     }
     const delta = (id: string): number => loads.filter((item) => item === id).length - (baseline.get(id) ?? 0)
     assert.ok(reached, `第一拍 tick 未在 6s 内落地（loads=${JSON.stringify(loads)}）`)
+    assert.equal(
+      lists - listBaseline,
+      3,
+      `一拍 tick 的全局 store.list 应恰为 3 次（dispatch / scan / watcher）；巡检不得再额外枚举一次`,
+    )
     for (const id of terminatedIds) {
       assert.equal(delta(id), 3, `${id} 每拍只应被 3 次 list 各 load 一次（旧实现 6 次）；scan/watcher 循环不得再 load`)
     }
@@ -339,6 +358,7 @@ test('P0-2 scanAwaitingReceipts：一拍 tick 内 3 个终态 run 各只 load 3 
       Promise.resolve(),
     )
     RunsStore.prototype.load = originalLoad
+    RunsStore.prototype.list = originalList
     process.env.HOME = previousHome
     rmSync(home, { recursive: true, force: true })
   }

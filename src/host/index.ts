@@ -79,6 +79,13 @@ import { triggerFromMemberExit } from './team/trigger.ts'
 import { isSilentFinish } from './team/silent-finish.ts'
 // t46：成员静默收工后的「宿主代跑门禁」——判定是纯函数，动作只经 bridge.act('receipt')。
 import { autoReceiptKeyOf, autoReceiptNoteOf, shouldAutoReceipt, withAutoReceipt } from './team/auto-receipt.ts'
+// r85：卡在 running 的「没人交回执」任务的周期巡检（纯判定在 receipt-watchdog.ts，这里只接线）。
+import {
+  receiptWatchdogCandidateOf,
+  receiptWatchdogCooldownElapsed,
+  receiptWatchdogDue,
+  receiptWatchdogThrottled,
+} from './team/receipt-watchdog.ts'
 import { appendMessage, makeMessage } from './team/messages.ts'
 import { createExpander } from './memory/expand.ts'
 import { listMemoryItems } from './memory/repo.ts'
@@ -335,12 +342,20 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
    * 重启后宁可让队长手动点，也不要拿旧标记冒充「刚跑过」）。
    *
    *  - `autoReceiptInflight`：同一任务正在跑门禁，防同一次 idle 被两条信号各推一次；
-   *  - `autoReceiptRan`：同一 (run, task, 第几轮) 已经代跑过 —— 失败回落「待回执」后
-   *    不再反复重试（返工一次 `attempts` 会 +1，新的一轮才允许再代跑，
-   *    重试次数本身仍只由 `applyReceipt` 的 `maxAttempts` 决定）。
+   *    记「已代跑的轮次」的集合 r85 起改为 `autoReceiptAttempts`（带时刻与巡检次数），
+   *    由它提供同键幂等与巡检冷却（见 receipt-watchdog.ts）。
    */
   const autoReceiptInflight = new Set<string>()
-  const autoReceiptRan = new Set<string>()
+  /**
+   * r85：同一 (run, task, 第几轮) 最近一次代跑的时刻 + 被周期巡检重新触发的次数。
+   * 事件/静默兜底路径仍只跑一次（同键存在即跳过）；周期巡检用 `at` 做同键冷却，
+   * 并用 `receiptWatchdogTaskLastAt`（按任务）做换键之后的节流。
+   */
+  const autoReceiptAttempts = new Map<string, { at: number; kicks: number }>()
+  /** r85：周期巡检对每个任务最近一次重新触发的时刻（key = `${runId}|${taskId}`）。 */
+  const receiptWatchdogTaskLastAt = new Map<string, number>()
+  /** r85：最近一次真正完成候选扫描的巡检时刻（undefined = 本进程尚未巡检过）。 */
+  let receiptWatchdogLastSweepAt: number | undefined
 
   /** 一次代跑的入参（判定在纯函数里，这里只装事实）。 */
   interface AutoReceiptJob {
@@ -376,7 +391,7 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
       const startedAt = now()
       const result = await bridge.act(sessionId, { type: 'receipt', taskId }, runId)
       // 计划暂停是**暂时**拒绝：解除暂停后应允许重新代跑，否则这个 key 会把任务永久钉住。
-      if (result.rejected?.code === 'PAUSED') autoReceiptRan.delete(key)
+      if (result.rejected?.code === 'PAUSED') autoReceiptAttempts.delete(key)
       // act 已经自己落盘；这里重新读一份真值再决定补什么，绝不拿 act 之前的 state 凑数。
       const fresh = store.load(runId)
       const task = fresh?.plan.tasks.find((item) => item.id === taskId)
@@ -452,6 +467,127 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
   }
 
   /**
+   * r85：自动回执的唯一受理口 —— 只有它写内存账本、只有它发起 `runAutoReceipt`。
+   *
+   * - 在飞集合命中：任何触发都拒绝；
+   * - 事件/静默兜底：同键已经代跑过就不再跑（r45 幂等语义原样保留）；
+   * - 周期巡检（watchdog）：同键冷却 + 同任务节流，防止「刚代跑失败又换 key」被反复拉起；
+   *   受理时 `kicks` 累加（只在内存，重启即清零）。
+   */
+  function claimAutoReceipt(job: AutoReceiptJob, trigger: 'idle' | 'silent-finish' | 'watchdog'): boolean {
+    if (autoReceiptInflight.has(job.key)) return false
+    if (trigger !== 'watchdog' && autoReceiptAttempts.has(job.key)) return false
+    const taskKey = `${job.runId}|${job.taskId}`
+    if (trigger === 'watchdog') {
+      if (!receiptWatchdogCooldownElapsed(autoReceiptAttempts.get(job.key)?.at, job.at)) return false
+      if (receiptWatchdogThrottled(receiptWatchdogTaskLastAt.get(taskKey), job.at)) return false
+    }
+    autoReceiptInflight.add(job.key)
+    const prev = autoReceiptAttempts.get(job.key)
+    autoReceiptAttempts.set(job.key, {
+      at: job.at,
+      kicks: trigger === 'watchdog' ? (prev?.kicks ?? 0) + 1 : (prev?.kicks ?? 0),
+    })
+    if (trigger === 'watchdog') receiptWatchdogTaskLastAt.set(taskKey, job.at)
+    void runAutoReceipt(job)
+    return true
+  }
+
+  /**
+   * r85：每 5 分钟一次的回执巡检（挂在既有 onDispatchTick 的 1500ms tick 上，不新增定时器）。
+   *
+   * 对象是「running、无证据、但已经很久没有任何推进/开始/修订/续聊」的任务 —— 连 silentFinish
+   * 都没落盘的卡死任务（事件丢了/宿主重启前就没人干活/成员报 alive 却再也不动）。
+   * 判定与冷却都在 receipt-watchdog.ts；每个 run 独立兜错，一个 run 读坏不连累其它 run。
+   * 动作仍只经 `claimAutoReceipt → runAutoReceipt → bridge.act('receipt')`，与 r45/r70 同一条路。
+   */
+  async function sweepStuckReceipts(
+    reusedSummaries?: ReturnType<RunsStore['list']> | null,
+  ): Promise<void> {
+    try {
+      const at = now()
+      if (!receiptWatchdogDue(receiptWatchdogLastSweepAt, at)) return
+      let enabled = true
+      try {
+        enabled = settingsRepo.read().autoReceipt !== false
+      } catch {
+        enabled = true
+      }
+      // 关掉自动回执时不写巡检时刻：重新打开后的下一拍就能巡检，而不是再等 5 分钟。
+      if (!enabled) return
+      receiptWatchdogLastSweepAt = at
+      // r85 性能回归（perf-audit-r70 P0-2）：同一拍里 `scanAwaitingReceipts` 刚 list 过一遍，
+      // 巡检直接复用那份列表，不再多 list 一次（每次 list 会对每个 run 读一次 state.json）。
+      // 只有调用方没给（列表读失败 / 单独调用）时才自己 list。
+      let summaries = reusedSummaries ?? null
+      if (summaries === null) {
+        try {
+          summaries = store.list()
+        } catch (error) {
+          warn(ctx, `回执巡检无法列出运行（下一轮巡检重试）：${messageOf(error)}`)
+          return
+        }
+      }
+      let kicked = 0
+      let failed = 0
+      for (const summary of summaries) {
+        if (summaryIsSettled(summary)) continue
+        try {
+          const state = store.load(summary.runId)
+          if (state === null) continue
+          if (state.plan.status === 'paused') continue
+          if (!bridge.enabled(state.plan.sessionId)) continue
+          for (const task of state.plan.tasks) {
+            const binding = state.bindings.find((item) => item.taskId === task.id && item.retired !== true)
+            const progress = binding === undefined ? undefined : state.progress?.[binding.memberId]
+            const decision = receiptWatchdogCandidateOf({
+              enabled: true,
+              planPaused: false,
+              taskPaused: state.taskPauses?.[task.id] !== undefined,
+              status: task.status,
+              hasEvidence: task.evidence !== undefined,
+              hasAcceptance: task.acceptance.trim() !== '',
+              hasBinding: binding !== undefined,
+              progressAt: progress?.at,
+              silentFinishAt: task.silentFinish?.at,
+              startedAt: state.taskTimes?.[task.id]?.startedAt,
+              spawnedAt: binding?.spawnedAt,
+              revisedAt: task.revisedAt,
+              lastResumeAt: task.lastResumeAt,
+              now: at,
+            })
+            if (!decision.candidate || binding === undefined) continue
+            const key = autoReceiptKeyOf({ runId: summary.runId, task, calls: progress?.calls })
+            if (
+              claimAutoReceipt(
+                {
+                  sessionId: state.plan.sessionId,
+                  runId: summary.runId,
+                  taskId: task.id,
+                  memberId: binding.memberId,
+                  memberName: binding.name,
+                  at,
+                  key,
+                },
+                'watchdog',
+              )
+            ) {
+              kicked += 1
+            }
+          }
+        } catch (error) {
+          failed += 1
+          warn(ctx, `回执巡检跳过 run ${summary.runId}：${messageOf(error)}`)
+        }
+      }
+      if (kicked > 0) ctx.logger?.info?.(`[auto-team] 回执巡检：重新触发回执 ${kicked} 个任务`)
+      if (failed > 0) warn(ctx, `回执巡检：${failed} 个 run 读取失败（下一轮巡检重试）`)
+    } catch (error) {
+      warn(ctx, `回执巡检异常：${messageOf(error)}`)
+    }
+  }
+
+  /**
    * 轮询路径的自动回执兜底：扫掉**已经落盘为 silentFinish**的 running 任务。
    *
    * 为什么需要它：`recordMemberIdle` 只对**本进程收到 idle 事件**的成员生效。宿主重启、
@@ -461,19 +597,19 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
    * 判定与事件路径共用 `shouldAutoReceipt`，动作仍只经 `bridge.act('receipt')`；
    * 幂等键含 revisedAt/calls：需求修订或成员重新干活后允许再次代跑。
    */
-  async function scanAwaitingReceipts(): Promise<void> {
+  async function scanAwaitingReceipts(): Promise<ReturnType<RunsStore['list']> | null> {
     let enabled = true
     try {
       enabled = settingsRepo.read().autoReceipt !== false
     } catch {
       enabled = true
     }
-    if (!enabled) return
+    if (!enabled) return null
     let summaries: ReturnType<RunsStore['list']>
     try {
       summaries = store.list()
     } catch {
-      return
+      return null
     }
     for (const summary of summaries) {
       // P0-2（r70）：已收口（terminated/cancelled 且 active===false）的 run 不推进、也不可能有
@@ -498,32 +634,33 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
         }
         const paused = state.taskPauses?.[task.id] !== undefined
         const key = autoReceiptKeyOf({ runId: summary.runId, task, calls: progress?.calls })
-        if (autoReceiptInflight.has(key) || autoReceiptRan.has(key)) continue
         if (
           !shouldAutoReceipt({
             status: task.status,
             paused,
             planPaused: false,
             hasEvidence: false,
-            inflight: false,
+            inflight: autoReceiptInflight.has(key) || autoReceiptAttempts.has(key),
             enabled,
           })
         ) {
           continue
         }
-        autoReceiptInflight.add(key)
-        autoReceiptRan.add(key)
-        void runAutoReceipt({
-          sessionId: state.plan.sessionId,
-          runId: summary.runId,
-          taskId: task.id,
-          memberId: binding.memberId,
-          memberName: binding.name,
-          at: now(),
-          key,
-        })
+        claimAutoReceipt(
+          {
+            sessionId: state.plan.sessionId,
+            runId: summary.runId,
+            taskId: task.id,
+            memberId: binding.memberId,
+            memberName: binding.name,
+            at: now(),
+            key,
+          },
+          'silent-finish',
+        )
       }
     }
+    return summaries
   }
 
   /**
@@ -545,6 +682,9 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
         if (!state) continue
         let next = state
         const autoJobs: AutoReceiptJob[] = []
+        // 本批已判给自动回执的 key：落盘 silentFinish 之后才 claim（claim 即发起代跑），
+        // 同批重复 binding 必须在这里挡住，不能等 claim 才发现。
+        const plannedKeys = new Set<string>()
         for (const binding of state.bindings) {
           if (binding.retired === true || binding.memberId !== memberId) continue
           const task = next.plan.tasks.find((item) => item.id === binding.taskId)
@@ -557,12 +697,11 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
             paused: state.taskPauses?.[task.id] !== undefined || task.status === 'paused',
             planPaused: state.plan.status === 'paused',
             hasEvidence: task.evidence !== undefined,
-            inflight: autoReceiptInflight.has(key) || autoReceiptRan.has(key),
+            inflight: autoReceiptInflight.has(key) || autoReceiptAttempts.has(key) || plannedKeys.has(key),
             enabled,
           })
           if (shouldAuto) {
-            autoReceiptInflight.add(key)
-            autoReceiptRan.add(key)
+            plannedKeys.add(key)
             autoJobs.push({
               sessionId: state.plan.sessionId,
               runId: summary.runId,
@@ -591,7 +730,7 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
         }
         // 代跑是异步的（门禁要真跑命令）：落完盘再发起，不阻塞事件回调。
         for (const job of autoJobs) {
-          void runAutoReceipt(job)
+          claimAutoReceipt(job, 'idle')
         }
       }
     } catch (error) {
@@ -840,7 +979,10 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
           warn(ctx, `自动派发 tick 失败（下一轮重试）：${messageOf(error)}`)
         }
         // 轮询兜底：事件丢失/重启前就 idle 的任务，靠这一轮补上「宿主代跑门禁」。
-        await scanAwaitingReceipts()
+        const summaries = await scanAwaitingReceipts()
+        // r85：每 5 分钟一次的卡死回执巡检（周期判定在 receipt-watchdog.ts，挂在这条既有 tick 上）。
+        // 复用 scan 刚读到的 run 列表：到期巡检不再额外 list 一遍（perf-audit-r70 P0-2）。
+        await sweepStuckReceipts(summaries)
       },
       // Trigger 轮询兜底（AC-18/AC-20）：仍然只对 active run 跑 —— 它的每个动作都是「推进」，
       // 没有在跑任务的 run 没有可轮询的 Trigger。

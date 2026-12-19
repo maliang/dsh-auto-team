@@ -1,16 +1,15 @@
 /**
- * 角色泳道流程画布（r82，取代 r81 的并行链路分线）。
+ * 依赖层级流程图（r84：依赖层级分行 + 层内角色容器 + 容器级箭头）。
  *
  * 结构：`[data-flow-canvas]` 视口（固定高度上限 480px、溢出隐藏、可拖拽平移）
  *      → `[data-flow-viewport]` 内容层（内联 width/height + translate3d 平移）
- *        → 依赖连线 SVG（有效依赖边 from→to：同列上下直连、跨列走列间走廊 + 8×8 箭头）
- *        → 角色列（同一角色一列；列头：序号/图标/角色名/×N + 卡片按钮单列纵向）
- *      → `[data-flow-legend]`（画布下方文档流；并列或多线时出现）
+ *        → 依赖连线 SVG（容器级箭头：每条 path 的几何来自 layout.stageLinks）
+ *        → 层行（层头：`第 N 层`；层内角色容器：角色图标/名称/×N + 卡片网格）
+ *      → `[data-flow-legend]`（画布下方文档流；按条件显示层/容器/线型段）
  *
- * 几何一律来自纯函数 `flowLayoutOf(flow, width)` —— 组件只量宽度、渲染、派发点击与平移；
- * 平移夹紧/阈值/键盘步进/复位几何来自 `flowDragMoved`/`flowPanMaxOf`/`clampFlowPan`/`flowPanByKey`。
- * 拖拽仅在累计位移达到阈值后才算拖动（并捕获指针、抑制紧随的 click）；子元素点击只由
- * button 自身的 onClick 处理，不因 pointerdown 被吞。
+ * 几何一律来自纯函数 `flowLayoutOf(flow, width)` —— 组件只量宽、渲染、派发点击与平移；
+ * 平移夹紧/阈值/键盘步进/复位由 `flowDragMoved`/`flowPanMaxOf`/`clampFlowPan`/`flowPanByKey` 给出，
+ * 焦点进入视口外卡片时由 `flowRevealPan` 把卡片平移进可视区（不抢焦点）。
  */
 import * as React from 'react'
 import type { FlowView, MemberView } from '../../shared/types.ts'
@@ -22,6 +21,7 @@ import {
   flowLayoutOf,
   flowPanByKey,
   flowPanMaxOf,
+  flowRevealPan,
   memberJumpOf,
 } from '../viewmodel.ts'
 import type { FlowIconKind, FlowPan, MemberJumpView } from '../viewmodel.ts'
@@ -325,23 +325,37 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
 
   if (empty) {
     return (
-      <section data-region="task-flow" aria-label="角色流程">
-        <p data-flow-empty>计划里还没有任务，落盘后这里会按角色列出任务</p>
+      <section data-region="task-flow" aria-label="依赖流程图">
+        <div
+          data-flow-canvas
+          data-can-pan="false"
+          data-dragging="false"
+          data-resetting="false"
+          tabIndex={-1}
+          role="group"
+          aria-label="依赖流程图，暂无任务"
+        >
+          <p data-flow-empty>计划里还没有任务，落盘后这里会按依赖层级列出任务</p>
+        </div>
       </section>
     )
   }
 
-  const hasLanes = layout.stages.length > 1
+  const hasLevels = layout.levels.length > 1
+  const hasContainers = layout.stages.length > 1
   const hasLinks = layout.stageLinks.length > 0
-  const canvasLabel = `角色流程，共 ${layout.stages.length} 个角色列、${layout.nodes.length} 个任务，同一角色的任务在同一列按时间自上而下排列${
+  const legendParts = [
+    ...(hasLevels ? ['自上而下 = 依赖层级'] : []),
+    ...(hasContainers ? ['同层同一角色的任务 = 一个角色容器'] : []),
+    ...(hasLinks ? ['实线 = 上游已完成', '虚线 = 上游未完成'] : []),
+  ]
+  const canvasLabel = `依赖流程图，共 ${layout.levels.length} 层（依赖层级）、${layout.stages.length} 个角色容器、${layout.nodes.length} 个任务；每层自上而下，同一层内角色容器从左到右${
     hasLinks ? '；实线箭头表示上游已完成，虚线表示上游未完成' : ''
-  }${hasLanes ? '；并排的多个角色列相互独立' : ''}${
-    canPan ? '；可拖动平移，方向键移动，Home 键复位' : ''
-  }`
+  }${canPan ? '；可拖动平移，方向键移动，Home 键复位' : ''}`
   const panStepHint = `方向键平移 ${FLOW_KEY_STEP}px`
 
   return (
-    <section data-region="task-flow" aria-label="角色流程">
+    <section data-region="task-flow" aria-label="依赖流程图">
       {canPan ? (
         <div data-flow-toolbar>
           <span data-flow-pan-hint title={panStepHint}>
@@ -351,6 +365,7 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
             type="button"
             data-flow-reset
             disabled={!panned}
+            title="复位视图（Home）"
             onClick={onResetClick}
           >
             复位视图
@@ -386,6 +401,7 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
             height={layout.height}
             viewBox={`0 0 ${layout.width} ${layout.height}`}
             aria-hidden="true"
+            focusable="false"
           >
             <defs>
               <marker
@@ -420,6 +436,10 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                 key={link.key}
                 data-flow-stage-link={link.key}
                 data-flow-link-kind={link.kind}
+                data-flow-link-from-stage={link.fromStage}
+                data-flow-link-to-stage={link.toStage}
+                data-flow-link-from-level={String(link.fromLevel)}
+                data-flow-link-to-level={String(link.toLevel)}
                 data-flow-link-from={link.fromTask}
                 data-flow-link-to={link.toTask}
                 data-upstream-done={link.upstreamDone ? 'true' : 'false'}
@@ -429,15 +449,36 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
               />
             ))}
           </svg>
-          {layout.stages.map((stage) => (
+          {layout.levels.map((level) => (
+            <div
+              key={level.key}
+              data-flow-tier={level.key}
+              data-flow-level={String(level.level)}
+              style={{
+                left: 0,
+                top: level.y,
+                width: layout.width,
+                height: level.height,
+              }}
+            >
+              <div
+                data-flow-tier-head
+                role="heading"
+                aria-level={3}
+                aria-label={`第 ${level.level + 1} 层：${level.containerCount} 个角色容器，${level.count} 个任务`}
+              >
+                {`第 ${level.level + 1} 层`}
+              </div>
+              {level.stages.map((stage) => (
             <div
               key={stage.key}
               data-flow-stage={stage.key}
               data-flow-stage-index={String(stage.index)}
-              data-flow-lane-index={String(stage.laneIndex)}
+              data-flow-level={String(stage.level)}
+              data-flow-container-col={String(stage.col)}
               style={{
                 left: stage.x,
-                top: stage.y,
+                top: stage.y - level.y,
                 width: stage.width,
                 height: stage.height,
               }}
@@ -445,15 +486,12 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
               <div
                 data-flow-stage-head
                 role="heading"
-                aria-level={3}
-                aria-label={`角色列 ${stage.displayIndex}：${stage.name}，共 ${stage.count} 个任务${
+                aria-level={4}
+                aria-label={`第 ${stage.level + 1} 层角色容器：${stage.name}，共 ${stage.count} 个任务${
                   stage.allDone ? '，全部完成' : ''
                 }`}
                 style={{ width: stage.headWidth, height: stage.headHeight }}
               >
-                <span data-flow-stage-badge aria-hidden="true">
-                  {stage.displayIndex}
-                </span>
                 <svg
                   data-flow-stage-icon
                   data-icon={stage.icon}
@@ -537,6 +575,16 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                     aria-label={labelText}
                     onFocus={() => {
                       focusedNodeIdRef.current = node.id
+                      // r84：Tab 到视口外的卡片时把它平移进可视区（不抢焦点）。
+                      const nextPan = flowRevealPan(
+                        panRef.current,
+                        boundsRef.current,
+                        { x: card.x, y: card.y, width: card.width, height: card.height },
+                        size,
+                      )
+                      if (nextPan.x !== panRef.current.x || nextPan.y !== panRef.current.y) {
+                        paint(nextPan)
+                      }
                     }}
                     onBlur={() => {
                       if (focusedNodeIdRef.current === node.id) {
@@ -604,21 +652,21 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                 )
               })}
             </div>
+              ))}
+            </div>
           ))}
         </div>
       </div>
-      {hasLinks || hasLanes ? (
-        <p
-          data-flow-legend
-          title={[
-            ...(hasLanes ? ['同角色的任务在同一列 = 按时间自上而下'] : []),
-            ...(hasLinks ? ['实线 = 上游已完成', '虚线 = 上游未完成'] : []),
-          ].join('；')}
-        >
-          {hasLanes ? (
-            <span data-legend-lanes="parallel">同角色的任务在同一列 = 按时间自上而下</span>
+      {legendParts.length > 0 ? (
+        <p data-flow-legend title={legendParts.join('；')}>
+          {hasLevels ? (
+            <span data-legend-levels="rows">自上而下 = 依赖层级</span>
           ) : null}
-          {hasLanes && hasLinks ? '；' : null}
+          {hasLevels && (hasContainers || hasLinks) ? '；' : null}
+          {hasContainers ? (
+            <span data-legend-containers="role">同层同一角色的任务 = 一个角色容器</span>
+          ) : null}
+          {hasContainers && hasLinks ? '；' : null}
           {hasLinks ? (
             [
               <span key="solid" data-legend-line="solid" aria-hidden="true" />,

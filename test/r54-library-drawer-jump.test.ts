@@ -293,18 +293,22 @@ test('r54 ① 进行中 run：角色卡与流程图节点都能跳（同源判�
   assert.equal(node.type, 'button')
   assert.equal(node.props['data-member-jump'], 'available', '有成员 → 节点可跳')
   assert.equal(node.props['data-member-id'], 'm1')
-  // r82：角色列画布无障碍名 + 角色列头；单角色列无连接线、不可平移，不追加说明后缀。
+  // r84：层级画布无障碍名 + 层内角色容器头；单层单容器无连接线、不可平移，不追加说明后缀。
   const canvas = byHook(flowNodes, 'data-flow-canvas')
   assert.ok(canvas, '必须渲染画布 [data-flow-canvas]')
-  assert.equal(canvas.props['aria-label'], '角色流程，共 1 个角色列、1 个任务，同一角色的任务在同一列按时间自上而下排列')
+  assert.equal(canvas.props['aria-label'], '依赖流程图，共 1 层（依赖层级）、1 个角色容器、1 个任务；每层自上而下，同一层内角色容器从左到右')
   assert.equal(canvas.props.role, 'group')
   assert.equal(canvas.props.tabIndex, -1, '未溢出/未量到视口时画布不可平移，不进 Tab 序')
   assert.equal(node.props['data-flow-stage-index'], '0', '节点所属阶段索引来自新布局')
   assert.equal(node.props['data-flow-row'], '0')
   assert.equal(node.props['data-flow-col'], '0')
   const stageHead = byHook(flowNodes, 'data-flow-stage-head')
-  assert.ok(stageHead, '必须渲染角色列头 [data-flow-stage-head]')
-  assert.equal(stageHead.props['aria-label'], '角色列 01：高级全栈工程师，共 1 个任务')
+  assert.ok(stageHead, '必须渲染层内角色容器头 [data-flow-stage-head]')
+  assert.equal(stageHead.props['aria-label'], '第 1 层角色容器：高级全栈工程师，共 1 个任务')
+  const stage = byHook(flowNodes, 'data-flow-stage')
+  assert.ok(stage, '必须渲染角色容器 [data-flow-stage]')
+  assert.equal(stage.props['data-flow-stage-index'], '0', '容器索引来自 r84 布局')
+  assert.equal(stage.props['data-flow-level'], '0')
 
   // 三个入口的判定必须同一结果（不是各写一套）。
   const sources = [

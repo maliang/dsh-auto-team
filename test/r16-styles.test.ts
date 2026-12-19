@@ -124,40 +124,39 @@ test('r16 进度环：80×80、stroke 8、C=213.628 对应的两档字号', () =
   assert.equal(CSS.includes('rotate(-90 32 32)'), false, '旧 64 环的旋转中心残留')
 })
 
-test('r75 阶段头：36 高、序号徽标 26×18、名称 13/600 单行省略、×N 圆角计数', () => {
+test('r75→r84 阶段头/层头：32 高容器头 + 20 高层头、角色名 13/600 单行省略、×N 圆角计数', () => {
   const head = '[data-region="task-flow"] [data-flow-stage-head]'
   expectDecl(head, 'position: absolute')
   expectDecl(head, 'left: 0')
   expectDecl(head, 'top: 0')
   expectDecl(head, 'z-index: 1')
   expectDecl(head, 'box-sizing: border-box')
+  expectDecl(head, 'width: 100%')
+  expectDecl(head, 'height: 32px')
   expectDecl(head, 'display: flex')
   expectDecl(head, 'align-items: center')
   expectDecl(head, 'gap: 6px')
-  expectDecl(head, 'padding: 0 10px')
+  expectDecl(head, 'padding: 0 8px')
   expectDecl(head, 'overflow: hidden')
-  expectDecl(head, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
-  expectDecl(head, 'border-radius: var(--dsw-radius-sm, 8px)')
+  expectDecl(head, 'border-bottom: 1px solid var(--dsw-alias-border-l1, currentColor)')
+  expectDecl(head, 'border-radius: var(--dsw-radius-sm, 8px) var(--dsw-radius-sm, 8px) 0 0')
   expectDecl(head, 'background: var(--dsw-alias-bg-layer-2, transparent)')
 
-  const badge = '[data-region="task-flow"] [data-flow-stage-badge]'
-  expectDecl(badge, 'flex: 0 0 auto')
-  expectDecl(badge, 'box-sizing: border-box')
-  expectDecl(badge, 'min-width: 26px')
-  expectDecl(badge, 'height: 18px')
-  expectDecl(badge, 'display: inline-flex')
-  expectDecl(badge, 'align-items: center')
-  expectDecl(badge, 'justify-content: center')
-  expectDecl(badge, 'padding: 0 4px')
-  expectDecl(badge, 'overflow: hidden')
-  expectDecl(badge, 'white-space: nowrap')
-  expectDecl(badge, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
-  expectDecl(badge, 'border-radius: var(--dsw-radius-xs, 4px)')
-  expectDecl(badge, 'background: var(--dsw-alias-bg-layer-1, transparent)')
-  expectDecl(badge, 'color: var(--dsw-alias-label-secondary, inherit)')
-  expectMatch(badge, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
-  expectDecl(badge, 'font-weight: 600')
-  expectDecl(badge, 'font-variant-numeric: tabular-nums')
+  const count = '[data-region="task-flow"] [data-flow-stage-count]'
+  expectDecl(count, 'flex: 0 0 auto')
+  expectDecl(count, 'min-width: 26px')
+  expectDecl(count, 'height: 18px')
+  expectDecl(count, 'padding: 0 6px')
+  expectDecl(count, 'display: inline-flex')
+  expectDecl(count, 'align-items: center')
+  expectDecl(count, 'justify-content: center')
+  expectDecl(count, 'white-space: nowrap')
+  expectDecl(count, 'border-radius: 999px')
+  expectDecl(count, 'background: var(--dsw-alias-bg-base, transparent)')
+  expectDecl(count, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(count, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
+  expectDecl(count, 'font-weight: 600')
+  expectDecl(count, 'font-variant-numeric: tabular-nums')
 
   const icon = '[data-region="task-flow"] [data-flow-stage-icon]'
   expectDecl(icon, 'flex: 0 0 auto')
@@ -168,33 +167,29 @@ test('r75 阶段头：36 高、序号徽标 26×18、名称 13/600 单行省略�
   const name = '[data-region="task-flow"] [data-flow-stage-name]'
   expectDecl(name, 'flex: 1 1 auto')
   expectDecl(name, 'min-width: 0')
-  expectDecl(name, 'overflow: hidden')
   expectMatch(name, /text-overflow: ellipsis/)
   expectDecl(name, 'white-space: nowrap')
-  expectDecl(name, 'color: var(--dsw-alias-label-primary, inherit)')
   expectMatch(name, /font: var\(--dsw-font-xs-13, 13px\/20px sans-serif\)/)
   expectDecl(name, 'font-weight: 600')
 
-  const count = '[data-region="task-flow"] [data-flow-stage-count]'
-  expectDecl(count, 'flex: 0 0 auto')
-  expectDecl(count, 'box-sizing: border-box')
-  expectDecl(count, 'height: 18px')
-  expectDecl(count, 'padding: 0 6px')
-  expectDecl(count, 'display: inline-flex')
-  expectDecl(count, 'align-items: center')
-  expectDecl(count, 'white-space: nowrap')
-  expectDecl(count, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
-  expectDecl(count, 'border-radius: 999px')
-  expectDecl(count, 'background: var(--dsw-alias-bg-layer-1, transparent)')
-  expectDecl(count, 'color: var(--dsw-alias-label-secondary, inherit)')
-  expectMatch(count, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
-  expectDecl(count, 'font-weight: 500')
-  expectDecl(count, 'font-variant-numeric: tabular-nums')
+  // r84 层头：20 高、label-secondary、11/16 字、绝对定位在层行顶。
+  const tierHead = '[data-region="task-flow"] [data-flow-tier-head]'
+  expectDecl(tierHead, 'position: absolute')
+  expectDecl(tierHead, 'left: 12px')
+  expectDecl(tierHead, 'top: 0')
+  expectDecl(tierHead, 'z-index: 4')
+  expectDecl(tierHead, 'height: 20px')
+  expectDecl(tierHead, 'display: inline-flex')
+  expectDecl(tierHead, 'white-space: nowrap')
+  expectDecl(tierHead, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(tierHead, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
 
   const stage = '[data-region="task-flow"] [data-flow-stage]'
   expectDecl(stage, 'position: absolute')
-  // 旧泳道/时间轴/未开始区/任务级边选择器已随 r75 退场。
-  for (const retired of ['data-flow-lane', 'data-flow-axis', 'data-flow-tick', 'data-flow-backlog', 'data-flow-zone']) {
+  expectDecl(stage, 'border: 1px solid var(--dsw-alias-border-l2, currentColor)')
+  expectDecl(stage, 'background: var(--dsw-alias-bg-layer-1, transparent)')
+  // 旧泳道/时间轴/未开始区/旧齐次徽标选择器已随 r84 退场。
+  for (const retired of ['data-flow-lane', 'data-flow-axis', 'data-flow-tick', 'data-flow-backlog', 'data-flow-zone', 'data-flow-stage-badge']) {
     assert.equal(CSS.includes(retired), false, `旧选择器 ${retired} 未清理`)
   }
 })
@@ -263,8 +258,8 @@ test('r75 画布与连接线：画布圆角内滚、阶段连接线 done 实线 
   // 空态提示
   const empty = '[data-region="task-flow"] [data-flow-empty]'
   expectDecl(empty, 'margin: 0')
-  expectDecl(empty, 'padding: 12px 0')
-  expectDecl(empty, 'color: var(--dsw-alias-label-tertiary, inherit)')
+  expectDecl(empty, 'padding: 12px')
+  expectDecl(empty, 'color: var(--dsw-alias-label-secondary, inherit)')
   expectMatch(empty, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
 })
 
@@ -605,7 +600,11 @@ test('r16 样式表语法：花括号配对，且新增钩子只定义一次', (
     '[data-region="task-flow"] [data-flow-edges]',
     '[data-region="task-flow"] [data-flow-stage]',
     '[data-region="task-flow"] [data-flow-stage-head]',
-    '[data-region="task-flow"] [data-flow-stage-badge]',
+    '[data-region="task-flow"] [data-flow-tier]',
+    '[data-region="task-flow"] [data-flow-tier-head]',
+    '[data-region="task-flow"] [data-flow-toolbar]',
+    '[data-region="task-flow"] [data-flow-pan-hint]',
+    '[data-region="task-flow"] [data-flow-reset]',
     '[data-region="task-flow"] [data-flow-stage-icon]',
     '[data-region="task-flow"] [data-flow-stage-name]',
     '[data-region="task-flow"] [data-flow-stage-count]',

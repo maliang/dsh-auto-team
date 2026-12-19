@@ -1877,8 +1877,14 @@ export async function conveneReviewers(
   // 暂停 = 不推进状态机，也不该起人（与 dispatchReady 的 PAUSED 闸门同口径）。
   if (state.plan.status === 'paused') return { state, skipped: 'PAUSED' }
 
+  // r85：签名必须能区分「新的待验收轮次」。只看 taskId 时，任务 review→rework→review 后
+  // 同一批任务的签名不变，会被 `record.signature === signature` 永久判成 COOLDOWN，
+  // 返工后过了门禁也没人再收到复核清单。纳入本轮已返工次数 / 本轮证据时刻 / 本轮验收结论时刻：
+  // 同一轮内这些字段稳定（重复 tick 仍幂等），跨轮或新证据后签名变化，冷却过后可重新召集。
   const signature = pending
-    .map((task) => task.id)
+    .map((task) =>
+      [task.id, task.attempts ?? 0, task.evidence?.at ?? '-', task.review?.at ?? '-'].join('#'),
+    )
     .sort()
     .join(',')
   const at = now()

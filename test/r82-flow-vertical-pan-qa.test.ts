@@ -16,8 +16,9 @@ import { createRequire } from 'node:module'
 import {
   FLOW_DRAG_THRESHOLD,
   FLOW_KEY_STEP,
-  FLOW_LANE_GAP,
-  FLOW_LANE_MIN_WIDTH,
+  FLOW_COL_GAP,
+  FLOW_CONTAINER_MIN_WIDTH,
+  FLOW_ROLE_FALLBACK,
   clampFlowPan,
   flowDragMoved,
   flowLayoutOf,
@@ -114,399 +115,293 @@ function oneRole(id: string, n: number): QSpec[] {
   return Array.from({ length: n }, (_, i) => ({ id: `${id}${i + 1}`, ...DEVOPS, start: 1_000 * (i + 1), end: 1_000 * (i + 1) + 100 }))
 }
 
-/* ───────────────────────────── QA-R82-01 截图场景 ───────────────────────────── */
+/* ───────────────────────────── QA-R82-01..09 r84 布局（依赖层级 + 角色容器） ───────────────────────────── */
 
-test('QA-R82-01 截图场景：r1/m1/a1 同为 DevOps → 同一角色列、同 x、y 严格递增；QA 另列', () => {
-  const l = qlayout(screenshotSpecs(), SHOT_EDGES, 320)
-  assert.equal(l.stages.length, 2, '应恰有 DevOps/QA 两列')
-  assert.equal(l.width, 532)
-  assert.equal(l.height, 292)
-  const devops = l.stages[0]!
-  assert.equal(devops.name, 'DevOps 工程师')
-  assert.equal(devops.roleId, 'r82q-devops')
-  assert.deepEqual(devops.laneRoles, ['DevOps 工程师'])
-  assert.equal(devops.count, 3)
-  assert.equal(devops.allDone, true)
-  assert.deepEqual(idsOfStage(devops), ['r1', 'm1', 'a1'])
-  // 分叉不能把 a1 拆走：DevOps 只能出现一次
-  assert.equal(l.stages.filter((s) => s.nodes.some((c) => c.node.roleId === DEVOPS.roleId)).length, 1)
-  const cards = ['r1', 'm1', 'a1'].map((id) => cardIn(l, id))
-  assert.deepEqual(cards.map((c) => c.x), [12, 12, 12], '三卡同 x')
-  assert.deepEqual(cards.map((c) => c.y), [56, 140, 224], 'y 按时间严格递增 84')
-  assert.deepEqual(cards.map((c) => c.row), [0, 1, 2])
-  assert.deepEqual(cards.map((c) => c.col), [0, 0, 0])
-  assert.deepEqual(cards.map((c) => c.stageKey), [devops.key, devops.key, devops.key])
-  assert.deepEqual(cards.map((c) => c.width), [240, 240, 240])
-  assert.deepEqual(cards.map((c) => c.height), [56, 56, 56])
-  // QA 列
-  const qa = l.stages[1]!
-  assert.equal(qa.name, '测试')
-  assert.deepEqual(idsOfStage(qa), ['u2'])
-  assert.equal(cardIn(l, 'u2').x, 280)
-  assert.equal(cardIn(l, 'u2').y, 56)
-  // 同列竖直连线（不做折线）与跨列走廊连线
-  const r1a1 = l.stageLinks.find((k) => k.key === 'r1->a1')!
-  assert.equal(r1a1.kind, 'same')
-  assert.equal(r1a1.d, 'M 132 112 L 132 224')
-  const r1u2 = l.stageLinks.find((k) => k.key === 'r1->u2')!
-  assert.equal(r1u2.kind, 'cross')
-  assert.equal(r1u2.fromIndex, 0)
-  assert.equal(r1u2.toIndex, 1)
-  assert.equal(r1u2.d, 'M 252 84 H 266 V 84 H 280')
-  assert.equal(l.stageLinks.length, 2)
-  assert.equal(cardIn(l, 'm1').upstream.length, 0)
-  // 节点展平顺序 = 列序 + 列内自上而下（Tab 顺序）
-  assert.deepEqual(l.nodes.map((c) => c.node.id), ['r1', 'm1', 'a1', 'u2'])
-  // 每个任务恰出现一次
-  assert.deepEqual([...l.nodes.map((c) => c.node.id)].sort(), ['a1', 'm1', 'r1', 'u2'])
-  // 宽屏也不改列归属：同角色始终一列
-  for (const w of [320, 560, 1000, 1600]) {
-    const wide = qlayout(screenshotSpecs(), SHOT_EDGES, w)
-    assert.deepEqual(wide.stages.map(idsOfStage), [['r1', 'm1', 'a1'], ['u2']], `W=${w}`)
-    assert.deepEqual(['r1', 'm1', 'a1'].map((id) => cardIn(wide, id).x), [12, 12, 12], `W=${w}`)
-  }
+test('QA-R82→r84-01 截图场景：r1/m1 同层同容器、a1 跨层另容器、u2 同层另角色容器；几何字面量', () => {
+  const layout = qlayout(screenshotSpecs(), SHOT_EDGES, 296)
+  assert.deepEqual(layout.levels.map((l) => l.level), [0, 1])
+  assert.deepEqual(layout.stages.map((s) => s.key), [
+    `stage:0:0:${DEVOPS.roleId}`,
+    `stage:1:0:${DEVOPS.roleId}`,
+    `stage:1:1:${QA_ROLE.roleId}`,
+  ])
+  assert.deepEqual(layout.stages.map((s) => [s.level, s.col]), [[0, 0], [1, 0], [1, 1]])
+  assert.deepEqual(layout.stages.map(idsOfStage), [['r1', 'm1'], ['a1'], ['u2']])
+  assert.deepEqual(layout.stages.map((s) => s.count), [2, 1, 1])
+  // W=296：K=2 → 需要 544、只有 272 → 整图撑宽到 568，两个容器各 258。
+  near(layout.width, 568, 'layout.width')
+  near(layout.stages[0]!.x, 12, 's0.x')
+  near(layout.stages[0]!.width, 258, 's0.w')
+  near(layout.stages[1]!.x, 12, 's1.x')
+  near(layout.stages[1]!.width, 258, 's1.w')
+  near(layout.stages[2]!.x, 298, 's2.x')
+  near(layout.stages[0]!.height, 174, '0 层容器 2 行高')
+  near(layout.stages[0]!.y, 38, 's0.y')
+  near(layout.stages[1]!.y, 266, 's1.y')
+  near(layout.stages[2]!.y, 266, 's2.y')
+  near(layout.height, 24 + (26 + 174) + 28 + (26 + 106), 'layout.height')
+  const r1 = cardIn(layout, 'r1')
+  const m1 = cardIn(layout, 'm1')
+  const a1 = cardIn(layout, 'a1')
+  near(r1.x, 21, 'r1.x')
+  near(r1.y, 79, 'r1.y')
+  near(m1.y, 79 + 68, 'm1.y')
+  near(a1.x, 21, 'a1.x')
+  near(a1.y, 307, 'a1.y')
+  assert.equal(layout.stageLinks.length, 2)
+  const l1 = layout.stageLinks.find((l) => l.toTask === 'a1')!
+  assert.equal(l1.kind, 'straight')
+  assert.equal(l1.d, 'M 141 212 L 141 266')
+  const l2 = layout.stageLinks.find((l) => l.toTask === 'u2')!
+  assert.equal(l2.kind, 'down')
+  assert.equal(l2.d, 'M 141 212 V 226 H 427 V 266')
 })
 
-test('QA-R82-02 依赖形状（无/链式/分叉/diamond/环/缺字段）不改变角色列归属与几何', () => {
-  const specs: QSpec[] = [
-    { id: 'p1', ...DEVOPS, start: 1_000, end: 1_100 },
-    { id: 'p2', ...QA_ROLE, start: 2_000, end: 2_100 },
-    { id: 'p3', ...DEVOPS, start: 3_000, end: 3_100 },
-    { id: 'p4', ...QA_ROLE, start: 4_000, end: 4_100 },
-  ]
-  const shapes: unknown[] = [
-    [],
+test('QA-R82→r84-02 依赖形状：链式逐层拆容器、同层同主父角色合并、diamond 容器级箭头去重、环 finite', () => {
+  // 链式同角色 A→B→C：每层一个容器（同角色跨层不合并）。
+  const chain = qlayout(
+    [ { id: 'a', ...FE }, { id: 'b', ...FE }, { id: 'c', ...FE } ],
+    [ qedge('a', 'b'), qedge('b', 'c') ],
+    800,
+  )
+  assert.deepEqual(chain.stages.map((s) => s.level), [0, 1, 2])
+  assert.deepEqual(chain.stages.map(idsOfStage), [['a'], ['b'], ['c']])
+  assert.deepEqual(chain.stageLinks.map((l) => l.kind), ['straight', 'straight'])
+  // 分叉 A→B、A→C，B/C 同角色且同主父 → 同一容器。
+  const fork = qlayout(
+    [ { id: 'a', ...FE }, { id: 'b', ...QA_ROLE }, { id: 'c', ...QA_ROLE } ],
+    [ qedge('a', 'b'), qedge('a', 'c') ],
+    800,
+  )
+  assert.equal(fork.stages.length, 2)
+  assert.deepEqual(idsOfStage(fork.stages[1]!), ['b', 'c'])
+  assert.equal(fork.stageLinks.length, 1)
+  assert.deepEqual(fork.stageLinks[0]!.edges, ['a->b', 'a->c'])
+  // diamond A→B/C→D：B/C 同层同角色同主父合并；容器级箭头 4 条边折 2 条。
+  const diamond = qlayout(
+    [ { id: 'a', ...FE }, { id: 'b', ...QA_ROLE }, { id: 'c', ...QA_ROLE }, { id: 'd', ...PM } ],
+    [ qedge('a', 'b'), qedge('a', 'c'), qedge('b', 'd'), qedge('c', 'd') ],
+    800,
+  )
+  assert.deepEqual(diamond.stages.map((s) => s.level), [0, 1, 2])
+  assert.deepEqual(diamond.stages.map(idsOfStage), [['a'], ['b', 'c'], ['d']])
+  assert.equal(diamond.stageLinks.length, 2)
+  assert.deepEqual(diamond.stageLinks[0]!.edges, ['a->b', 'a->c'])
+  assert.deepEqual(diamond.stageLinks[1]!.edges, ['b->d', 'c->d'])
+  // 环 A→B→A：两节点同在 0 层，各自容器，same 型走廊线，不抛错不死循环。
+  const cyc = qlayout(
+    [ { id: 'a', ...FE }, { id: 'b', ...QA_ROLE } ],
+    [ qedge('a', 'b'), qedge('b', 'a') ],
+    800,
+  )
+  assert.deepEqual(cyc.stages.map((s) => s.level), [0, 0])
+  assert.deepEqual(cyc.stageLinks.map((l) => l.kind), ['same', 'same'])
+  // 缺 edges 字段 → 全部 0 层按角色分组。
+  const missing = qlayout(
+    [ { id: 'a', ...FE }, { id: 'b', ...QA_ROLE }, { id: 'c', ...FE } ],
     undefined,
-    'not-an-array',
-    [qedge('p1', 'p2'), qedge('p2', 'p3'), qedge('p3', 'p4')],
-    [qedge('p1', 'p3'), qedge('p1', 'p4')],
-    [qedge('p1', 'p2'), qedge('p1', 'p4'), qedge('p2', 'p3'), qedge('p4', 'p3')],
-    [qedge('p1', 'p2'), qedge('p2', 'p3'), qedge('p3', 'p1')],
-  ]
-  const base = qlayout(specs, [], 800)
-  assert.equal(base.stages.length, 2, '2 个角色 = 2 列（不是 4 条依赖链路）')
-  assert.deepEqual(base.stages.map(idsOfStage), [['p1', 'p3'], ['p2', 'p4']])
-  const geometry = base.nodes.map((c) => `${c.node.id}@${c.x},${c.y},${c.width},${c.height},${c.row},${c.col}`)
-  for (const edges of shapes) {
-    const l = qlayout(specs, edges, 800)
-    assert.equal(l.stages.length, 2, `edges=${JSON.stringify(edges)} 不应拆列`)
-    assert.deepEqual(l.stages.map(idsOfStage), [['p1', 'p3'], ['p2', 'p4']], `edges=${JSON.stringify(edges)}`)
-    assert.deepEqual(
-      l.nodes.map((c) => `${c.node.id}@${c.x},${c.y},${c.width},${c.height},${c.row},${c.col}`),
-      geometry,
-      `edges=${JSON.stringify(edges)} 不应改变几何`,
-    )
+    800,
+  )
+  assert.equal(missing.levels.length, 1)
+  assert.deepEqual(missing.stages.map((s) => s.roleKey), [FE.roleId, QA_ROLE.roleId])
+  assert.deepEqual(missing.stages.map(idsOfStage), [['a', 'c'], ['b']])
+})
+
+test('QA-R82→r84-03 并列 A/B → 同角色 C：C1/C2 按主父容器分属两列不合并（r82 同角色一列已撤销）', () => {
+  const layout = qlayout(
+    [ { id: 'a', ...FE }, { id: 'b', ...BE }, { id: 'c1', ...QA_ROLE }, { id: 'c2', ...QA_ROLE } ],
+    [ qedge('a', 'c1'), qedge('b', 'c2') ],
+    860,
+  )
+  assert.equal(layout.levels.length, 2)
+  assert.equal(layout.stages.length, 4)
+  const api = layout.stages[0]!
+  const ui = layout.stages[1]!
+  const q1 = layout.stages[2]!
+  const q2 = layout.stages[3]!
+  assert.deepEqual([api.col, ui.col], [0, 1])
+  assert.deepEqual([q1.roleKey, q2.roleKey], [QA_ROLE.roleId, QA_ROLE.roleId])
+  assert.deepEqual([q1.level, q1.col], [1, 0])
+  assert.deepEqual([q2.level, q2.col], [1, 1])
+  assert.equal(q1.mainKey, api.key)
+  assert.equal(q2.mainKey, ui.key)
+  assert.deepEqual(idsOfStage(q1), ['c1'])
+  assert.deepEqual(idsOfStage(q2), ['c2'])
+  assert.deepEqual(layout.stageLinks.map((l) => l.kind), ['straight', 'straight'])
+  assert.deepEqual(layout.stageLinks.map((l) => [l.fromTask, l.toTask]), [['a', 'c1'], ['b', 'c2']])
+})
+
+test('QA-R82→r84-04 容器列序 = 角色在时间序中的首次出现；容器内按 startAt→endAt→计划序、无时间排末', () => {
+  const layout = qlayout(
+    [
+      { id: 'x2', ...BE, start: 300, end: 310 },
+      { id: 'x1', ...QA_ROLE, start: 100, end: 110 },
+      { id: 'x3', ...BE, start: 200, end: 210 },
+      { id: 'x4', ...QA_ROLE },
+    ],
+    [],
+    800,
+  )
+  assert.deepEqual(layout.stages.map((s) => s.roleKey), [QA_ROLE.roleId, BE.roleId])
+  assert.deepEqual(layout.stages.map((s) => s.col), [0, 1])
+  assert.deepEqual(layout.stages.map(idsOfStage), [['x1', 'x4'], ['x3', 'x2']])
+  // 同刻按 endAt 再按计划序。
+  const same = qlayout(
+    [
+      { id: 's1', ...FE, start: 100, end: 500 },
+      { id: 's2', ...FE, start: 100, end: 200 },
+      { id: 's3', ...FE, start: 100, end: 200 },
+    ],
+    [],
+    800,
+  )
+  assert.deepEqual(idsOfStage(same.stages[0]!), ['s2', 's3', 's1'])
+})
+
+test('QA-R82→r84-05 单容器骨架：y=41+68i、H=38+68·rows、整图高 24+26+H；宽容器两列网格；空计划', () => {
+  for (const c of [
+    { w: 240, layoutW: 282, colW: 258, cols: 1, rows: 3, cardW: 240 },
+    { w: 296, layoutW: 296, colW: 272, cols: 1, rows: 3, cardW: 254 },
+    { w: 760, layoutW: 760, colW: 736, cols: 2, rows: 2, cardW: 356 },
+  ]) {
+    const layout = qlayout(oneRole('r', 3), [], c.w)
+    const s = layout.stages[0]!
+    assert.equal(layout.stages.length, 1, `W=${c.w} 单容器`)
+    near(layout.width, c.layoutW, `W=${c.w} layout.width`)
+    near(s.width, c.colW, `W=${c.w} colW`)
+    assert.equal(s.cols, c.cols, `W=${c.w} cols`)
+    assert.equal(s.rows, c.rows, `W=${c.w} rows`)
+    const h = 38 + 68 * c.rows
+    near(s.height, h, `W=${c.w} container h`)
+    near(layout.height, 24 + 26 + h, `W=${c.w} layout h`)
+    s.nodes.forEach((card, i) => {
+      near(card.width, c.cardW, `W=${c.w} ${card.node.id} cardW`)
+      assert.equal(card.row, Math.floor(i / c.cols))
+      assert.equal(card.col, i % c.cols)
+      near(card.x, s.x + 9 + card.col * (c.cardW + 6), `W=${c.w} ${card.node.id} x`)
+      near(card.y, s.y + 41 + card.row * 68, `W=${c.w} ${card.node.id} y`)
+    })
   }
-  assert.deepEqual(qlayout(specs, undefined, 800), qlayout(specs, [], 800), '缺 edges 与 [] 输出一致')
+  const empty = qlayout([], [], 800)
+  assert.deepEqual([empty.levels.length, empty.stages.length, empty.nodes.length, empty.stageLinks.length], [0, 0, 0, 0])
+  assert.equal(empty.width, 800)
+  assert.equal(empty.height, 0)
 })
 
-/* ───────────────────────────── QA-R82-03 并列角色汇入同角色 ───────────────────────────── */
+test('QA-R82→r84-06 多角色并排：W=860 三容器均分 260；放不下整图撑宽到 854（不竖排不缩列）；四容器 1200 均分', () => {
+  const three = (): QSpec[] => [
+    { id: 'f1', ...FE, start: 1000, end: 1100 },
+    { id: 'b1', ...BE, start: 2000, end: 2100 },
+    { id: 'q1', ...QA_ROLE, start: 3000, end: 3100 },
+  ]
+  const l860 = qlayout(three(), [], 860)
+  assert.equal(l860.stages.length, 3)
+  assert.equal(l860.levels.length, 1)
+  near(l860.width, 860, '860 均分不撑宽')
+  near(l860.stages[0]!.width, 260, 'colW=(836-56)/3=260')
+  near(l860.stages[0]!.x, 12, 'x0')
+  near(l860.stages[1]!.x, 300, 'x1=12+260+28')
+  near(l860.stages[2]!.x, 588, 'x2')
+  near(l860.height, 24 + 26 + 106, 'height')
+  const l829 = qlayout(three(), [], 829)
+  near(l829.width, 24 + 3 * 258 + 2 * 28, '829 放不下 → 撑宽 854')
+  near(l829.stages[0]!.width, 258, '放不下 colW=258')
+  near(l829.stages[1]!.x, 298, 'x=12+258+28')
+  near(l829.stages[2]!.x, 584, 'x2')
+  const four = qlayout(
+    [
+      { id: 'f1', ...FE, start: 1000 },
+      { id: 'b1', ...BE, start: 2000 },
+      { id: 'q1', ...QA_ROLE, start: 3000 },
+      { id: 'p1', ...PM, start: 4000 },
+    ],
+    [],
+    1200,
+  )
+  near(four.width, 1200, '1200 均分')
+  near(four.stages[0]!.width, 273, 'colW=(1176-84)/4=273')
+  near(four.stages[1]!.x, 313, 'x1')
+  near(four.stages[2]!.x, 614, 'x2')
+  near(four.stages[3]!.x, 915, 'x3')
+})
 
-test('QA-R82-03 并列 A/B → 同角色 C：C1/C2 同列纵向排列（r81 的“同角色跨链路分列”已撤销）', () => {
+test('QA-R82→r84-07 连线：直下/环 same；自环/悬空/重复边过滤；upstreamDone 取边；upstream 原序计 pending', () => {
+  const layout = qlayout(
+    [
+      { id: 'a', ...FE },
+      { id: 'b', ...QA_ROLE },
+      { id: 'c', ...PM },
+    ],
+    [ qedge('a', 'a'), qedge('zz', 'a'), qedge('a', 'b', false), qedge('a', 'b', true), qedge('a', 'c', true), qedge('b', 'c', false) ],
+    800,
+  )
+  assert.deepEqual(layout.stageLinks.map((l) => [l.fromTask, l.toTask, l.kind]), [
+    ['a', 'b', 'straight'],
+    ['a', 'c', 'span'],
+    ['b', 'c', 'straight'],
+  ])
+  assert.deepEqual(layout.stageLinks.map((l) => l.upstreamDone), [false, true, false], '取贡献边 upstreamDone !== false')
+  assert.deepEqual(layout.stageLinks[0]!.edges, ['a->b'], '重复边只留首条')
+  assert.deepEqual(cardIn(layout, 'b').upstream, ['a', 'a'], 'upstream 按原始入边、不过滤重复')
+  assert.equal(cardIn(layout, 'b').upstreamPending, 1, '首条 false 计 1 项未完成')
+  assert.deepEqual(cardIn(layout, 'c').upstream, ['a', 'b'])
+  assert.equal(cardIn(layout, 'c').upstreamPending, 1, 'a→c true + b→c false → 1 项未完成')
+  const cyc = qlayout(
+    [ { id: 'a', ...FE }, { id: 'b', ...QA_ROLE } ],
+    [ qedge('a', 'b'), qedge('b', 'a') ],
+    800,
+  )
+  assert.deepEqual(cyc.stageLinks.map((l) => l.kind), ['same', 'same'])
+  assert.equal(cyc.stageLinks[0]!.d, 'M 199 38 V 6 H 601 V 38')
+  assert.equal(cyc.stageLinks[1]!.d, 'M 601 38 V 6 H 199 V 38')
+})
+
+test('QA-R82→r84-08 跨列 down 走源层下方走廊、跨层 span 走列间/侧边走廊、同列 straight 直线', () => {
+  const fork = qlayout(
+    [ { id: 'a', ...FE }, { id: 'd', ...BE }, { id: 'c', ...QA_ROLE } ],
+    [ qedge('a', 'c'), qedge('d', 'c') ],
+    800,
+  )
+  assert.deepEqual(fork.stages.map((s) => [s.level, s.col]), [[0, 0], [0, 1], [1, 0]])
+  near(fork.height, 316, 'fork height')
+  const down = fork.stageLinks.find((l) => l.kind === 'down')!
+  assert.deepEqual([down.fromTask, down.toTask, down.fromCol, down.toCol], ['d', 'c', 1, 0])
+  assert.equal(down.d, 'M 601 144 V 158 H 199 V 198')
+  const straight = fork.stageLinks.find((l) => l.kind === 'straight')!
+  assert.equal(straight.d, 'M 199 144 L 199 198')
+
+  const chain = qlayout(
+    [ { id: 'a', ...FE }, { id: 'b', ...QA_ROLE }, { id: 'c', ...PM } ],
+    [ qedge('a', 'b'), qedge('b', 'c'), qedge('a', 'c') ],
+    296,
+  )
+  assert.equal(chain.stageLinks.length, 3, '容器对合并 + 跨层直达')
+  const span = chain.stageLinks.find((l) => l.kind === 'span')!
+  assert.deepEqual([span.fromLevel, span.toLevel], [0, 2])
+  assert.equal(span.d, 'M 148 144 V 158 H 290 V 318 H 148 V 358')
+  assert.equal(span.upstreamDone, true)
+})
+
+test('QA-R82→r84-09 角色键：roleId 优先（trim）、空白回退 roleName、都空回退「角色未记录」；卡片不丢；入参不被改', () => {
   const specs: QSpec[] = [
-    { id: 'A', ...FE, start: 1_000, end: 1_100 },
-    { id: 'B', ...BE, start: 1_100, end: 1_200 },
-    { id: 'C1', ...QA_ROLE, start: 2_000, end: 2_100 },
-    { id: 'C2', ...QA_ROLE, start: 3_000, end: 3_100 },
+    { id: 'a', roleId: '  r82q-fe  ', roleName: '前端' },
+    { id: 'b', roleId: 'r82q-fe', roleName: '另一个名字' },
+    { id: 'c', roleId: '   ', roleName: '  验收  ' },
+    { id: 'd', roleId: '', roleName: '' },
+    { id: 'e' },
   ]
-  const edges = [qedge('A', 'C1'), qedge('B', 'C2')]
-  const l = qlayout(specs, edges, 800)
-  assert.equal(l.stages.length, 3, '前端/后端/测试 三列；C1、C2 不能拆成两列')
-  assert.deepEqual(stageRoles(l), ['r82q-fe', 'r82q-be', 'r82q-qa'])
-  const cStage = l.stages[2]!
-  assert.deepEqual(idsOfStage(cStage), ['C1', 'C2'])
-  assert.equal(cStage.count, 2)
-  assert.equal(cStage.cols, 1)
-  assert.equal(cStage.rows, 2)
-  assert.equal(cardIn(l, 'C1').stageKey, cStage.key)
-  assert.equal(cardIn(l, 'C2').stageKey, cStage.key)
-  assert.equal(cardIn(l, 'C1').x, cardIn(l, 'C2').x)
-  assert.deepEqual([cardIn(l, 'C1').y, cardIn(l, 'C2').y], [56, 140])
-  assert.deepEqual([cardIn(l, 'C1').row, cardIn(l, 'C2').row], [0, 1])
-  assert.deepEqual([cardIn(l, 'C1').col, cardIn(l, 'C2').col], [0, 0])
-  // 两条跨列连线都落在同一 QA 列
-  const aC1 = l.stageLinks.find((k) => k.key === 'A->C1')!
-  const bC2 = l.stageLinks.find((k) => k.key === 'B->C2')!
-  assert.equal(aC1.kind, 'cross')
-  assert.equal(aC1.fromIndex, 0)
-  assert.equal(aC1.toIndex, 2)
-  assert.equal(bC2.kind, 'cross')
-  assert.equal(bC2.fromIndex, 1)
-  assert.equal(bC2.toIndex, 2)
-  // 同 x 的 QA 列在宽屏是整宽一列（cols 恒 1）
-  const wide = qlayout(specs, edges, 1600)
-  assert.equal(wide.stages[2]!.cols, 1)
-  assert.equal(wide.stages[2]!.nodes.length, 2)
-  assert.equal(cardIn(wide, 'C1').width, wide.stages[2]!.width)
-})
-
-/* ───────────────────────────── QA-R82-04 列序与列内时间序 ───────────────────────────── */
-
-test('QA-R82-04 列序 = 角色在时间序中的首次出现；列内按 startAt→endAt→计划序', () => {
-  const specs: QSpec[] = [
-    { id: 'd1', ...DEVOPS, start: 3_000, end: 3_100 },
-    { id: 'q1', ...QA_ROLE, start: 1_000, end: 1_200 },
-    { id: 'd2', ...DEVOPS, start: 1_500, end: 1_600 },
-    { id: 'q2', ...QA_ROLE, start: 1_500, end: 1_600 },
-    { id: 'p1', ...PM },
-    { id: 'q3', ...QA_ROLE },
-    { id: 'd3', ...DEVOPS },
-  ]
-  const l = qlayout(specs, [], 1000)
-  // 时间序：q1(1000) → d2(1500,1600) → q2(1500,1600) → d1(3000) → 无时间 p1/q3/d3（计划序）
-  // 首现：qa, devops, pm
-  assert.deepEqual(stageRoles(l), ['r82q-qa', 'r82q-devops', 'r82q-pm'])
-  assert.deepEqual(idsOfStage(l.stages[0]!), ['q1', 'q2', 'q3'])
-  assert.deepEqual(idsOfStage(l.stages[1]!), ['d2', 'd1', 'd3'])
-  assert.deepEqual(idsOfStage(l.stages[2]!), ['p1'])
-  // 同 startAt 时 endAt 小者在前
-  const tie: QSpec[] = [
-    { id: 't-late', ...DEVOPS, start: 5_000, end: 5_900 },
-    { id: 't-early', ...DEVOPS, start: 5_000, end: 5_100 },
-    { id: 't-plan', ...DEVOPS, start: 5_000, end: 5_900 },
-  ]
-  const tl = qlayout(tie, [], 600)
-  assert.deepEqual(idsOfStage(tl.stages[0]!), ['t-early', 't-late', 't-plan'])
-  // 全部无时间：角色列序 = 计划序首现，列内 = 计划序
-  const untimed: QSpec[] = [
-    { id: 'u1', ...QA_ROLE },
-    { id: 'u2', ...DEVOPS },
-    { id: 'u3', ...QA_ROLE },
-    { id: 'u4', ...DEVOPS },
-  ]
-  const ul = qlayout(untimed, [], 800)
-  assert.deepEqual(stageRoles(ul), ['r82q-qa', 'r82q-devops'])
-  assert.deepEqual(ul.stages.map(idsOfStage), [['u1', 'u3'], ['u2', 'u4']])
-  assert.deepEqual(ul.stages.flatMap((s) => s.nodes.map((c) => c.y)), [56, 140, 56, 140])
-})
-
-/* ───────────────────────────── QA-R82-05 几何/宽度/超宽横向 ───────────────────────────── */
-
-test('QA-R82-05 每列恒定单列：y=56+84i、H=16+84n、整图高 40+84·maxN；空计划', () => {
-  for (const n of [1, 2, 3, 4, 6, 10]) {
-    for (const spec of [240, 296, 320, 510, 1000]) {
-      const l = qlayout(oneRole('g', n), [], spec)
-      assert.equal(l.stages.length, 1)
-      const st = l.stages[0]!
-      assert.equal(st.cols, 1, `n=${n} W=${spec} cols`)
-      assert.equal(st.rows, n, `n=${n} W=${spec} rows`)
-      assert.equal(st.height, 16 + 84 * n, `n=${n} H`)
-      assert.equal(l.height, 40 + 84 * n, `n=${n} 整图高`)
-      assert.equal(st.nodes.length, n)
-      for (let i = 0; i < n; i += 1) {
-        const c = st.nodes[i]!
-        assert.equal(c.row, i)
-        assert.equal(c.col, 0)
-        assert.equal(c.x, st.x, '同列同 x')
-        assert.equal(c.y, 56 + 84 * i, `n=${n} i=${i} y`)
-        assert.equal(c.width, st.width, '卡宽=列宽')
-        assert.equal(c.height, 56)
-      }
-      assert.equal(l.width, Math.max(240, spec), 'L=1 时 layout.width 归一为 W')
-    }
-  }
-  const empty = flowLayoutOf({ nodes: [], edges: [], columns: 1, rows: 1 } as FlowView, 320)
-  assert.deepEqual(empty, { width: 320, height: 0, nodes: [], stages: [], stageLinks: [] })
-})
-
-test('QA-R82-06 多角色并排：放得下均分；放不下整图撑宽（横向平移承接，不竖排不缩列）', () => {
-  const roles = [DEVOPS, QA_ROLE, FE, BE]
-  const mk = (L: number): QSpec[] =>
-    Array.from({ length: L }, (_, i) => ({ id: `m${i}`, ...roles[i]!, start: 1_000 * (i + 1) }))
-  const at = (L: number, w: number) => qlayout(mk(L), [], w)
-
-  // 关键阈值（L=2：minTotal=508，C=W-24）
-  const w320 = at(2, 320)
-  assert.equal(w320.width, 532)
-  assert.deepEqual(w320.stages.map((s) => s.x), [12, 280])
-  assert.deepEqual(w320.stages.map((s) => s.width), [240, 240])
-  assert.equal(at(2, 510).width, 532, 'W=510 放不下')
-  const w532 = at(2, 532)
-  assert.equal(w532.width, 532)
-  assert.deepEqual(w532.stages.map((s) => s.x), [12, 280])
-  assert.deepEqual(w532.stages.map((s) => s.width), [240, 240])
-  const w560 = at(2, 560)
-  assert.equal(w560.width, 560)
-  assert.deepEqual(w560.stages.map((s) => s.width), [254, 254])
-  assert.deepEqual(w560.stages.map((s) => s.x), [12, 294])
-  assert.equal(w560.stages[1]!.x + w560.stages[1]!.width, 548, '右侧留 12 内边距')
-
-  // L=3
-  const w800 = at(3, 800)
-  assert.deepEqual(w800.stages.map((s) => s.x), [12, 280, 548])
-  assert.deepEqual(w800.stages.map((s) => s.width), [240, 240, 240])
-  assert.equal(w800.width, 800)
-  const w799 = at(3, 799)
-  assert.equal(w799.width, 800, '少 1px 整图撑宽到 800')
-  const w1000 = at(3, 1000)
-  assert.equal(w1000.width, 1000)
-  const lane3 = (1000 - 24 - 2 * 28) / 3
-  assert.deepEqual(w1000.stages.map((s) => s.x), [12, Number((12 + lane3 + 28).toFixed(2)), Number((12 + 2 * (lane3 + 28)).toFixed(2))])
-  near(w1000.stages[0]!.width, lane3, 'W=1000 L=3 列宽')
-  near(w1000.stages[2]!.x + w1000.stages[2]!.width, 1000 - 12, '末列右缘 = W-12')
-
-  // L=4 放不下（minTotal=4*240+3*28=1044，W=1000 → C=976）
-  const w1000L4 = at(4, 1000)
-  assert.equal(w1000L4.width, 24 + 4 * 240 + 3 * 28, 'L=4 超宽图宽 1068')
-  assert.equal(w1000L4.width, 1068)
-  assert.deepEqual(w1000L4.stages.map((s) => s.x), [12, 280, 548, 816])
-  assert.deepEqual(w1000L4.stages.map((s) => s.width), [240, 240, 240, 240])
-
-  // L=1 例外：laneW = C
-  assert.equal(at(1, 240).stages[0]!.width, 216)
-  assert.equal(at(1, 760).stages[0]!.width, 736)
-  // 任何宽度：同列卡不重叠、不越出本列
-  for (const w of [320, 560, 800, 1000]) {
-    for (const L of [1, 2, 3, 4]) {
-      const l = at(L, w)
-      for (const st of l.stages) {
-        for (const c of st.nodes) {
-          assert.equal(c.x, st.x)
-          assert.ok(c.x >= 0 && c.x + c.width <= l.width - 12 + 0.011, `W=${w} L=${L} 卡不越出`)
-        }
-      }
-      for (const s of l.stages) {
-        assert.ok(s.x + s.width <= l.width - 12 + 0.011, `W=${w} L=${L} 列不越出`)
-      }
-    }
-  }
-  // 角色数变化（同角色多卡）不改变列宽公式：L 只数角色
-  const twoEach: QSpec[] = [
-    { id: 'f1', ...FE, start: 1_000 },
-    { id: 'f2', ...FE, start: 2_000 },
-    { id: 'b1', ...BE, start: 3_000 },
-    { id: 'b2', ...BE, start: 4_000 },
-  ]
-  const l2 = qlayout(twoEach, [], 600)
-  assert.equal(l2.stages.length, 2)
-  assert.deepEqual(l2.stages.map((s) => s.width), [Number(((600 - 24 - 28) / 2).toFixed(2)), Number(((600 - 24 - 28) / 2).toFixed(2))])
-  assert.equal(l2.height, 40 + 84 * 2)
-  // 常量值
-  assert.equal(FLOW_LANE_MIN_WIDTH, 240)
-  assert.equal(FLOW_LANE_GAP, 28)
-})
-
-/* ───────────────────────────── QA-R82-07 连线几何 ───────────────────────────── */
-
-test('QA-R82-07 同列上下直连/反向直连；自环/悬空/重复边过滤；upstreamDone 取边字段', () => {
-  const specs = oneRole('c', 3) // 默认 DEVOPS，start 1000/2000/3000
-  // 重命名便于读
-  specs[0]!.id = 'cA'
-  specs[1]!.id = 'cB'
-  specs[2]!.id = 'cC'
-  const l = qlayout(specs, [qedge('cA', 'cB'), qedge('cB', 'cC'), qedge('cC', 'cA'), qedge('cA', 'cA'), qedge('cA', 'nope'), qedge('cA', 'cB', false)], 320)
-  assert.equal(l.stages.length, 1)
-  assert.equal(l.stages[0]!.width, 296)
-  assert.equal(l.stages[0]!.cols, 1)
-  assert.deepEqual(l.stageLinks.map((k) => k.key), ['cA->cB', 'cB->cC', 'cC->cA'], '有效边去重、首现顺序')
-  const ab = l.stageLinks[0]!
-  assert.equal(ab.kind, 'same')
-  assert.equal(ab.d, 'M 160 112 L 160 140', '向下直线（含 cx=12+296/2=160）')
-  assert.equal(ab.upstreamDone, true, '同一 (from,to) 保留首条 → true')
-  assert.equal(l.stageLinks[2]!.d, 'M 160 224 L 160 112', '反向：源顶缘 → 目标底缘')
-  assert.match(l.stageLinks[0]!.d, /^M 160 112 L 160 140$/)
-  // 虚线：upstreamDone=false
-  const dashed = qlayout(specs, [qedge('cA', 'cB', false)], 320)
-  assert.equal(dashed.stageLinks[0]!.upstreamDone, false)
-  // 同一组卡有/无环不改变几何
-  const nocycle = qlayout(specs, [], 320)
-  assert.deepEqual(l.nodes.map((c) => [c.x, c.y]), nocycle.nodes.map((c) => [c.x, c.y]))
-  // 状态：cancelled/skipped 保留在列内；allDone 仅全 done
-  const st: QSpec[] = [
-    { id: 's1', ...DEVOPS, start: 1_000, status: 'done' },
-    { id: 's2', ...DEVOPS, start: 2_000, status: 'cancelled' },
-    { id: 's3', ...DEVOPS, start: 3_000, status: 'skipped' },
-    { id: 's4', ...DEVOPS, start: 4_000, status: 'done' },
-  ]
-  const sl = qlayout(st, [], 320)
-  assert.deepEqual(idsOfStage(sl.stages[0]!), ['s1', 's2', 's3', 's4'])
-  assert.equal(sl.stages[0]!.count, 4)
-  assert.equal(sl.stages[0]!.rows, 4)
-  assert.equal(sl.stages[0]!.allDone, false)
-  const allDone = qlayout(st.map((s) => ({ ...s, status: 'done' as const })), [], 320)
-  assert.equal(allDone.stages[0]!.allDone, true)
-  const onePending = qlayout([{ ...st[0]! }, { id: 's9', ...DEVOPS, start: 9_000, status: 'running' }], [], 320)
-  assert.equal(onePending.stages[0]!.allDone, false)
-})
-
-test('QA-R82-08 跨列连线：列间隙中线 14px，起止于源/目标卡侧缘中点；跨多列同样走源列旁走廊', () => {
-  // W=320 L=2：列0 有 2 卡（a0 y=56,a1 y=140），列1 有 2 卡（b0 y=56,b1 y=140）
-  const specs: QSpec[] = [
-    { id: 'a0', ...FE, start: 1_000 },
-    { id: 'a1', ...FE, start: 2_000 },
-    { id: 'b0', ...QA_ROLE, start: 3_000 },
-    { id: 'b1', ...QA_ROLE, start: 4_000 },
-  ]
-  const l = qlayout(specs, [qedge('a0', 'b1'), qedge('b0', 'a1')], 320)
-  assert.deepEqual(l.stages.map((s) => s.x), [12, 280])
-  assert.deepEqual(l.stages.map((s) => s.width), [240, 240])
-  const a0b1 = l.stageLinks.find((k) => k.key === 'a0->b1')!
-  assert.equal(a0b1.d, 'M 252 84 H 266 V 168 H 280', '列0→列1：右缘中点 → 走廊 gx=266 → 目标左缘 y=168')
-  assert.equal(a0b1.kind, 'cross')
-  const b0a1 = l.stageLinks.find((k) => k.key === 'b0->a1')!
-  assert.equal(b0a1.d, 'M 280 84 H 266 V 168 H 252', '列1→列0：左缘中点 → 走廊 gx=266 → 目标右缘 y=168')
-  assert.equal(b0a1.fromIndex, 1)
-  assert.equal(b0a1.toIndex, 0)
-  // 端点 = 卡片侧缘中点
-  const sA0 = cardIn(l, 'a0')
-  const tB1 = cardIn(l, 'b1')
-  const seg = a0b1.d.split(' ')
-  assert.equal(seg.length, 9, '格式：M sx sy H gx V ty H tx')
-  assert.deepEqual([seg[0], seg[3], seg[5], seg[7]], ['M', 'H', 'V', 'H'], '格式：M sx sy H gx V ty H tx')
-  assert.equal(Number(seg[1]), sA0.x + sA0.width)
-  assert.equal(Number(seg[2]), sA0.y + sA0.height / 2)
-  assert.equal(Number(seg[8]), tB1.x)
-  assert.equal(Number(seg[6]), tB1.y + tB1.height / 2)
-
-  // 跨多列：W=1000 L=3 → 列宽 306.67，x=[12,346.67,681.33]
-  const three: QSpec[] = [
-    { id: 't0', ...FE, start: 1_000 },
-    { id: 't1', ...BE, start: 2_000 },
-    { id: 't2', ...QA_ROLE, start: 3_000 },
-    { id: 't3', ...QA_ROLE, start: 4_000 },
-  ]
-  const l3 = qlayout(three, [qedge('t0', 't3'), qedge('t3', 't0')], 1000)
-  assert.deepEqual(l3.stages.map((s) => s.x), [12, 346.67, 681.33])
-  assert.equal(cardIn(l3, 't3').y, 140)
-  const fwd = l3.stageLinks.find((k) => k.key === 't0->t3')!
-  assert.equal(fwd.d, 'M 318.67 84 H 332.67 V 168 H 681.33')
-  assert.equal(fwd.fromIndex, 0)
-  assert.equal(fwd.toIndex, 2)
-  const back = l3.stageLinks.find((k) => k.key === 't3->t0')!
-  assert.equal(back.d, 'M 681.33 168 H 667.33 V 84 H 318.67')
-  assert.equal(back.fromIndex, 2)
-  assert.equal(back.toIndex, 0)
-})
-
-/* ───────────────────────────── QA-R82-09 退化与角色键 ───────────────────────────── */
-
-test('QA-R82-09 角色键：roleId 优先（trim）、空白回退 roleName、都空回退“角色未记录”；不丢卡', () => {
-  const specs: QSpec[] = [
-    { id: 'k1', roleId: ' r82q-a ', roleName: '别名1', start: 1_000 },
-    { id: 'k2', roleId: 'r82q-a', roleName: '别名2', start: 2_000 },
-    { id: 'k3', roleId: '   ', roleName: ' 质量 ', start: 3_000 },
-    { id: 'k4', roleName: '质量', start: 4_000 },
-    { id: 'k5', roleId: '', roleName: '', start: 5_000 },
-    { id: 'k6', start: 6_000 },
-  ]
-  const l = qlayout(specs, [], 800)
-  assert.equal(l.stages.length, 3, '角色键 = r82q-a / 质量 / 角色未记录')
-  assert.deepEqual(l.stages.map(idsOfStage), [['k1', 'k2'], ['k3', 'k4'], ['k5', 'k6']])
-  assert.equal(l.stages[0]!.key, 'lane:0:r82q-a')
-  assert.equal(l.stages[0]!.name, '别名1', '显示名取列首卡 flowRoleNameOf')
-  assert.equal(l.stages[0]!.roleId, 'r82q-a')
-  assert.equal(l.stages[1]!.key, 'lane:1:质量')
-  assert.equal(l.stages[1]!.name, '质量')
-  assert.equal(l.stages[2]!.name, '角色未记录')
-  assert.equal(l.stages[2]!.key, 'lane:2:角色未记录')
-  assert.deepEqual([...l.nodes.map((c) => c.node.id)].sort(), ['k1', 'k2', 'k3', 'k4', 'k5', 'k6'])
-  // 不变入参
-  const flow = { nodes: specs.map(qnode), edges: [], columns: 1, rows: 1 } as FlowView
-  const snap = JSON.parse(JSON.stringify(flow))
-  flowLayoutOf(flow, 800)
-  assert.deepEqual(JSON.parse(JSON.stringify(flow)), snap, '不修改入参')
-  // 确定性：两次调用 deepEqual
-  assert.deepEqual(flowLayoutOf(flow, 800), flowLayoutOf(flow, 800))
+  const layout = qlayout(specs, undefined, 800)
+  assert.deepEqual(layout.stages.map((s) => s.roleKey), ['r82q-fe', '验收', FLOW_ROLE_FALLBACK])
+  assert.deepEqual(layout.stages.map(idsOfStage), [['a', 'b'], ['c'], ['d', 'e']])
+  assert.deepEqual(layout.stages.map((s) => s.name), ['前端', '验收', FLOW_ROLE_FALLBACK], '容器名用 trim 后的角色名')
+  assert.equal(layout.nodes.length, 5, '空角色任务不丢')
+  // 冻结入参仍可计算、内容不变。
+  const flow = { nodes: specs.map(qnode), edges: [], columns: 1, rows: 1 } as unknown as FlowView
+  const before = JSON.stringify(flow)
+  Object.freeze(flow.nodes)
+  assert.doesNotThrow(() => flowLayoutOf(flow, 800))
+  assert.equal(JSON.stringify(flow), before)
+  for (const c of layout.nodes) assert.ok(Number.isFinite(c.x) && Number.isFinite(c.y), `${c.node.id} finite`)
 })
 
 /* ───────────────────────────── QA-R82-10 平移纯函数边界 ───────────────────────────── */
@@ -567,6 +462,8 @@ test('QA-R82-10 阈值 4px 累计位移；夹紧范围 [-max,0]；键盘 24px、
   flowPanByKey(input, 'ArrowDown', 212, 200)
   assert.deepEqual(input, { x: -100, y: -50 })
 })
+
+/* ───────────────────────────── 自建最小 React 运行时（真调 handler） ───────────────────────────── */
 
 /* ───────────────────────────── 自建最小 React 运行时（真调 handler） ───────────────────────────── */
 
@@ -936,7 +833,7 @@ const ARIA_ATTR = 'aria-label'
 
 /* ───────────────────────────── QA-R82-11 静态渲染（无布局 → 不可平移） ───────────────────────────── */
 
-test('QA-R82-11 静态渲染：无布局时 canPan=false、无工具栏、aria 无平移后缀；有数据时基础结构与文案', () => {
+test('QA-R82→r84-11 静态渲染（无布局宽高 → 不可平移）：aria/容器/卡片相对坐标/图例/空态；旧文案清零', () => {
   const flow = { nodes: screenshotSpecs().map(qnode), edges: SHOT_EDGES, columns: 1, rows: 1 } as FlowView
   const rt = mountFlow({ flow, width: 0, height: 0 })
   const canvas = rt.canvas()
@@ -946,9 +843,10 @@ test('QA-R82-11 静态渲染：无布局时 canPan=false、无工具栏、aria �
   assert.equal(canvas.props.tabIndex, -1)
   assert.equal(canvas.props.role, 'group')
   const label = String(canvas.props[ARIA_ATTR])
-  assert.ok(label.startsWith('角色流程，共 2 个角色列、4 个任务，同一角色的任务在同一列按时间自上而下排列'), `aria: ${label}`)
-  assert.ok(label.includes('实线箭头表示上游已完成，虚线表示上游未完成'))
-  assert.ok(label.includes('并排的多个角色列相互独立'))
+  assert.equal(
+    label,
+    '依赖流程图，共 2 层（依赖层级）、3 个角色容器、4 个任务；每层自上而下，同一层内角色容器从左到右；实线箭头表示上游已完成，虚线表示上游未完成',
+  )
   assert.equal(label.includes('可拖动平移'), false, '不可平移时 aria 不得声明可拖')
   assert.equal(rt.find((h) => h.props['data-flow-toolbar'] !== undefined), undefined, '不可平移不渲染工具栏')
   assert.equal(rt.find((h) => h.props['data-flow-reset'] !== undefined), undefined)
@@ -957,20 +855,40 @@ test('QA-R82-11 静态渲染：无布局时 canPan=false、无工具栏、aria �
   const expected = flowLayoutOf(flow, 296)
   assert.equal(vp.props.style.width, expected.width)
   assert.equal(vp.props.style.height, expected.height)
-  // 卡片 DOM：单列 + 角色列列、aria、旧文案清零
-  const cardRows = ['r1', 'm1', 'a1'].map((id) => rt.card(id))
-  assert.deepEqual(cardRows.map((c) => c.props['data-flow-row']), ['0', '1', '2'])
-  assert.deepEqual(cardRows.map((c) => c.props['data-flow-col']), ['0', '0', '0'])
-  assert.deepEqual(cardRows.map((c) => c.props['data-flow-stage-index']), ['0', '0', '0'])
-  assert.deepEqual(cardRows.map((c) => c.props.style.left), [0, 0, 0], '卡 left 相对列 = 0（不内联平移）')
-  assert.deepEqual(cardRows.map((c) => c.props.style.top), [44, 128, 212], '卡 vertical 相对列（56-12, 140-12, 224-12）')
-  assert.equal(rt.card('u2').props['data-flow-stage-index'], '1')
+  assert.equal(expected.width, 568)
+  assert.equal(expected.height, 384)
+  // 依赖层级与语义化外层
+  const tiers = rt.hosts.filter((h) => h.props['data-flow-tier'] !== undefined)
+  assert.deepEqual(tiers.map((t) => t.props['data-flow-level']), ['0', '1'])
+  const tierHeads = rt.hosts.filter((h) => h.props['data-flow-tier-head'] !== undefined)
+  assert.equal(tierHeads.length, 2)
+  assert.equal(tierHeads[0]!.props[ARIA_ATTR], '第 1 层：1 个角色容器，2 个任务')
+  assert.equal(tierHeads[1]!.props[ARIA_ATTR], '第 2 层：2 个角色容器，2 个任务')
+  // 卡片 DOM：容器内网格坐标 + 相对容器内联位置（不内联平移）
+  const r1 = rt.card('r1')
+  const m1 = rt.card('m1')
+  const a1 = rt.card('a1')
+  const u2 = rt.card('u2')
+  assert.deepEqual([r1, m1, a1, u2].map((c) => c.props['data-flow-row']), ['0', '1', '0', '0'])
+  assert.deepEqual([r1, m1, a1, u2].map((c) => c.props['data-flow-col']), ['0', '0', '0', '0'], 'data-flow-col 是容器内网格列号')
+  assert.deepEqual([r1, m1, a1, u2].map((c) => c.props['data-flow-stage-index']), ['0', '0', '1', '2'])
+  assert.deepEqual([r1, m1, a1, u2].map((c) => c.props.style.left), [9, 9, 9, 9], '卡 left = card.x - stage.x = 9（不内联平移）')
+  assert.deepEqual([r1, m1, a1, u2].map((c) => c.props.style.top), [41, 109, 41, 41], '卡 top 相对容器（card.y - stage.y）')
   const heads = rt.hosts.filter((h) => h.props['data-flow-stage-head'] !== undefined)
-  assert.equal(heads.length, 2)
-  assert.ok(String(heads[0]!.props[ARIA_ATTR]).startsWith('角色列 01：DevOps 工程师，共 3 个任务'))
-  assert.equal(heads[0]!.props[ARIA_ATTR].includes('全部完成'), true)
-  assert.ok(String(heads[1]!.props[ARIA_ATTR]).startsWith('角色列 02：测试，共 1 个任务'))
-  // 全树文本：旧“链路”文案不出现
+  assert.equal(heads.length, 3)
+  assert.equal(heads[0]!.props[ARIA_ATTR], '第 1 层角色容器：DevOps 工程师，共 2 个任务，全部完成')
+  assert.equal(heads[1]!.props[ARIA_ATTR], '第 2 层角色容器：DevOps 工程师，共 1 个任务，全部完成')
+  assert.equal(heads[2]!.props[ARIA_ATTR], '第 2 层角色容器：测试，共 1 个任务，全部完成')
+  // 容器级连线：2 条（straight + down），不再有 per-edge 节点连线
+  const links = rt.hosts.filter((h) => h.props['data-flow-stage-link'] !== undefined)
+  assert.equal(links.length, 2)
+  const stageKeys = expected.stages.map((st) => st.key)
+  assert.deepEqual(links.map((l) => [l.props['data-flow-link-kind'], l.props['data-flow-link-from-stage'], l.props['data-flow-link-to-stage']]), [
+    ['straight', stageKeys[0], stageKeys[1]],
+    ['down', stageKeys[0], stageKeys[2]],
+  ])
+  assert.deepEqual(links.map((l) => l.props['data-upstream-done']), ['true', 'true'])
+  // 全树文本：旧契约文案不出现；图例为新语义
   const pieces: string[] = []
   const collectText = (v: unknown): void => {
     if (typeof v === 'string' || typeof v === 'number') { pieces.push(String(v)); return }
@@ -986,19 +904,25 @@ test('QA-R82-11 静态渲染：无布局时 canPan=false、无工具栏、aria �
     if (h.props.title !== undefined) pieces.push(String(h.props.title))
   }
   const allText = pieces.join('|')
-  for (const old of ['链路流程', '按链路列出任务', '并排的多条链路', '链路 01']) {
+  for (const old of ['角色列', '角色流程', '链路流程', '按链路列出任务', '并排的多条链路', '同角色的任务在同一列']) {
     assert.equal(allText.includes(old), false, `旧文案残留：${old}`)
   }
   const legend = rt.find((h) => h.props['data-flow-legend'] !== undefined)
   assert.ok(legend, '有图例')
+  const legendContainers = rt.find((h) => h.props['data-legend-containers'] !== undefined)
+  assert.ok(legendContainers)
+  assert.equal(String(legendContainers!.props.children), '同层同一角色的任务 = 一个角色容器')
   rt.unmount()
-  // 空态
+  // 空态：仍有只读画布 + 空提示；无工具栏/图例/层级
   const emptyRt = mountFlow({ flow: { nodes: [], edges: [], columns: 1, rows: 1 } as FlowView, width: 320, height: 478 })
-  assert.equal(emptyRt.find((h) => h.props['data-flow-canvas']), undefined, '空态无画布')
+  const emptyCanvas = emptyRt.find((h) => h.props['data-flow-canvas'])
+  assert.ok(emptyCanvas, '空态保留 data-flow-canvas')
+  assert.equal(emptyCanvas!.props[ARIA_ATTR], '依赖流程图，暂无任务')
+  assert.equal(emptyCanvas!.props.tabIndex, -1)
   assert.equal(emptyRt.find((h) => h.props['data-flow-toolbar']), undefined)
   const p = emptyRt.find((h) => h.props['data-flow-empty'] !== undefined)
   assert.ok(p, '空态提示存在')
-  assert.equal(String(p!.props.children), '计划里还没有任务，落盘后这里会按角色列出任务')
+  assert.equal(String(p!.props.children), '计划里还没有任务，落盘后这里会按依赖层级列出任务')
   emptyRt.unmount()
 })
 
@@ -1008,7 +932,7 @@ test('QA-R82-12 拖拽（真调 handler）：<4px 不写 transform/不捕获/不
   const flow = { nodes: screenshotSpecs().map(qnode), edges: SHOT_EDGES, columns: 1, rows: 1 } as FlowView
   const selected: string[] = []
   const rt = mountFlow({ flow, width: 320, height: 478, onSelectTask: (id) => selected.push(id) })
-  // 320 视口、两列 → 内容宽 532 → maxX=212, maxY=0 → 可平移
+  // 320 视口：K=2、需要 544→整图撑宽到 568 → maxX=568-320=248, maxY=0 → 可平移
   let canvas = rt.canvas()
   assert.equal(canvas.props['data-can-pan'], 'true')
   assert.equal(canvas.props.tabIndex, 0)
@@ -1056,9 +980,9 @@ test('QA-R82-12 拖拽（真调 handler）：<4px 不写 transform/不捕获/不
   assert.equal(rt.canvas().props['data-dragging'], 'true')
   assert.equal(rt.viewport().el.style.transform, 'translate3d(-10px, 0px, 0)', '过阈值后按全量位移 1:1 跟随')
   assert.deepEqual(rt.canvas().el.pointerCaptureCalls, [1], '过阈值才 setPointerCapture')
-  // 再拖到 dx=300 → 夹紧到 -212
+  // 再拖到 dx=300 → 夹紧到 -248
   rt.canvas().props.onPointerMove(pev(canvas.el, { clientX: -100, clientY: 100 }))
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(-212px, 0px, 0)', '夹紧到最大位移 -maxX')
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(-248px, 0px, 0)', '夹紧到最大位移 -maxX=568-320')
   // 反向拖过头 → 夹回 0
   rt.canvas().props.onPointerMove(pev(canvas.el, { clientX: 1400, clientY: 100 }))
   assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, 0px, 0)', '正向越界夹回 0')
@@ -1090,42 +1014,45 @@ test('QA-R82-12 拖拽（真调 handler）：<4px 不写 transform/不捕获/不
 
 /* ───────────────────────────── QA-R82-13 复位 / 键盘 / 双击 ───────────────────────────── */
 
-test('QA-R82-13 复位（按钮）+ 键盘平移/复位 + 双击复位（卡片上双击不复位）+ 非画布目标不抢键', async () => {
-  // 单角色 6 卡：W=320 → 内容宽 320、高 544 > 视口 478 → maxY=66
+test('QA-R82→r84-13 复位（按钮）+ 键盘平移/复位 + 双击复位（卡片上双击不复位）+ 非画布目标不抢键', async () => {
+  // 单角色 6 卡：W=320 → 单容器 296、6 行高 38+68*6=446；layout 高 24+26+446=496 > 视口 478 → maxY=18
   const flow = { nodes: oneRole('v', 6).map(qnode), edges: [], columns: 1, rows: 1 } as FlowView
   const rt = mountFlow({ flow, width: 320, height: 478 })
+  const expected = flowLayoutOf(flow, 320)
+  assert.equal(expected.width, 320)
+  assert.equal(expected.height, 496)
   let canvas = rt.canvas()
   assert.equal(canvas.props['data-can-pan'], 'true')
   assert.equal(rt.viewport().el.style.transform, undefined)
 
-  // ArrowDown：视口向下看 → y -24
+  // ArrowDown：视口向下看 → 一步 24 但夹紧到 -18
   let key = mev(canvas.el, { key: 'ArrowDown', target: canvas.el, currentTarget: canvas.el })
   canvas.props.onKeyDown(key)
   assert.equal(key.prevented, true, '方向键应 preventDefault')
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -24px, 0)')
-  // 继续按到边界：-48 → -66，再按不动
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)', '单步 24 夹紧到 -maxY=-18')
+  // 继续按到边界：不动
   rt.canvas().props.onKeyDown(mev(rt.canvas().el, { key: 'ArrowDown' }))
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -48px, 0)')
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)', '越界后不变')
   rt.canvas().props.onKeyDown(mev(rt.canvas().el, { key: 'ArrowDown' }))
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -66px, 0)', '夹紧到 -maxY=-66')
-  rt.canvas().props.onKeyDown(mev(rt.canvas().el, { key: 'ArrowDown' }))
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -66px, 0)', '越界后不变')
-  // ArrowUp 往回 +24 → -42
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)')
+  // ArrowUp 往回 +24 → -18+24=6 → 夹回 0（到顶）
   rt.canvas().props.onKeyDown(mev(rt.canvas().el, { key: 'ArrowUp' }))
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -42px, 0)')
-  // ArrowLeft 在 maxX=0 时不动（x 仍 0）
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, 0px, 0)', 'ArrowUp 到顶夹回 0')
+  await delay(230)
+  // ArrowDown 再走一步到 -18；ArrowLeft 在 maxX=0 时不动
+  rt.canvas().props.onKeyDown(mev(rt.canvas().el, { key: 'ArrowDown' }))
   rt.canvas().props.onKeyDown(mev(rt.canvas().el, { key: 'ArrowLeft' }))
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -42px, 0)', 'x 轴无空间不移动')
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)', 'x 轴无空间不移动')
   // 其他键：不 preventDefault、不变
   const other = mev(rt.canvas().el, { key: 'a' })
   rt.canvas().props.onKeyDown(other)
   assert.equal(other.prevented, false, '无关键不得 preventDefault')
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -42px, 0)')
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)')
   // 来自卡片（冒泡）的按键：target != currentTarget → 忽略
   const cardKey = mev(rt.card('v1').el, { key: 'ArrowDown', target: rt.card('v1').el, currentTarget: rt.canvas().el })
   rt.canvas().props.onKeyDown(cardKey)
   assert.equal(cardKey.prevented, false, '卡片上的按键不抢')
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -42px, 0)')
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)')
   // Home 复位：transform 0、resetting=true
   rt.canvas().props.onKeyDown(mev(rt.canvas().el, { key: 'Home' }))
   assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, 0px, 0)')
@@ -1136,10 +1063,10 @@ test('QA-R82-13 复位（按钮）+ 键盘平移/复位 + 双击复位（卡片�
   await delay(230)
   assert.equal(rt.canvas().props['data-resetting'], 'false', '180ms 后 resetting 回到 false')
 
-  // 复位按钮：先拖到 -60，再点按钮 → 0 + 焦点回画布
+  // 复位按钮：先拖到 -60 → 夹紧 -18，再点按钮 → 0 + 焦点回画布
   rt.canvas().props.onPointerDown(pev(rt.canvas().el, { clientX: 100, clientY: 100 }))
   rt.canvas().props.onPointerMove(pev(rt.canvas().el, { clientX: 100, clientY: 40 }))
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -60px, 0)')
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)', '纵向拖 60 夹紧到 -18')
   rt.canvas().props.onPointerUp(pev(rt.canvas().el, { clientX: 100, clientY: 40 }))
   reset = rt.find((h) => h.props['data-flow-reset'] !== undefined)!
   assert.equal(reset.props.disabled, false)
@@ -1153,10 +1080,10 @@ test('QA-R82-13 复位（按钮）+ 键盘平移/复位 + 双击复位（卡片�
 
   // 双击画布空白 → 复位；双击卡片 → 不复位
   rt.canvas().props.onKeyDown(mev(rt.canvas().el, { key: 'ArrowDown' }))
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -24px, 0)')
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)')
   const dblCard = mev(rt.canvas().el, { target: rt.card('v1').el })
   rt.canvas().props.onDoubleClick(dblCard)
-  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -24px, 0)', '双击卡片不复位')
+  assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, -18px, 0)', '双击卡片不复位')
   const dblCanvas = mev(rt.canvas().el, { target: rt.canvas().el })
   rt.canvas().props.onDoubleClick(dblCanvas)
   assert.equal(rt.viewport().el.style.transform, 'translate3d(0px, 0px, 0)', '双击画布空白复位')
@@ -1249,8 +1176,8 @@ test('QA-R82-15 运行时：canPan 时 aria 带平移后缀/光标钩子数据�
   // 视口 inline style 只有 width/height，不含 transform（transform 由 ref 命令式写，避免重渲染覆盖）
   const vpStyle = rt.viewport().props.style
   assert.deepEqual(Object.keys(vpStyle).sort(), ['height', 'width'])
-  assert.equal(vpStyle.width, 532)
-  assert.equal(vpStyle.height, 292)
+  assert.equal(vpStyle.width, 568, 'r84：K=2 放不下 → 整图撑宽 24+2*258+28=568')
+  assert.equal(vpStyle.height, 384, 'r84：24+(26+174)+28+(26+106)=384')
   // 卡 left/top 仍是列内相对坐标；平移前后不变
   const before = ['r1', 'm1', 'a1'].map((id) => [rt.card(id).props.style.left, rt.card(id).props.style.top])
   // 水平拖动 40px
