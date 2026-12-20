@@ -128,14 +128,14 @@ function scenarioA(): FlowView {
 test('r81→r84 ① 场景 A：同角色 C1/C2 分属不同主父 → 第 2 层两个 qa 容器各自安放，不合并成一块', () => {
   const l = flowLayoutOf(scenarioA(), 296)
   assert.equal(l.width, 568)
-  assert.equal(l.height, 316)
+  assert.equal(l.height, 356)
   assert.deepEqual(
     l.stages.map((s) => [s.key, s.level, s.col, s.x, s.y, s.width, idsOf(s)]),
     [
       ['stage:0:0:frontend', 0, 0, 12, 38, 258, ['A']],
       ['stage:0:1:backend', 0, 1, 298, 38, 258, ['B']],
-      ['stage:1:0:qa', 1, 0, 12, 198, 258, ['C1']],
-      ['stage:1:1:qa', 1, 1, 298, 198, 258, ['C2']],
+      ['stage:1:0:qa', 1, 0, 12, 218, 258, ['C1']],
+      ['stage:1:1:qa', 1, 1, 298, 218, 258, ['C2']],
     ],
   )
   assert.deepEqual(
@@ -143,15 +143,15 @@ test('r81→r84 ① 场景 A：同角色 C1/C2 分属不同主父 → 第 2 层�
     [
       ['A', 21, 79, 240],
       ['B', 307, 79, 240],
-      ['C1', 21, 239, 240],
-      ['C2', 307, 239, 240],
+      ['C1', 21, 259, 240],
+      ['C2', 307, 259, 240],
     ],
   )
   assert.deepEqual(
     l.stageLinks.map((k) => [k.kind, k.fromTask, k.toTask, k.fromStage, k.toStage, k.fromLevel, k.toLevel, k.fromIndex, k.toIndex, k.upstreamDone, k.d]),
     [
-      ['straight', 'A', 'C1', 'stage:0:0:frontend', 'stage:1:0:qa', 0, 1, 0, 2, true, 'M 141 144 L 141 198'],
-      ['straight', 'B', 'C2', 'stage:0:1:backend', 'stage:1:1:qa', 0, 1, 1, 3, true, 'M 427 144 L 427 198'],
+      ['straight', 'A', 'C1', 'stage:0:0:frontend', 'stage:1:0:qa', 0, 1, 0, 2, true, 'M 141 164 L 141 218'],
+      ['straight', 'B', 'C2', 'stage:0:1:backend', 'stage:1:1:qa', 0, 1, 1, 3, true, 'M 427 164 L 427 218'],
     ],
   )
   const w = flowLayoutOf(scenarioA(), 860)
@@ -163,7 +163,7 @@ test('r81→r84 ① 场景 A：同角色 C1/C2 分属不同主父 → 第 2 层�
     ['C1', 21, 386],
     ['C2', 453, 386],
   ])
-  assert.deepEqual(w.stageLinks.map((k) => k.d), ['M 214 144 L 214 198', 'M 646 144 L 646 198'])
+  assert.deepEqual(w.stageLinks.map((k) => k.d), ['M 214 164 L 214 218', 'M 646 164 L 646 218'])
 })
 
 test('r81→r84 ② 场景 B（菱形）：B/C 同角色同主父同层 → 合并成一个角色容器；汇合点 D 只出现一次', () => {
@@ -178,26 +178,26 @@ test('r81→r84 ② 场景 B（菱形）：B/C 同角色同主父同层 → 合�
   )
   const l = flowLayoutOf(flow, 296)
   assert.equal(l.width, 296)
-  assert.equal(l.height, 544)
+  assert.equal(l.height, 624)
   assert.equal(l.stages.length, 3)
   assert.deepEqual(idsOf(l.stages[1]!), ['B', 'C'])
   assert.deepEqual(idsOf(l.stages[2]!), ['D'])
   assert.deepEqual(l.nodes.map((c) => c.node.id), ['A', 'B', 'C', 'D'])
-  assert.deepEqual(l.nodes.map((c) => c.y), [79, 239, 307, 467])
+  assert.deepEqual(l.nodes.map((c) => c.y), [79, 259, 347, 527])
   assert.deepEqual(l.stageLinks.map((k) => [k.kind, k.fromTask, k.toTask, k.edges, k.fromLevel, k.toLevel, k.d]), [
-    ['straight', 'A', 'B', ['A->B', 'A->C'], 0, 1, 'M 148 144 L 148 198'],
-    ['straight', 'B', 'D', ['B->D', 'C->D'], 1, 2, 'M 148 372 L 148 426'],
+    ['straight', 'A', 'B', ['A->B', 'A->C'], 0, 1, 'M 148 164 L 148 218'],
+    ['straight', 'B', 'D', ['B->D', 'C->D'], 1, 2, 'M 148 432 L 148 486'],
   ])
   const w = flowLayoutOf(flow, 860)
-  assert.equal(w.height, 476)
-  assert.deepEqual(w.stages.map((s) => [s.x, s.width, s.y]), [[12, 836, 38], [12, 836, 198], [12, 836, 358]])
+  assert.equal(w.height, 536, '860 宽两列网格 → 同层 B/C 只占一行，三层各 152 高')
+  assert.deepEqual(w.stages.map((s) => [s.x, s.width, s.y]), [[12, 836, 38], [12, 836, 218], [12, 836, 398]])
   assert.deepEqual(w.nodes.map((c) => [c.node.id, c.x, c.width]), [
     ['A', 21, 818],
     ['B', 21, 406],
     ['C', 433, 406],
     ['D', 21, 818],
   ])
-  assert.deepEqual(w.stageLinks.map((k) => k.d), ['M 430 144 L 430 198', 'M 430 304 L 430 358'])
+  assert.deepEqual(w.stageLinks.map((k) => k.d), ['M 430 164 L 430 218', 'M 430 344 L 430 398'])
 })
 
 test('r81→r84 ③ 汇入同一张卡：C 只出现一次；主父 A（同列）直连，B 跨列走 down 走廊', () => {
@@ -215,8 +215,8 @@ test('r81→r84 ③ 汇入同一张卡：C 只出现一次；主父 A（同列�
   assert.deepEqual(
     l.stageLinks.map((k) => [k.key, k.kind, k.fromTask, k.toTask, k.d]),
     [
-      ['stage:0:0:dev->stage:1:0:qa', 'straight', 'A', 'C', 'M 141 144 L 141 198'],
-      ['stage:0:1:pm->stage:1:0:qa', 'down', 'B', 'C', 'M 427 144 V 158 H 141 V 198'],
+      ['stage:0:0:dev->stage:1:0:qa', 'straight', 'A', 'C', 'M 141 164 L 141 218'],
+      ['stage:0:1:pm->stage:1:0:qa', 'down', 'B', 'C', 'M 427 164 V 178 H 141 V 218'],
     ],
   )
 })
@@ -234,7 +234,7 @@ test('r81→r84 ④ 分叉多孩子 + 同父同角色合并：R→A/A2(qa)、R�
   )
   const l = flowLayoutOf(flow, 296)
   assert.equal(l.width, 854)
-  assert.equal(l.height, 384)
+  assert.equal(l.height, 444)
   assert.deepEqual(idsOf(l.stages[1]!), ['A', 'A2'])
   assert.deepEqual(l.stages.map((s) => [s.key, s.col]), [
     ['stage:0:0:dev', 0],
@@ -245,17 +245,17 @@ test('r81→r84 ④ 分叉多孩子 + 同父同角色合并：R→A/A2(qa)、R�
   assert.deepEqual(
     l.stageLinks.map((k) => [k.kind, k.toTask, k.toStage, k.d]),
     [
-      ['straight', 'A', 'stage:1:0:qa', 'M 141 144 L 141 198'],
-      ['down', 'B', 'stage:1:1:pm', 'M 141 144 V 158 H 427 V 198'],
-      ['down', 'C', 'stage:1:2:ops', 'M 141 144 V 158 H 713 V 198'],
+      ['straight', 'A', 'stage:1:0:qa', 'M 141 164 L 141 218'],
+      ['down', 'B', 'stage:1:1:pm', 'M 141 164 V 178 H 427 V 218'],
+      ['down', 'C', 'stage:1:2:ops', 'M 141 164 V 178 H 713 V 218'],
     ],
   )
   assert.deepEqual(l.nodes.map((c) => [c.node.id, c.x, c.y]), [
     ['R', 21, 79],
-    ['A', 21, 239],
-    ['A2', 21, 307],
-    ['B', 307, 239],
-    ['C', 593, 239],
+    ['A', 21, 259],
+    ['A2', 21, 347],
+    ['B', 307, 259],
+    ['C', 593, 259],
   ])
 })
 
@@ -271,19 +271,19 @@ test('r81→r84 ⑤ 顺序链 R→A→B→C（角色 dev/qa/dev/qa）：按层�
   )
   const l = flowLayoutOf(flow, 860)
   assert.equal(l.width, 860)
-  assert.equal(l.height, 636)
+  assert.equal(l.height, 716)
   assert.deepEqual(l.stages.map((s) => [s.key, s.level, s.col, s.y, idsOf(s)]), [
     ['stage:0:0:dev', 0, 0, 38, ['R']],
-    ['stage:1:0:qa', 1, 0, 198, ['A']],
-    ['stage:2:0:dev', 2, 0, 358, ['B']],
-    ['stage:3:0:qa', 3, 0, 518, ['C']],
+    ['stage:1:0:qa', 1, 0, 218, ['A']],
+    ['stage:2:0:dev', 2, 0, 398, ['B']],
+    ['stage:3:0:qa', 3, 0, 578, ['C']],
   ])
   assert.equal(new Set(l.stages.map((s) => s.key)).size, 4)
-  assert.deepEqual(l.nodes.map((c) => [c.node.id, c.y]), [['R', 79], ['A', 239], ['B', 399], ['C', 559]])
+  assert.deepEqual(l.nodes.map((c) => [c.node.id, c.y]), [['R', 79], ['A', 259], ['B', 439], ['C', 619]])
   assert.deepEqual(l.stageLinks.map((k) => [k.kind, k.fromTask, k.toTask, k.fromLevel, k.toLevel, k.d]), [
-    ['straight', 'R', 'A', 0, 1, 'M 430 144 L 430 198'],
-    ['straight', 'A', 'B', 1, 2, 'M 430 304 L 430 358'],
-    ['straight', 'B', 'C', 2, 3, 'M 430 464 L 430 518'],
+    ['straight', 'R', 'A', 0, 1, 'M 430 164 L 430 218'],
+    ['straight', 'A', 'B', 1, 2, 'M 430 344 L 430 398'],
+    ['straight', 'B', 'C', 2, 3, 'M 430 524 L 430 578'],
   ])
 })
 
@@ -310,11 +310,12 @@ test('r81→r84 ⑥ 孤立节点 / 环 / 自环 / 悬空边 / 重复边：每任
   const yz = l.stageLinks.filter((k) => k.fromTask === 'Y' && k.toTask === 'Z')
   assert.equal(yz.length, 1)
   assert.deepEqual(yz[0]!.edges, ['Y->Z'])
-  // 环双向各一条 same 连线，容器内各自一张卡，不死循环
-  assert.deepEqual(l.stageLinks.filter((k) => k.fromTask === 'P' || k.fromTask === 'Q').map((k) => [k.kind, k.fromTask, k.toTask]), [
-    ['same', 'P', 'Q'],
-    ['same', 'Q', 'P'],
-  ])
+  // r86：同层环（P↔Q 同层）不画线，容器内各自一张卡、依赖仍计入卡片 upstream，不死循环
+  assert.deepEqual(l.stageLinks.filter((k) => k.fromTask === 'P' || k.fromTask === 'Q'), [])
+  const ring = new Map(l.nodes.map((c) => [c.node.id, c]))
+  assert.deepEqual(ring.get('P')!.upstream, ['Q'])
+  assert.deepEqual(ring.get('Q')!.upstream, ['P'])
+  assert.ok(l.nodes.every((c) => c.upstream.every((id) => typeof id === 'string')))
   assert.deepEqual(flowLayoutOf(flow, 296), l, '重复调用结果一致')
 })
 
@@ -337,7 +338,7 @@ test('r81→r84 ⑧ 缺角色兜底：roleId/roleName 都空 → FLOW_ROLE_FALLB
     [`stage:0:0:${FLOW_ROLE_FALLBACK}`, FLOW_ROLE_FALLBACK, ['f1', 'f2']],
     ['stage:0:1:x', 'x', ['f3']],
   ])
-  assert.equal(l.height, 224)
+  assert.equal(l.height, 264)
 })
 
 test('r81→r84 ⑨ 并列根 3 角色：x 递增、序号 0/1/2、单层；无时间/部分无时间按层+角色+计划序稳定', () => {
@@ -370,9 +371,9 @@ test('r81→r84 ⑨ 并列根 3 角色：x 递增、序号 0/1/2、单层；无�
   ])
   assert.deepEqual(l.nodes.map((c) => [c.node.id, c.x, c.y]), [
     ['p2', 21, 79],
-    ['p5', 21, 147],
+    ['p5', 21, 167],
     ['p3', 309, 79],
-    ['p1', 309, 147],
+    ['p1', 309, 167],
     ['p4', 597, 79],
   ])
   assert.equal(l.nodes.some((c) => !Number.isFinite(c.x) || !Number.isFinite(c.y)), false)
@@ -461,10 +462,10 @@ test('r81→r84 ⑫ 宽度与几何公式：K 容器最小宽 = 24+K×258+(K−1
   assert.equal(two.stages[0]!.width, 272)
   assert.equal(two.nodes[0]!.width, 272 - 18)
   assert.equal(two.nodes[0]!.width >= FLOW_CARD_MIN_WIDTH, true)
-  assert.equal(two.height, 224)
+  assert.equal(two.height, 264)
 })
 
-test('r81→r84 ⑬ 连线几何：同列直连 / 跨列 down（14px 走廊）/ 多级 span（三段折线）', () => {
+test('r81→r86 ⑬ 连线几何：同列直连 / 跨列 down（14px 走廊）/ 跨层不画线', () => {
   const flow = flowOf(
     [
       timed('R', 'pm', '产品', 0, 5),
@@ -479,21 +480,20 @@ test('r81→r84 ⑬ 连线几何：同列直连 / 跨列 down（14px 走廊）/ 
   assert.deepEqual(
     l.stageLinks.map((k) => [k.kind, k.fromTask, k.toTask, k.fromTask + '->' + k.toTask, k.fromLevel, k.toLevel, k.fromCol, k.toCol, k.d]),
     [
-      ['straight', 'R', 'A', 'R->A', 0, 1, 0, 0, 'M 141 144 L 141 198'],
-      ['down', 'R', 'B', 'R->B', 0, 1, 0, 1, 'M 141 144 V 158 H 427 V 198'],
-      ['straight', 'A', 'C1', 'A->C1', 1, 2, 0, 0, 'M 141 304 L 141 358'],
-      ['straight', 'B', 'C2', 'B->C2', 1, 2, 1, 1, 'M 427 304 L 427 358'],
-      ['span', 'R', 'C1', 'R->C1', 0, 2, 0, 0, 'M 141 144 V 158 H 284 V 318 H 141 V 358'],
+      ['straight', 'R', 'A', 'R->A', 0, 1, 0, 0, 'M 141 164 L 141 218'],
+      ['down', 'R', 'B', 'R->B', 0, 1, 0, 1, 'M 141 164 V 178 H 427 V 218'],
+      ['straight', 'A', 'C1', 'A->C1', 1, 2, 0, 0, 'M 141 344 L 141 398'],
+      ['straight', 'B', 'C2', 'B->C2', 1, 2, 1, 1, 'M 427 344 L 427 398'],
     ],
   )
-  assert.deepEqual(l.stageLinks.map((k) => k.edges), [['R->A'], ['R->B'], ['A->C1'], ['B->C2'], ['R->C1']])
+  assert.deepEqual(l.stageLinks.map((k) => k.edges), [['R->A'], ['R->B'], ['A->C1'], ['B->C2']], 'r86：跨两层 R→C1 不产出 path，但仍在 C1.upstream')
+  assert.deepEqual(l.nodes.find((c) => c.node.id === 'C1')!.upstream, ['A', 'R'])
   const w = flowLayoutOf(flow, 860)
   assert.deepEqual(w.stageLinks.map((k) => [k.kind, k.d]), [
-    ['straight', 'M 214 144 L 214 198'],
-    ['down', 'M 214 144 V 158 H 646 V 198'],
-    ['straight', 'M 214 304 L 214 358'],
-    ['straight', 'M 646 304 L 646 358'],
-    ['span', 'M 214 144 V 158 H 430 V 318 H 214 V 358'],
+    ['straight', 'M 214 164 L 214 218'],
+    ['down', 'M 214 164 V 178 H 646 V 218'],
+    ['straight', 'M 214 344 L 214 398'],
+    ['straight', 'M 646 344 L 646 398'],
   ])
 })
 
@@ -644,10 +644,10 @@ test('r81→r84 ⑮ 渲染场景 A @296：层/容器 head aria、节点角色名
   const canvas = nodes.find((n) => n.props['data-flow-canvas'] !== undefined)!
   assert.equal(
     canvas.props[ARIA],
-    '依赖流程图，共 2 层（依赖层级）、4 个角色容器、4 个任务；每层自上而下，同一层内角色容器从左到右；实线箭头表示上游已完成，虚线表示上游未完成',
+    '依赖流程图，共 2 层（依赖层级）、4 个角色容器、4 个任务；每层自上而下，同一层内角色容器从左到右；箭头只连相邻层，跨层与同层依赖写在卡片「依赖 …」里；实线箭头表示上游已完成，虚线表示上游未完成',
   )
   const legend = withHook(nodes, 'data-flow-legend')[0]!
-  assert.equal(text(legend), '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；实线 = 上游已完成；虚线 = 上游未完成')
+  assert.equal(text(legend), '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」；实线 = 上游已完成；虚线 = 上游未完成')
   const all = JSON.stringify(nodes.map((n) => n.props))
   for (const legacy of ['waveBlocks', 'waveLayout', 'data-flow-wave-layout', 'data-flow-lane-index', '上一波次', '链路', '并行链路']) {
     assert.equal(all.includes(legacy), false, `渲染不得残留 ${legacy}`)

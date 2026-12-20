@@ -201,7 +201,7 @@ test('r75→r84 ⑥：单容器几何——宽度分档（<282 撑到最小容�
     assert.equal(st.width, colW, `W=${W} 容器宽`)
     assert.equal(st.x, 12)
     assert.equal(st.y, 12 + FLOW_TIER_LEAD)
-    assert.equal(st.height, 106, '2+32+8+56+8 = 106')
+    assert.equal(st.height, 126, '2+32+8+76+8 = 126')
     assert.equal(st.headWidth, colW)
     assert.equal(st.headHeight, FLOW_STAGE_HEAD_HEIGHT)
     assert.equal(st.cols, 1)
@@ -212,8 +212,8 @@ test('r75→r84 ⑥：单容器几何——宽度分档（<282 撑到最小容�
     assert.equal(card.y, st.y + FLOW_STAGE_HEAD_HEIGHT + 9)
     assert.equal(l.levels[0]!.y, FLOW_PADDING)
     assert.equal(l.levels[0]!.height, FLOW_TIER_LEAD + st.height)
-    assert.equal(l.height, 24 + FLOW_TIER_LEAD + 106)
-    assert.equal(l.height, 156 - 12 + 12)
+    assert.equal(l.height, 24 + FLOW_TIER_LEAD + 126)
+    assert.equal(l.height, 176 - 12 + 12)
   }
   // 高度常量自洽：层头 20 + 间距 6 才构成 26 的层前导；卡片行距常量陈旧时这里会红。
   assert.equal(FLOW_LEVEL_HEAD_HEIGHT + FLOW_LEVEL_HEAD_GAP, FLOW_TIER_LEAD)
@@ -234,17 +234,17 @@ test('r75→r84 ⑦：窄屏算例（W=296）——三容器按列横排、整�
   assert.equal(l.width, 24 + K * FLOW_CONTAINER_MIN_WIDTH + (K - 1) * FLOW_COL_GAP)
   assert.equal(l.width, 854)
   assert.deepEqual(l.stages.map((s) => s.x), [12, 298, 584])
-  assert.deepEqual(l.stages.map((s) => s.height), [174, 106, 242])
+  assert.deepEqual(l.stages.map((s) => s.height), [214, 126, 302])
   assert.deepEqual(l.stages.map((s) => s.rows), [2, 1, 3])
   assert.deepEqual(l.stages.map((s) => s.x + s.width), [270, 556, 842])
-  assert.equal(l.height, 24 + FLOW_TIER_LEAD + 242)
-  assert.equal(l.height, 292)
-  // 卡片在各自容器内：左内边距 9、行步长 68、宽 = 258 - 18。
+  assert.equal(l.height, 24 + FLOW_TIER_LEAD + 302)
+  assert.equal(l.height, 352)
+  // 卡片在各自容器内：左内边距 9、行步长 88、宽 = 258 - 18。
   for (const card of l.nodes) {
     const st = l.stages[card.stageIndex]!
     assert.equal(card.width, 240)
     assert.equal(card.x, st.x + 9)
-    assert.equal(card.y, st.y + 41 + card.row * 68)
+    assert.equal(card.y, st.y + 41 + card.row * 88)
     assert.ok(card.y + card.height <= st.y + st.height - FLOW_STAGE_PAD_BOTTOM + 1, `${card.node.id} 不越容器底`)
   }
   // 五个角色：整图等宽并列，x = 12 + 286j。
@@ -265,7 +265,7 @@ test('r75→r84 ⑧：宽面板容器内两列网格（colW ≥ 504 且 N ≥ 2�
   assert.equal(sw.width, 736)
   assert.equal(sw.cols, 2)
   assert.equal(sw.rows, 3)
-  assert.equal(sw.height, 38 + 3 * 68)
+  assert.equal(sw.height, 38 + 3 * 88)
   const innerW = 736 - 2 - 16
   const cardW = (innerW - 6) / 2
   assert.equal(cardW, 356)
@@ -274,9 +274,9 @@ test('r75→r84 ⑧：宽面板容器内两列网格（colW ≥ 504 且 N ≥ 2�
     [
       [0, 0, 9, 41],
       [0, 1, 9 + cardW + 6, 41],
-      [1, 0, 9, 41 + 68],
-      [1, 1, 9 + cardW + 6, 41 + 68],
-      [2, 0, 9, 41 + 136],
+      [1, 0, 9, 41 + 88],
+      [1, 1, 9 + cardW + 6, 41 + 88],
+      [2, 0, 9, 41 + 176],
     ],
   )
   for (const c of wide.nodes) {
@@ -344,7 +344,7 @@ test('r75→r84 ⑨：容器级箭头——同一上游容器的多条依赖合�
   assert.equal(cyc.stageLinks.length, 0, '起止同一容器的边不画线')
 })
 
-test('r75→r84 ⑨b：双源→单容器、单源→多容器（分叉）各一条；跨层连线走 span、错列走 down', () => {
+test('r75→r86 ⑨b：双源→单容器、单源→多容器（分叉）各一条；跨层不画线、错列走 down', () => {
   // 菱形：A(dev) → B(qa), C(pm)；B(dev?) → D(dev)；C → D（汇合到两个上游容器）
   const diamond = flowLayoutOf(
     flowOf(
@@ -371,7 +371,7 @@ test('r75→r84 ⑨b：双源→单容器、单源→多容器（分叉）各一
   )
   for (const link of diamond.stageLinks) assert.equal(link.upstreamDone, true)
 
-  // 三跳链 + 旁路 A→C：A、B、C 三层，A→C 是跨层 span（r84 新覆盖，旧 r82 无此洞）。
+  // 三跳链 + 旁路 A→C：A、B、C 三层；r86 起跨层 A→C 不画线，只计入 C 的依赖标签。
   const span = flowLayoutOf(
     flowOf(
       [
@@ -385,15 +385,15 @@ test('r75→r84 ⑨b：双源→单容器、单源→多容器（分叉）各一
   )
   assert.deepEqual(span.stages.map((s) => s.level), [0, 1, 2])
   const cross = span.stageLinks.find((x) => x.fromLevel === 0 && x.toLevel === 2)
-  assert.ok(cross, '跨两层必须有一条 span 容器级箭头')
-  assert.equal(cross!.kind, 'span')
-  assert.equal(cross!.fromTask, 'a')
-  assert.equal(cross!.toTask, 'c')
-  assert.match(cross!.d, /^M [\d.]+ [\d.]+ V [\d.]+ H [\d.]+ V [\d.]+ H [\d.]+ V [\d.]+$/)
-  assert.equal(span.stageLinks.length, 3)
+  assert.equal(cross, undefined, 'r86：跨两层不再画 span 箭头')
+  assert.equal(span.stageLinks.length, 2, '只保留 a→b、b→c 两条相邻层箭头')
+  assert.ok(span.stageLinks.every((x) => x.toLevel === x.fromLevel + 1))
+  assert.deepEqual(span.stageLinks.map((x) => x.kind), ['straight', 'straight'], '三跳链每层容器都在 col0，同列直下')
+  assert.deepEqual(cardOf(span, 'c').upstream, ['b', 'a'], '跨层 A→C 仍在依赖标签（原序）')
+  assert.equal(cardOf(span, 'c').dependencyText, '依赖 b、a')
 })
 
-test('r75→r84 ⑩：卡片上游口径——upstream 记全部入边（原顺序、不合并、悬空/自环忽略），pending 数未完成边', () => {
+test('r75→r86 ⑩：卡片上游口径——upstream 记全部有效上游（原顺序、按 id 去重、悬空/自环忽略），pending 数唯一未完成上游', () => {
   const l = flowLayoutOf(
     flowOf(
       [
@@ -406,7 +406,7 @@ test('r75→r84 ⑩：卡片上游口径——upstream 记全部入边（原顺�
     600,
   )
   const c = cardOf(l, 'c')
-  assert.deepEqual(c.upstream, ['a', 'b', 'a'], '自环/悬空忽略，重复不合并')
+  assert.deepEqual(c.upstream, ['a', 'b'], '自环/悬空忽略，重复 (a→c) 按 id 去重保留首现')
   assert.equal(c.upstreamPending, 2)
   assert.equal(cardOf(l, 'a').upstream.length, 0)
   assert.equal(cardOf(l, 'a').upstreamPending, 0)
@@ -492,7 +492,7 @@ test('r75→r84 ⑭：布局常量自洽（r82 的 240 列宽被 258 容器宽�
   assert.equal(FLOW_COL_GAP, 28)
   assert.equal(FLOW_TIER_GAP, 28)
   assert.equal(FLOW_CARD_ROW_GAP, 12)
-  assert.equal(FLOW_CARD_ROW_STEP, 68)
+  assert.equal(FLOW_CARD_ROW_STEP, 88)
   assert.equal(FLOW_STAGE_PAD_BOTTOM, 8)
   assert.equal(FLOW_MIN_WIDTH + 2 * 9, FLOW_CONTAINER_MIN_WIDTH, '240 卡 + 两侧 9（边框 1 + 内边距 8）= 258')
   assert.equal(2 * 9 + 2 * 240 + 6, FLOW_CONTAINER_TWO_COL_MIN, '两列 240 卡 + 间隙 6 + 内边距 18 = 504')

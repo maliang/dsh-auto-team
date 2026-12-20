@@ -1,5 +1,5 @@
 /**
- * r84 流程图测试共用夹具（只服务测试；纯类型 + 构造 helper）。
+ * r84 流程图测试共用夹具（只服务测试；纯类型 + 构造 helper；r86 起按相邻层 straight/down 契约复用）。
  * 依赖层级 + 层内角色容器契约下，旧 flow 测试统一用这里的 nodeOf/flowOf 造 FlowView。
  */
 import type { FlowEdgeView, FlowNodeView, FlowView, TaskStatus } from '../src/shared/types.ts'

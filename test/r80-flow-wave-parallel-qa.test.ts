@@ -112,15 +112,15 @@ function diamondFlow(): FlowView {
 
 /* ───────────────────────────── 几何 ───────────────────────────── */
 
-test('QA01 三个同层容器 @860：x=[12,300,588]、宽 260 均分、y=38、总高 156', () => {
+test('QA01 三个同层容器 @860：x=[12,300,588]、宽 260 均分、y=38、总高 176', () => {
   const layout = flowLayoutOf(kContainers(3), 860)
   assert.equal(layout.width, 860)
-  assert.equal(layout.height, 156)
+  assert.equal(layout.height, 176)
   assert.deepEqual(layout.stages.map((s) => s.key), ['stage:0:0:r0', 'stage:0:1:r1', 'stage:0:2:r2'])
   assert.deepEqual(layout.stages.map((s) => s.x), [12, 300, 588])
   assert.deepEqual(layout.stages.map((s) => s.width), [260, 260, 260])
   assert.deepEqual(layout.stages.map((s) => s.y), [38, 38, 38])
-  assert.deepEqual(layout.stages.map((s) => s.height), [106, 106, 106])
+  assert.deepEqual(layout.stages.map((s) => s.height), [126, 126, 126])
   assert.deepEqual(layout.nodes.map((c) => [c.node.id, c.x, c.y, c.width]), [
     ['q0', 21, 79, 242],
     ['q1', 309, 79, 242],
@@ -163,7 +163,7 @@ test('QA03 容器宽阈值：K=2/3/4/5 临界 568/854/1140/1426；临界下方�
     assert.equal(atMin.width, min)
     assert.deepEqual(atMin.stages.map((s) => s.width), Array(k).fill(258))
     assert.deepEqual(atMin.stages.map((s) => s.x), Array.from({ length: k }, (_, j) => 12 + j * 286))
-    assert.equal(atMin.height, 156)
+    assert.equal(atMin.height, 176)
     const wider = flowLayoutOf(kContainers(k), min + 200)
     assert.equal(wider.width, min + 200)
     assert.ok(wider.stages[0]!.width > 258)
@@ -197,11 +197,11 @@ test('QA05 容器内网格：宽不足单列、≥504 两列；任意宽度卡�
     )
   const expect: Array<[number, number, number, number, number, number, number, number]> = [
     // w, cols, rows, stageW, cardW, stageH, layoutH, layoutW
-    [240, 1, 2, 258, 240, 174, 224, 282],
-    [296, 1, 2, 272, 254, 174, 224, 296],
-    [509, 1, 2, 485, 467, 174, 224, 509],
-    [510, 1, 2, 486, 468, 174, 224, 510],
-    [760, 2, 1, 736, 356, 106, 156, 760],
+    [240, 1, 2, 258, 240, 214, 264, 282],
+    [296, 1, 2, 272, 254, 214, 264, 296],
+    [509, 1, 2, 485, 467, 214, 264, 509],
+    [510, 1, 2, 486, 468, 214, 264, 510],
+    [760, 2, 1, 736, 356, 126, 176, 760],
   ]
   for (const [w, cols, rows, stageW, cardW, stageH, layoutH, layoutW] of expect) {
     const l = single(2, w)
@@ -228,7 +228,7 @@ test('QA05 容器内网格：宽不足单列、≥504 两列；任意宽度卡�
   ])
 })
 
-test('QA06 容器高按各自卡数：3 卡高 242、1 卡高 106 → 总高 292；3 层单卡链 → 总高 476、层 y=12/172/332', () => {
+test('QA06 容器高按各自卡数：3 卡高 302、1 卡高 126 → 总高 352；3 层单卡链 → 总高 536、层 y=12/192/372', () => {
   const flow = flowOf([
     task('a0', 'r0', 0, 1),
     task('a1', 'r0', 1, 2),
@@ -237,9 +237,9 @@ test('QA06 容器高按各自卡数：3 卡高 242、1 卡高 106 → 总高 292
   ])
   const l = flowLayoutOf(flow, 296)
   assert.equal(l.width, 568)
-  assert.equal(l.height, 292, '12 + 26 + max(242,106) + 12')
-  assert.deepEqual(l.stages.map((s) => s.height), [242, 106])
-  assert.deepEqual(l.levels.map((lv) => lv.height), [26 + 242])
+  assert.equal(l.height, 352, '12 + 26 + max(302,126) + 12')
+  assert.deepEqual(l.stages.map((s) => s.height), [302, 126])
+  assert.deepEqual(l.levels.map((lv) => lv.height), [26 + 302])
   const chain = flowLayoutOf(
     flowOf(
       [task('c0', 'r0', 0, 1), task('c1', 'r1', 10, 11), task('c2', 'r2', 20, 21)],
@@ -247,13 +247,13 @@ test('QA06 容器高按各自卡数：3 卡高 242、1 卡高 106 → 总高 292
     ),
     296,
   )
-  assert.equal(chain.height, 476)
+  assert.equal(chain.height, 536)
   assert.deepEqual(chain.levels.map((lv) => [lv.key, lv.y, lv.height, lv.containerCount]), [
-    ['tier:0', 12, 132, 1],
-    ['tier:1', 172, 132, 1],
-    ['tier:2', 332, 132, 1],
+    ['tier:0', 12, 152, 1],
+    ['tier:1', 192, 152, 1],
+    ['tier:2', 372, 152, 1],
   ])
-  assert.deepEqual(chain.stages.map((s) => s.y), [38, 198, 358])
+  assert.deepEqual(chain.stages.map((s) => s.y), [38, 218, 398])
 })
 
 test('QA07 根容器分叉两个角色容器：连线 straight/down、跨列走 28 间隙中线；W=860 与 W=296 两套几何', () => {
@@ -263,14 +263,14 @@ test('QA07 根容器分叉两个角色容器：连线 straight/down、跨列走 
   )
   const l860 = flowLayoutOf(flow, 860)
   assert.deepEqual(l860.stages.map((s) => s.key), ['stage:0:0:r0', 'stage:1:0:r1', 'stage:1:1:r2'])
-  assert.deepEqual(l860.stages.map((s) => [s.x, s.y, s.width]), [[12, 38, 404], [12, 198, 404], [444, 198, 404]])
+  assert.deepEqual(l860.stages.map((s) => [s.x, s.y, s.width]), [[12, 38, 404], [12, 218, 404], [444, 218, 404]])
   assert.deepEqual(l860.stageLinks.map((l) => [l.kind, l.fromTask, l.toTask, l.edges, l.d]), [
-    ['straight', 'root', 'x1', ['root->x1'], 'M 214 144 L 214 198'],
-    ['down', 'root', 'x2', ['root->x2'], 'M 214 144 V 158 H 646 V 198'],
+    ['straight', 'root', 'x1', ['root->x1'], 'M 214 164 L 214 218'],
+    ['down', 'root', 'x2', ['root->x2'], 'M 214 164 V 178 H 646 V 218'],
   ] as unknown as typeof l860.stageLinks.map extends never ? never : never)
   const l296 = flowLayoutOf(flow, 296)
   assert.equal(l296.width, 568)
-  assert.deepEqual(l296.stageLinks.map((l) => l.d), ['M 141 144 L 141 198', 'M 141 144 V 158 H 427 V 198'])
+  assert.deepEqual(l296.stageLinks.map((l) => l.d), ['M 141 164 L 141 218', 'M 141 164 V 178 H 427 V 218'])
   assert.deepEqual(l296.stageLinks.map((l) => [l.fromLevel, l.toLevel, l.fromCol, l.toCol]), [[0, 1, 0, 0], [0, 1, 0, 1]])
 })
 
@@ -334,11 +334,11 @@ test('QA09 同角色同层多卡合并一个容器：按时间/计划序；无�
 test('QA10 diamond 汇合：同角色 B/C 合并为一个容器、D 只在角色容器出现一次；容器级连线 2 条', () => {
   const l = flowLayoutOf(diamondFlow(), 860)
   assert.equal(l.width, 860)
-  assert.equal(l.height, 476)
+  assert.equal(l.height, 536)
   assert.deepEqual(l.stages.map((s) => [s.key, s.level, s.col, s.x, s.y, s.width]), [
     ['stage:0:0:r0', 0, 0, 12, 38, 836],
-    ['stage:1:0:r1', 1, 0, 12, 198, 836],
-    ['stage:2:0:r2', 2, 0, 12, 358, 836],
+    ['stage:1:0:r1', 1, 0, 12, 218, 836],
+    ['stage:2:0:r2', 2, 0, 12, 398, 836],
   ])
   assert.deepEqual(l.stages.map((s) => s.count), [1, 2, 1])
   assert.deepEqual(l.stages[1]!.nodes.map((c) => [c.node.id, c.row, c.col, c.x, c.width]), [
@@ -347,8 +347,8 @@ test('QA10 diamond 汇合：同角色 B/C 合并为一个容器、D 只在角色
   ])
   assert.deepEqual(l.nodes.map((c) => c.node.id), ['A', 'B', 'C', 'D'])
   assert.deepEqual(l.stageLinks.map((k) => [k.key, k.kind, k.upstreamDone, k.d]), [
-    ['stage:0:0:r0->stage:1:0:r1', 'straight', true, 'M 430 144 L 430 198'],
-    ['stage:1:0:r1->stage:2:0:r2', 'straight', false, 'M 430 304 L 430 358'],
+    ['stage:0:0:r0->stage:1:0:r1', 'straight', true, 'M 430 164 L 430 218'],
+    ['stage:1:0:r1->stage:2:0:r2', 'straight', false, 'M 430 344 L 430 398'],
   ])
   assert.deepEqual(l.stageLinks.map((k) => [k.fromTask, k.toTask, k.edges]), [
     ['A', 'B', ['A->B', 'A->C']],
@@ -389,7 +389,7 @@ test('QA12 100 个角色容器：宽度 28596、x 等差 286、key 唯一、序�
   const l = flowLayoutOf(kContainers(100), 1000)
   assert.equal(l.stages.length, 100)
   assert.equal(l.width, 28596, '24 + 100*258 + 99*28')
-  assert.equal(l.height, 156)
+  assert.equal(l.height, 176)
   assert.equal(l.stages[0]!.x, 12)
   assert.equal(l.stages[1]!.x, 298)
   assert.equal(l.stages[99]!.x, 28326)
@@ -419,9 +419,9 @@ test('QA13 无时间多角色：无 edges 按角色归容器，列序 = 任务�
   assert.deepEqual(l.stages.map((s) => s.key), ['stage:0:0:r0', 'stage:0:1:r1', 'stage:0:2:r2'])
   assert.deepEqual(l.nodes.map((c) => [c.node.id, c.stageKey, c.x, c.y]), [
     ['p2', 'stage:0:0:r0', 21, 79],
-    ['p5', 'stage:0:0:r0', 21, 147],
+    ['p5', 'stage:0:0:r0', 21, 167],
     ['p3', 'stage:0:1:r1', 309, 79],
-    ['p1', 'stage:0:1:r1', 309, 147],
+    ['p1', 'stage:0:1:r1', 309, 167],
     ['p4', 'stage:0:2:r2', 597, 79],
   ])
 })
@@ -449,7 +449,7 @@ test('QA14 纯函数：深冻结入参不改、两次调用 deepEqual、非法�
     levels: [],
   })
   const one = flowLayoutOf(kContainers(1), 296)
-  assert.deepEqual([one.width, one.height, one.stages[0]!.x, one.stages[0]!.y, one.nodes[0]!.width], [296, 156, 12, 38, 254])
+  assert.deepEqual([one.width, one.height, one.stages[0]!.x, one.stages[0]!.y, one.nodes[0]!.width], [296, 176, 12, 38, 254])
 })
 
 /* ───────────────────────────── 渲染 / 样式 ───────────────────────────── */
@@ -551,12 +551,12 @@ test('QA15 渲染 diamond：容器头 aria + 计数徽标 ×2 + 图例四段 + �
   const legend = withHook(nodes, 'data-flow-legend')[0]!
   assert.equal(
     legend.props.title,
-    '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；实线 = 上游已完成；虚线 = 上游未完成',
+    '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」；实线 = 上游已完成；虚线 = 上游未完成',
   )
   const canvas = nodes.find((n) => n.props['data-flow-canvas'] !== undefined)!
   assert.equal(
     canvas.props[ARIA],
-    '依赖流程图，共 3 层（依赖层级）、3 个角色容器、4 个任务；每层自上而下，同一层内角色容器从左到右；实线箭头表示上游已完成，虚线表示上游未完成',
+    '依赖流程图，共 3 层（依赖层级）、3 个角色容器、4 个任务；每层自上而下，同一层内角色容器从左到右；箭头只连相邻层，跨层与同层依赖写在卡片「依赖 …」里；实线箭头表示上游已完成，虚线表示上游未完成',
   )
   const roles = withHook(nodes, 'data-flow-node-role').map(text)
   assert.ok(roles.some((t) => t.includes('角色0')))

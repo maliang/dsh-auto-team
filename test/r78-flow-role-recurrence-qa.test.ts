@@ -104,14 +104,14 @@ test('r78 QA 多角色并行：接口/页面/验收 无 edges 各一容器；W=8
   near(layout.stages[2]!.x, 588, 'x2')
   for (const s of layout.stages) {
     near(s.width, 260, '容器宽')
-    near(s.height, 106, '容器高')
+    near(s.height, 126, '容器高')
     near(s.y, 38, '容器 y')
   }
-  near(layout.height, 156, '画布高')
+  near(layout.height, 176, '画布高')
   for (const stage of layout.stages) {
     const c = stage.nodes[0]!
     near(c.width, 242, '卡宽')
-    near(c.height, 56, '卡高')
+    near(c.height, 76, '卡高')
     near(c.x, stage.x + 9, '卡 x 偏移')
     near(c.y, stage.y + 41, '卡 y 偏移')
   }
@@ -260,34 +260,34 @@ test('r78 QA 容器骨架（r84）：510/760/240 的 cols/rows/cardW/row/col/高
 
   const w510 = flowLayoutOf(flowOfX(nodes), 510)
   assert.equal(w510.width, 510)
-  // C=486 < 504 → 单列；colW=486，cardW=486-18=468，rows=3，H=38+68*3=242，画布=24+26+242。
+  // C=486 < 504 → 单列；colW=486，cardW=486-18=468，rows=3，H=38+88*3=302，画布=24+26+302。
   assert.equal(w510.stages.length, 1)
   assert.equal(w510.stages[0]!.cols, 1)
   assert.equal(w510.stages[0]!.rows, 3)
   assert.equal(w510.stages[0]!.width, 486)
-  near(w510.stages[0]!.height, 242, '510 容器高')
-  near(w510.height, 292, '510 画布高')
+  near(w510.stages[0]!.height, 302, '510 容器高')
+  near(w510.height, 352, '510 画布高')
   const c510 = w510.stages[0]!.nodes
   assert.deepEqual(c510.map((c) => [c.row, c.col]), [[0, 0], [1, 0], [2, 0]])
   for (const c of c510) {
     near(c.width, 468, '510 卡宽')
-    near(c.height, 56, '卡高')
+    near(c.height, 76, '卡高')
   }
   near(c510[1]!.x, w510.stages[0]!.x + 9, '510 卡 x')
-  near(c510[1]!.y, w510.stages[0]!.y + 41 + 68, '510 第二行 y')
+  near(c510[1]!.y, w510.stages[0]!.y + 41 + 88, '510 第二行 y')
 
   const w760 = flowLayoutOf(flowOfX(nodes), 760)
-  // C=736 ≥ 504 → 两列；colW=736，cardW=(736-18-6)/2=356，rows=2，H=2+32+8+2*56+12+8=174。
+  // C=736 ≥ 504 → 两列；colW=736，cardW=(736-18-6)/2=356，rows=2，H=2+32+8+2*76+12+8=214。
   assert.equal(w760.stages[0]!.cols, 2)
   assert.equal(w760.stages[0]!.rows, 2)
   assert.equal(w760.stages[0]!.width, 736)
-  near(w760.stages[0]!.height, 174, '760 容器高')
-  near(w760.height, 224, '760 画布高')
+  near(w760.stages[0]!.height, 214, '760 容器高')
+  near(w760.height, 264, '760 画布高')
   const c760 = w760.stages[0]!.nodes
   assert.deepEqual(c760.map((c) => [c.row, c.col]), [[0, 0], [0, 1], [1, 0]])
   near(c760[0]!.x, w760.stages[0]!.x + 9, '760 卡 0 x')
   near(c760[1]!.x, w760.stages[0]!.x + 9 + 362, '760 卡 1 x')
-  near(c760[2]!.y, w760.stages[0]!.y + 41 + 68, '760 第二行 y')
+  near(c760[2]!.y, w760.stages[0]!.y + 41 + 88, '760 第二行 y')
   for (const c of c760) near(c.width, 356, '760 卡宽')
 
   const w240 = flowLayoutOf(flowOfX(nodes), 240)
@@ -297,8 +297,8 @@ test('r78 QA 容器骨架（r84）：510/760/240 的 cols/rows/cardW/row/col/高
   assert.equal(w240.stages[0]!.rows, 3)
   assert.equal(w240.stages[0]!.width, 258)
   for (const c of w240.stages[0]!.nodes) near(c.width, 240, '240 卡宽')
-  near(w240.stages[0]!.height, 242, '240 容器高')
-  near(w240.height, 292, '240 画布高')
+  near(w240.stages[0]!.height, 302, '240 容器高')
+  near(w240.height, 352, '240 画布高')
   assertAllCardsInside(w240)
 })
 
@@ -328,7 +328,7 @@ test('r78 QA 连线 upstreamDone 取贡献边而非源/目标容器 allDone：�
   assert.equal(mixed.stageLinks[0]!.upstreamDone, false)
 })
 
-test('r78 QA 依赖边决定层级与容器（r84）；卡片 upstream/upstreamPending 保序计数，时间不影响层级', () => {
+test('r78 QA 依赖边决定层级与容器（r86）；卡片 upstream/upstreamPending 保序去重计数，时间不影响层级', () => {
   const layout = flowLayoutOf(
     flowOfX(
       [q('a', 'api', 0, 10), q('b', 'api', 20, 30), q('c', 'qa', 5, 15), q('d', 'api', 0, 5)],
@@ -347,11 +347,11 @@ test('r78 QA 依赖边决定层级与容器（r84）；卡片 upstream/upstreamP
   assert.deepEqual(cardAt(layout, 'b').upstream, ['a'])
   assert.deepEqual(cardAt(layout, 'c').upstream, ['a', 'b'])
   assert.equal(cardAt(layout, 'c').upstreamPending, 0)
-  // 容器级连线按「容器对」合并：a→b (0→1)、a→c (0→2)、b→c (1→2) 各一条，共 3 条；
-  // 同对多条边（如同层同角色的另一条边）折叠为一条，不重复画线。
-  assert.equal(layout.stageLinks.length, 3)
-  assert.deepEqual(layout.stageLinks.map((l) => l.kind), ['straight', 'span', 'straight'])
-  assert.deepEqual(layout.stageLinks.map((l) => [l.fromLevel, l.toLevel]), [[0, 1], [0, 2], [1, 2]])
+  // r86：容器级连线只画相邻层。a→b (0→1)、b→c (1→2) 各一条，共 2 条；跨层 a→c (0→2) 不画线但仍计入 c 的依赖标签。
+  assert.equal(layout.stageLinks.length, 2)
+  assert.deepEqual(layout.stageLinks.map((l) => l.kind), ['straight', 'straight'])
+  assert.deepEqual(layout.stageLinks.map((l) => [l.fromLevel, l.toLevel]), [[0, 1], [1, 2]])
+  assert.equal(layout.stageLinks.some((l) => l.toLevel !== l.fromLevel + 1), false, '跨层/同层无 path')
   // pending 上游计入 upstreamPending。
   const pendingFlow = flowLayoutOf(
     flowOfX([q('p', 'api', 0, 5, 'pending'), q('t', 'qa', 5, 10, 'done')], [ed('p', 't', false)]),

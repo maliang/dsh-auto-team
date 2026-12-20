@@ -271,7 +271,7 @@ test('r75 任务卡：整卡按钮 flex 列、角色前缀+标题单行省略、
   expectDecl(node, 'margin: 0')
   expectDecl(node, 'display: flex')
   expectDecl(node, 'flex-direction: column')
-  expectDecl(node, 'justify-content: space-between')
+  expectDecl(node, 'justify-content: flex-start')
   expectDecl(node, 'gap: 2px')
   expectDecl(node, 'padding: 8px 10px 8px 14px')
   expectDecl(node, 'overflow: hidden')
@@ -298,10 +298,11 @@ test('r75 任务卡：整卡按钮 flex 列、角色前缀+标题单行省略、
   expectDecl(bar, 'border-radius: 2px')
   expectDecl(bar, 'background: var(--dsw-alias-label-tertiary, currentColor)')
 
-  // 首行：角色前缀 + 分隔点 + 标题（同高 20）。
+  // 首行：编号 chip + 角色前缀 + 分隔点 + 标题（同高 20，gap 4）。
   const titleLine = '[data-region="task-flow"] [data-flow-line="title"]'
   expectDecl(titleLine, 'display: flex')
   expectDecl(titleLine, 'align-items: center')
+  expectDecl(titleLine, 'gap: 4px')
   expectDecl(titleLine, 'height: 20px')
   expectDecl(titleLine, 'min-width: 0')
   expectDecl(titleLine, 'white-space: nowrap')
@@ -309,7 +310,31 @@ test('r75 任务卡：整卡按钮 flex 列、角色前缀+标题单行省略、
 
   const role = '[data-region="task-flow"] [data-flow-node-role]'
   expectDecl(role, 'flex: 0 0 auto')
-  expectDecl(role, 'max-width: 45%')
+  expectDecl(role, 'max-width: 32%')
+
+  // r86 编号 chip：16 高、48 上限、4px 圆角、xxxs 字号、bg-layer-2 底与 border-l1 边。
+  const code = '[data-region="task-flow"] [data-flow-line="title"] [data-flow-code]'
+  expectDecl(code, 'height: 16px')
+  expectDecl(code, 'max-width: 48px')
+  expectDecl(code, 'padding: 0 4px')
+  expectDecl(code, 'border-radius: 4px')
+  expectDecl(code, 'background: var(--dsw-alias-bg-layer-2, transparent)')
+  expectDecl(code, 'border: 1px solid var(--dsw-alias-border-l1, currentColor)')
+  expectDecl(code, 'color: var(--dsw-alias-label-secondary, inherit)')
+  expectMatch(code, /font: var\(--dsw-font-xxxs-11, 11px\/14px sans-serif\)/)
+
+  // r86 依赖行：在 meta 之前独立一行，↑N 徽标 + 「依赖 …」标签。
+  const depsLine = '[data-region="task-flow"] [data-flow-line="deps"]'
+  expectDecl(depsLine, 'display: flex')
+  expectDecl(depsLine, 'align-items: center')
+  expectDecl(depsLine, 'gap: 4px')
+  expectDecl(depsLine, 'height: 16px')
+  expectMatch(depsLine, /font: var\(--dsw-font-xxxs-11, 11px\/16px sans-serif\)/)
+  const depsText = '[data-region="task-flow"] [data-flow-line="deps"] [data-flow-deps]'
+  expectDecl(depsText, 'min-width: 0')
+  expectDecl(depsText, 'overflow: hidden')
+  expectDecl(depsText, 'text-overflow: ellipsis')
+  expectDecl(depsText, 'color: var(--dsw-alias-label-secondary, inherit)')
   expectDecl(role, 'min-width: 0')
   expectDecl(role, 'overflow: hidden')
   expectDecl(role, 'text-overflow: ellipsis')
@@ -331,7 +356,7 @@ test('r75 任务卡：整卡按钮 flex 列、角色前缀+标题单行省略、
   expectDecl(title, 'color: var(--dsw-alias-label-primary, inherit)')
   expectDecl(title, 'font-weight: 500')
 
-  // meta 行：时长 + 依赖 + 状态胶囊 + ↗（不换行，数字等宽）。
+  // meta 行：时长 + 状态胶囊 + ↗（不换行，数字等宽；r86 起 ↑N/依赖移到 deps 行）。
   const meta = '[data-region="task-flow"] [data-flow-line="meta"]'
   expectDecl(meta, 'display: flex')
   expectDecl(meta, 'align-items: center')
@@ -342,7 +367,9 @@ test('r75 任务卡：整卡按钮 flex 列、角色前缀+标题单行省略、
   expectDecl(meta, 'color: var(--dsw-alias-label-secondary, inherit)')
   expectMatch(meta, /font: var\(--dsw-font-xxs-12, 12px\/18px sans-serif\)/)
   expectDecl(meta, 'font-variant-numeric: tabular-nums')
-  expectDecl('[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"]', 'flex: 0 0 auto')
+  expectDecl('[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"]', 'flex: 0 1 auto')
+  expectDecl('[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"]', 'min-width: 0')
+  expectDecl('[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"]', 'text-overflow: ellipsis')
 
   const dep = '[data-region="task-flow"] [data-flow-dep]'
   expectDecl(dep, 'flex: 0 0 auto')

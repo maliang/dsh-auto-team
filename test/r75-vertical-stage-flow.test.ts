@@ -381,8 +381,8 @@ test('r75→r84 v4 ③：容器级连线与箭头路径存在、d 来自布局�
     assert.equal(path.props.markerEnd, `url(#auto-team-flow-arrow-r75v4-${link.upstreamDone ? 'done' : 'undone'})`)
   }
   // 固定样本的路径值（straight 垂直、从容器底到下一容器顶）。
-  assert.equal(paths[0]!.props.d, 'M 148 212 L 148 266')
-  assert.equal(paths[1]!.props.d, 'M 148 440 L 148 494')
+  assert.equal(paths[0]!.props.d, 'M 148 252 L 148 306')
+  assert.equal(paths[1]!.props.d, 'M 148 520 L 148 574')
   assert.equal(paths[0]!.props['data-upstream-done'], 'true')
   assert.equal(paths[1]!.props['data-upstream-done'], 'false')
   assert.deepEqual(byHook(nodes, 'data-flow-arrow').map((m) => m.props['data-flow-arrow']), ['done', 'undone'])

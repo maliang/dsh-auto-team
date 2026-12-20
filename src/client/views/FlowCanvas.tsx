@@ -343,13 +343,17 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
 
   const hasLevels = layout.levels.length > 1
   const hasContainers = layout.stages.length > 1
+  const hasDeps = layout.nodes.some((card) => card.upstream.length > 0)
   const hasLinks = layout.stageLinks.length > 0
   const legendParts = [
     ...(hasLevels ? ['自上而下 = 依赖层级'] : []),
     ...(hasContainers ? ['同层同一角色的任务 = 一个角色容器'] : []),
+    ...(hasDeps ? ['箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」'] : []),
     ...(hasLinks ? ['实线 = 上游已完成', '虚线 = 上游未完成'] : []),
   ]
   const canvasLabel = `依赖流程图，共 ${layout.levels.length} 层（依赖层级）、${layout.stages.length} 个角色容器、${layout.nodes.length} 个任务；每层自上而下，同一层内角色容器从左到右${
+    hasDeps ? '；箭头只连相邻层，跨层与同层依赖写在卡片「依赖 …」里' : ''
+  }${
     hasLinks ? '；实线箭头表示上游已完成，虚线表示上游未完成' : ''
   }${canPan ? '；可拖动平移，方向键移动，Home 键复位' : ''}`
   const panStepHint = `方向键平移 ${FLOW_KEY_STEP}px`
@@ -530,29 +534,8 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                     closedRun,
                   },
                 )
-                const depCount = card.upstream.length
-                const depTitle =
-                  depCount > 0
-                    ? `上游：${card.upstream.join('、')}（${
-                        card.upstreamPending > 0
-                          ? `${card.upstreamPending} 项未完成`
-                          : '均已完成'
-                      }）`
-                    : undefined
-                const depSummary =
-                  depCount > 0
-                    ? `上游 ${card.upstream.join('、')}（${
-                        card.upstreamPending > 0
-                          ? `${card.upstreamPending} 项未完成`
-                          : '均已完成'
-                      }）`
-                    : ''
-                const titleText =
-                  depSummary === '' ? jump.title : `${jump.title}；${depSummary}`
-                const labelText =
-                  depCount > 0
-                    ? `${jump.label}，上游 ${depCount} 项，${card.upstreamPending} 项未完成`
-                    : jump.label
+                const titleText = `${jump.title}；${card.dependencySummary}`
+                const labelText = `${jump.label}，${card.dependencyTitle}`
                 return (
                   <button
                     key={node.id}
@@ -606,14 +589,32 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                     }}
                   >
                     <span data-flow-line="title">
+                      <span data-flow-code={card.codeText} title={card.codeTitle}>
+                        {card.codeText}
+                      </span>
                       <span data-flow-node-role title={cell.roleText}>
                         {cell.roleText}
                       </span>
                       <span data-flow-sep aria-hidden="true">
-                        {' · '}
+                        {'·'}
                       </span>
                       <span data-flow-node-title title={node.title}>
                         {cell.taskTitle}
+                      </span>
+                    </span>
+                    <span data-flow-line="deps">
+                      {card.upstream.length > 0 ? (
+                        <span
+                          data-flow-dep
+                          data-pending={String(card.upstreamPending)}
+                          title={card.depBadgeTitle}
+                          aria-hidden="true"
+                        >
+                          {`↑${card.upstream.length}`}
+                        </span>
+                      ) : null}
+                      <span data-flow-deps title={card.dependencyTitle}>
+                        {card.dependencyText}
                       </span>
                     </span>
                     <span data-flow-line="meta">
@@ -624,16 +625,6 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
                       >
                         {cell.durationText}
                       </span>
-                      {depCount > 0 ? (
-                        <span
-                          data-flow-dep
-                          data-pending={String(card.upstreamPending)}
-                          title={depTitle}
-                          aria-hidden="true"
-                        >
-                          {`↑${depCount}`}
-                        </span>
-                      ) : null}
                       <span
                         data-flow-status
                         data-tone={cell.tone}
@@ -662,11 +653,17 @@ export function FlowCanvas(props: FlowCanvasProps): React.ReactElement {
           {hasLevels ? (
             <span data-legend-levels="rows">自上而下 = 依赖层级</span>
           ) : null}
-          {hasLevels && (hasContainers || hasLinks) ? '；' : null}
+          {hasLevels && (hasContainers || hasDeps || hasLinks) ? '；' : null}
           {hasContainers ? (
             <span data-legend-containers="role">同层同一角色的任务 = 一个角色容器</span>
           ) : null}
-          {hasContainers && hasLinks ? '；' : null}
+          {hasContainers && (hasDeps || hasLinks) ? '；' : null}
+          {hasDeps ? (
+            <span data-legend-adjacent="deps">
+              箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」
+            </span>
+          ) : null}
+          {hasDeps && hasLinks ? '；' : null}
           {hasLinks ? (
             [
               <span key="solid" data-legend-line="solid" aria-hidden="true" />,

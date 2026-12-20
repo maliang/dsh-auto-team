@@ -2422,7 +2422,7 @@ export const AUTO_TEAM_CSS = `
   margin: 0;
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 2px;
   padding: 8px 10px 8px 14px;
   overflow: hidden;
@@ -2471,14 +2471,35 @@ export const AUTO_TEAM_CSS = `
 [data-region="task-flow"] [data-flow-line="title"] {
   display: flex;
   align-items: center;
+  gap: 4px;
   height: 20px;
   min-width: 0;
   white-space: nowrap;
   font: var(--dsw-font-xs-13, 13px/20px sans-serif);
 }
+[data-region="task-flow"] [data-flow-line="title"] [data-flow-code] {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  display: inline-block;
+  height: 16px;
+  max-width: 48px;
+  padding: 0 4px;
+  border: 1px solid var(--dsw-alias-border-l1, currentColor);
+  border-radius: 4px;
+  background: var(--dsw-alias-bg-layer-2, transparent);
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/14px sans-serif);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}
 [data-region="task-flow"] [data-flow-node-role] {
   flex: 0 0 auto;
-  max-width: 45%;
+  max-width: 32%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2511,11 +2532,25 @@ export const AUTO_TEAM_CSS = `
   font: var(--dsw-font-xxs-12, 12px/18px sans-serif);
   font-variant-numeric: tabular-nums;
 }
-[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"] {
-  flex: 0 0 auto;
+[data-region="task-flow"] [data-flow-line="deps"] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  min-width: 0;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
-[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"][data-duration-state]:not([data-duration-state="running"]) {
-  color: var(--dsw-alias-label-tertiary, inherit);
+[data-region="task-flow"] [data-flow-line="deps"] [data-flow-deps] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-secondary, inherit);
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+  font-weight: 400;
 }
 [data-region="task-flow"] [data-flow-dep] {
   flex: 0 0 auto;
@@ -2526,6 +2561,13 @@ export const AUTO_TEAM_CSS = `
 }
 [data-region="task-flow"] [data-flow-dep][data-pending]:not([data-pending="0"]) {
   color: var(--dsw-alias-state-warn-primary, currentColor);
+}
+[data-region="task-flow"] [data-flow-line="meta"] [data-cell="duration"] {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 [data-region="task-flow"] [data-flow-line="meta"] [data-flow-status] {
   flex: 0 0 auto;
@@ -2599,7 +2641,8 @@ export const AUTO_TEAM_CSS = `
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }
 [data-region="task-flow"] [data-flow-legend] [data-legend-levels],
-[data-region="task-flow"] [data-flow-legend] [data-legend-containers] {
+[data-region="task-flow"] [data-flow-legend] [data-legend-containers],
+[data-region="task-flow"] [data-flow-legend] [data-legend-adjacent] {
   color: var(--dsw-alias-label-secondary, inherit);
   font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
 }

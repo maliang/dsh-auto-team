@@ -2881,12 +2881,12 @@ export const FLOW_MIN_WIDTH = 240
 export const FLOW_CARD_MIN_WIDTH = 240
 /** r84：卡片水平间距（两列之间）/ 容器内网格水平间距（px）。 */
 export const FLOW_CARD_GAP = 6
-/** r84：卡片高（含边框，box-sizing:border-box，px）。 */
-export const FLOW_CARD_HEIGHT = 56
+/** r86：卡片高（含边框，box-sizing:border-box，px；三行 20+2+16+2+18 + 内边距 16 + 边框 2）。 */
+export const FLOW_CARD_HEIGHT = 76
 /** r84：卡片行间距（垂直，px）。 */
 export const FLOW_CARD_ROW_GAP = 12
-/** r84：卡片行步进 = 56 + 12（px）。 */
-export const FLOW_CARD_ROW_STEP = 68
+/** r86：卡片行步进 = 76 + 12（px）。 */
+export const FLOW_CARD_ROW_STEP = 88
 /** r84：容器边框宽（px）。 */
 export const FLOW_STAGE_BORDER = 1
 /** r84：容器左右内边距（边框内侧，px）。 */
@@ -2913,8 +2913,6 @@ export const FLOW_COL_GAP = 28
 export const FLOW_TIER_GAP = 28
 /** r84：折线通道/走廊中线到边界距离 = FLOW_COL_GAP/2（px）。 */
 export const FLOW_ROUTE_INSET = 14
-/** r84：顶部/底部内边距走线中线 = FLOW_PADDING/2（px）。 */
-export const FLOW_PAD_ROUTE_X = 6
 /** r84：箭头三角尺寸（px，与 marker 8×8 一致）。 */
 export const FLOW_ARROW_SIZE = 8
 /** r84：容器头 `×N` 徽标最小宽（px）。 */
@@ -3057,10 +3055,55 @@ export interface FlowCardView {
   y: number
   width: number
   height: number
-  /** 指向上游的节点 id（`flow.edges` 原顺序；自环/悬空边已忽略；跨阶段依赖同样记录）。 */
+  /** r86：全部有效上游任务 id（`flow.edges` 首现顺序、按 id 去重；含跨层/同层，自环/悬空边已忽略）。 */
   upstream: string[]
-  /** 上游中 `upstreamDone === false` 的条数。 */
+  /** r86：`upstream` 中「任一有效入边 upstreamDone === false」的唯一上游任务数（0..upstream.length）。 */
   upstreamPending: number
+  /** r86：卡片编号可见文本（`node.id`；空白 id → `（无编号）`）。 */
+  codeText: string
+  /** r86：编号 chip 的 `title`（`node.id`；空白 id → `该任务没有编号`）。 */
+  codeTitle: string
+  /** r86：依赖行可见文本（`依赖 g1、g2` / `无依赖`，全量不截断）。 */
+  dependencyText: string
+  /** r86：依赖行 `title` / 卡片 aria 后缀（有上游带 `共 N 项`，无上游 `无依赖`）。 */
+  dependencyTitle: string
+  /** r86：卡片 `title` 后缀（有上游不带 `共 N 项`，无上游 `无依赖`）。 */
+  dependencySummary: string
+  /** r86：`↑N` 徽标 `title`（`上游：g1、g2（…）`，无上游 `无依赖`）。 */
+  depBadgeTitle: string
+}
+
+/** r86：任务编号可见文本（`node.id`；空白 → `（无编号）`）。 */
+export function flowCodeTextOf(id: string): string {
+  return id.trim() === '' ? '（无编号）' : id
+}
+
+/** r86：编号 chip 的 `title`（`node.id`；空白 → `该任务没有编号`）。 */
+export function flowCodeTitleOf(id: string): string {
+  return id.trim() === '' ? '该任务没有编号' : id
+}
+
+/** r86：依赖行可见文本（全量、原序、全角顿号分隔；无上游 `无依赖`）。 */
+export function flowDependencyTextOf(ids: readonly string[]): string {
+  return ids.length === 0 ? '无依赖' : `依赖 ${ids.join('、')}`
+}
+
+/** r86：依赖行 `title` / 卡片 aria 后缀（带 `共 N 项`）。 */
+export function flowDependencyTitleOf(ids: readonly string[], pending: number): string {
+  if (ids.length === 0) return '无依赖'
+  return `依赖 ${ids.join('、')}（共 ${ids.length} 项，${pending > 0 ? `${pending} 项未完成` : '均已完成'}）`
+}
+
+/** r86：卡片 `title` 后缀（不带 `共 N 项`）。 */
+export function flowDependencySummaryOf(ids: readonly string[], pending: number): string {
+  if (ids.length === 0) return '无依赖'
+  return `依赖 ${ids.join('、')}（${pending > 0 ? `${pending} 项未完成` : '均已完成'}）`
+}
+
+/** r86：`↑N` 徽标 `title`（`上游：g1、g2（…）`；无上游 `无依赖`）。 */
+export function flowDepBadgeTitleOf(ids: readonly string[], pending: number): string {
+  if (ids.length === 0) return '无依赖'
+  return `上游：${ids.join('、')}（${pending > 0 ? `${pending} 项未完成` : '均已完成'}）`
 }
 
 /** r84：一个依赖层级行（层头 + 本层容器列）；`key` 供 React 列表 key。 */
@@ -3110,8 +3153,8 @@ export interface FlowStageView {
   nodes: FlowCardView[]
 }
 
-/** r84：容器级链接的走线方式。 */
-export type FlowStageLinkKind = 'straight' | 'down' | 'span' | 'same'
+/** r86：容器级链接的走线方式（只画相邻层：同列 straight、异列 down）。 */
+export type FlowStageLinkKind = 'straight' | 'down'
 
 /** r84：容器级依赖箭头（同一容器对的多条任务边归并成一条；`edges` 为贡献边键列表）。 */
 export interface FlowStageLinkView {
@@ -3301,12 +3344,12 @@ function flowRoleKeyOf(node: Pick<FlowNodeView, 'roleId' | 'roleName'>): string 
 /**
  * r84 依赖层级流程图布局（唯一派生点）。
  *
- * - 层级：Kahn 最长路 `level[v] = 1 + max(level[u])`；环/被环阻塞节点统一放最后一行（同层边走 same 路由）。
+ * - 层级：Kahn 最长路 `level[v] = 1 + max(level[u])`；环/被环阻塞节点统一放最后一行（同层边不画线）。
  * - 层内容器：同层 + 同角色 + 同主父容器（更早层上游的最小 (col, orderKey, key)）合并；
  *   列从父容器 col（无父 0）向右找最左可用列；本层容器按 col 升序编号，`index` 全局顺延。
  * - 几何：全画布统一 K 列同宽（放不下时列宽恒 258、画布横向撑宽由拖拽平移查看）；
  *   容器内 n≥2 且列宽≥504 时 2 列，否则单列；卡片 row-major（层内按时间排序）。
- * - 箭头：同一容器对的多个任务边归并成一条；straight / down / span / same 四档走线。
+ * - 箭头：只画相邻层（toLevel === fromLevel + 1）的容器对；多个任务边归并成一条；straight / down 两档走线。
  * - 空计划：`{ width: W, height: 0, nodes: [], stages: [], stageLinks: [], levels: [] }`。
  *
  * 纯函数：只读输入，不读时钟/随机数/全局；同一输入两次调用 deepEqual 相同。
@@ -3338,22 +3381,7 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
 
   const rawEdges: FlowEdgeView[] = flow && Array.isArray(flow.edges) ? flow.edges : []
 
-  // 2. 原始上游口径（upstream/upstreamPending：flow.edges 原顺序，自环/悬空忽略，不合并重复）。
-  const upstreamOf = new Map<string, { ids: string[]; pending: number }>()
-  for (const edge of rawEdges) {
-    if (edge === null || edge === undefined) continue
-    if (edge.from === edge.to) continue
-    if (!byId.has(edge.from) || !byId.has(edge.to)) continue
-    let entry = upstreamOf.get(edge.to)
-    if (entry === undefined) {
-      entry = { ids: [], pending: 0 }
-      upstreamOf.set(edge.to, entry)
-    }
-    entry.ids.push(edge.from)
-    if (edge.upstreamDone === false) entry.pending += 1
-  }
-
-  // 3. 有效依赖边：两端存在、非自环、同一 (from,to) 只保留首次出现（保 rawEdges 顺序）。
+  // 2. 有效依赖边：两端存在、非自环、同一 (from,to) 只保留首次出现（保 rawEdges 顺序）。
   const validEdges: { from: string; to: string; upstreamDone?: boolean }[] = []
   const seenEdge = new Set<string>()
   for (const edge of rawEdges) {
@@ -3364,6 +3392,23 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
     if (seenEdge.has(edgeKey)) continue
     seenEdge.add(edgeKey)
     validEdges.push({ from: edge.from, to: edge.to, upstreamDone: edge.upstreamDone })
+  }
+
+  // 3. 有效上游口径（r86）：按 flow.edges 首现顺序按 from 去重（含跨层/同层边）；
+  //    pending = 任一有效入边 upstreamDone === false 的唯一上游任务数
+  //    （重复 (from,to) 边不参与层级/箭头去重之外仍按保守口径计入 pending：任一条 false 即未完成）。
+  const upstreamOf = new Map<string, { ids: string[]; pendingIds: Set<string> }>()
+  for (const edge of rawEdges) {
+    if (edge === null || edge === undefined) continue
+    if (edge.from === edge.to) continue
+    if (!byId.has(edge.from) || !byId.has(edge.to)) continue
+    let entry = upstreamOf.get(edge.to)
+    if (entry === undefined) {
+      entry = { ids: [], pendingIds: new Set() }
+      upstreamOf.set(edge.to, entry)
+    }
+    if (!entry.ids.includes(edge.from)) entry.ids.push(edge.from)
+    if (edge.upstreamDone === false) entry.pendingIds.add(edge.from)
   }
 
   // 4. 时间排序：有 startAt 在前；再 startAt、endAt、planIndex（只影响层内/容器内顺序）。
@@ -3614,6 +3659,8 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
       const row = Math.floor(i / stage.cols)
       const col = i % stage.cols
       const upstream = upstreamOf.get(entry.node.id)
+      const upstreamIds = upstream === undefined ? [] : [...upstream.ids]
+      const upstreamPending = upstream === undefined ? 0 : upstream.pendingIds.size
       const card: FlowCardView = {
         node: entry.node,
         cell: flowNodeViewOf(entry.node),
@@ -3631,22 +3678,29 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
         ),
         width: cardW,
         height: FLOW_CARD_HEIGHT,
-        upstream: upstream === undefined ? [] : [...upstream.ids],
-        upstreamPending: upstream === undefined ? 0 : upstream.pending,
+        upstream: upstreamIds,
+        upstreamPending,
+        codeText: flowCodeTextOf(entry.node.id),
+        codeTitle: flowCodeTitleOf(entry.node.id),
+        dependencyText: flowDependencyTextOf(upstreamIds),
+        dependencyTitle: flowDependencyTitleOf(upstreamIds, upstreamPending),
+        dependencySummary: flowDependencySummaryOf(upstreamIds, upstreamPending),
+        depBadgeTitle: flowDepBadgeTitleOf(upstreamIds, upstreamPending),
       }
       stage.nodes.push(card)
       cards.push(card)
     }
   }
 
-  // 10. 容器级箭头：按 validEdges 首现顺序归并容器对；同容器内边不画。
+  // 10. 容器级箭头（r86）：只画相邻层（toLevel === fromLevel + 1）的容器对；
+  //     跨层/同层依赖不画线（仍留在 upstream/依赖行）；按 validEdges 首现顺序归并容器对。
   const linkByPair = new Map<string, FlowStageLinkView>()
   const stageLinks: FlowStageLinkView[] = []
   for (const edge of validEdges) {
     const fromStage = containerOf.get(edge.from)
     const toStage = containerOf.get(edge.to)
     if (fromStage === undefined || toStage === undefined) continue
-    if (fromStage.key === toStage.key) continue
+    if (toStage.level !== fromStage.level + 1) continue
     const pairKey = `${fromStage.key}->${toStage.key}`
     const existing = linkByPair.get(pairKey)
     if (existing !== undefined) {
@@ -3654,14 +3708,7 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
       if (edge.upstreamDone === false) existing.upstreamDone = false
       continue
     }
-    const kind: FlowStageLinkKind =
-      toStage.level > fromStage.level + 1
-        ? 'span'
-        : toStage.level === fromStage.level + 1
-          ? toStage.col === fromStage.col
-            ? 'straight'
-            : 'down'
-          : 'same'
+    const kind: FlowStageLinkKind = toStage.col === fromStage.col ? 'straight' : 'down'
     const link: FlowStageLinkView = {
       key: pairKey,
       kind,
@@ -3683,36 +3730,19 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
     stageLinks.push(link)
   }
 
-  // 11. 路由：straight 垂直；down 走源层下方行间隙中线；span 走列间/侧边走廊；same 走本层上方走廊。
+  // 11. 路由（r86）：straight 同列垂直；down 异列走源层下方层缝中线（源层容器底 + FLOW_ROUTE_INSET）。
   for (const link of stageLinks) {
     const s = stages[link.fromIndex]!
     const t = stages[link.toIndex]!
     const sx = round2(s.x + s.width / 2)
     const tx = round2(t.x + t.width / 2)
-    const sTop = round2(s.y)
     const sBottom = round2(s.y + s.height)
     const tTop = round2(t.y)
     if (link.kind === 'straight') {
       link.d = `M ${sx} ${sBottom} L ${tx} ${tTop}`
-    } else if (link.kind === 'down') {
+    } else {
       const yc = round2(tierYs[link.fromLevel]! + tierHeights[link.fromLevel]! + FLOW_ROUTE_INSET)
       link.d = `M ${sx} ${sBottom} V ${yc} H ${tx} V ${tTop}`
-    } else if (link.kind === 'span') {
-      const y1 = round2(tierYs[link.fromLevel]! + tierHeights[link.fromLevel]! + FLOW_ROUTE_INSET)
-      const y2 = round2(tierYs[link.toLevel]! - FLOW_ROUTE_INSET)
-      const gx =
-        link.toCol > 0
-          ? round2(colX(link.toCol) - FLOW_ROUTE_INSET)
-          : K > 1
-            ? round2(colX(0) + colW + FLOW_ROUTE_INSET)
-            : round2(layoutWidth - FLOW_PAD_ROUTE_X)
-      link.d = `M ${sx} ${sBottom} V ${y1} H ${gx} V ${y2} H ${tx} V ${tTop}`
-    } else {
-      const yA =
-        tierYs[link.fromLevel] === FLOW_PADDING
-          ? FLOW_PAD_ROUTE_X
-          : round2(tierYs[link.fromLevel]! - FLOW_ROUTE_INSET)
-      link.d = `M ${sx} ${sTop} V ${yA} H ${tx} V ${tTop}`
     }
   }
 

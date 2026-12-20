@@ -155,26 +155,26 @@ test('R82→r84-02 截图场景几何：0 层 272 宽单容器；1 层两容器�
   near(s2.width, 258, 's2 width')
   near(s2.x, 298, 's2 x')
   near(layout.width, 568, '画布宽（1 层需要 2 列 → 撑宽）')
-  near(s0.height, 174, 's0 高（2 行）')
+  near(s0.height, 214, 's0 高（2 行）')
   near(s0.y, 38, 's0 y')
-  near(s1.height, 106, 's1 高（1 行）')
-  near(s1.y, 266, 's1 y')
-  near(s2.y, 266, 's2 y')
+  near(s1.height, 126, 's1 高（1 行）')
+  near(s1.y, 306, 's1 y')
+  near(s2.y, 306, 's2 y')
   const r1 = cardOf(layout, 'r1')
   const m1 = cardOf(layout, 'm1')
   const a1 = cardOf(layout, 'a1')
   near(r1.x, 21, 'r1 x')
   near(r1.y, 79, 'r1 y')
-  near(m1.y, 79 + 68, 'm1 y')
+  near(m1.y, 79 + 88, 'm1 y')
   near(a1.x, s1.x + 9, 'a1 x')
   near(a1.y, s1.y + 41, 'a1 y')
   assert.equal(a1.stageIndex, s1.index)
   const l1 = layout.stageLinks.find((l) => l.fromTask === 'r1' && l.toTask === 'a1')!
   assert.equal(l1.kind, 'straight')
-  assert.equal(l1.d, 'M 141 212 L 141 266')
+  assert.equal(l1.d, 'M 141 252 L 141 306')
   const l2 = layout.stageLinks.find((l) => l.fromTask === 'r1' && l.toTask === 'u2')!
   assert.equal(l2.kind, 'down')
-  assert.equal(l2.d, 'M 141 212 V 226 H 427 V 266')
+  assert.equal(l2.d, 'M 141 252 V 266 H 427 V 306')
   assert.equal(l2.fromCol, 0)
   assert.equal(l2.toCol, 1)
 })
@@ -193,7 +193,7 @@ test('R82→r84-03 容器列序按角色在时间序中的首次出现；容器�
   assert.deepEqual(idsOfStage(layout.stages[1]!), ['r3', 'r2'])
 })
 
-test('R82→r84-04 单容器几何：cols/rows/cardW/行距 68/高随宽；宽容器 2 列网格', () => {
+test('R82→r84-04 单容器几何：cols/rows/cardW/行距 88/高随宽；宽容器 2 列网格', () => {
   const flow = flowOf([
     nodeOf('a', { roleId: 'dev', roleName: '开发' }),
     nodeOf('b', { roleId: 'dev', roleName: '开发' }),
@@ -201,11 +201,11 @@ test('R82→r84-04 单容器几何：cols/rows/cardW/行距 68/高随宽；宽�
     nodeOf('d', { roleId: 'dev', roleName: '开发' }),
   ])
   const cases = [
-    { w: 240, colW: 258, layoutW: 282, cols: 1, rows: 4, h: 310 },
-    { w: 296, colW: 272, layoutW: 296, cols: 1, rows: 4, h: 310 },
-    { w: 510, colW: 486, layoutW: 510, cols: 1, rows: 4, h: 310 },
-    { w: 528, colW: 504, layoutW: 528, cols: 2, rows: 2, h: 174 },
-    { w: 760, colW: 736, layoutW: 760, cols: 2, rows: 2, h: 174 },
+    { w: 240, colW: 258, layoutW: 282, cols: 1, rows: 4, h: 390 },
+    { w: 296, colW: 272, layoutW: 296, cols: 1, rows: 4, h: 390 },
+    { w: 510, colW: 486, layoutW: 510, cols: 1, rows: 4, h: 390 },
+    { w: 528, colW: 504, layoutW: 528, cols: 2, rows: 2, h: 214 },
+    { w: 760, colW: 736, layoutW: 760, cols: 2, rows: 2, h: 214 },
   ]
   for (const c of cases) {
     const layout = flowLayoutOf(flow, c.w)
@@ -222,7 +222,7 @@ test('R82→r84-04 单容器几何：cols/rows/cardW/行距 68/高随宽；宽�
       assert.equal(card.row, Math.floor(i / c.cols))
       assert.equal(card.col, i % c.cols)
       near(card.x, s.x + 9 + card.col * (cardW + 6), `W=${c.w} ${card.node.id} x`)
-      near(card.y, s.y + 41 + card.row * 68, `W=${c.w} ${card.node.id} y`)
+      near(card.y, s.y + 41 + card.row * 88, `W=${c.w} ${card.node.id} y`)
     })
   }
 })
@@ -235,11 +235,11 @@ test('R82→r84-05 多角色容器并排：放得下均分、放不下整图撑�
     nodeOf('b2', { roleId: 'rb', roleName: '乙', startAt: 4000, endAt: 4100 }),
   ])
   const cases = [
-    { w: 296, layoutW: 568, colW: 258, x2: 298, rows: 2, h: 174 },
-    { w: 568, layoutW: 568, colW: 258, x2: 298, rows: 2, h: 174 },
-    { w: 800, layoutW: 800, colW: 374, x2: 414, rows: 2, h: 174 },
-    { w: 1000, layoutW: 1000, colW: 474, x2: 514, rows: 2, h: 174 },
-    { w: 1060, layoutW: 1060, colW: 504, x2: 544, rows: 1, h: 106 },
+    { w: 296, layoutW: 568, colW: 258, x2: 298, rows: 2, h: 214 },
+    { w: 568, layoutW: 568, colW: 258, x2: 298, rows: 2, h: 214 },
+    { w: 800, layoutW: 800, colW: 374, x2: 414, rows: 2, h: 214 },
+    { w: 1000, layoutW: 1000, colW: 474, x2: 514, rows: 2, h: 214 },
+    { w: 1060, layoutW: 1060, colW: 504, x2: 544, rows: 1, h: 126 },
   ]
   for (const c of cases) {
     const layout = flowLayoutOf(flow, c.w)
@@ -255,7 +255,7 @@ test('R82→r84-05 多角色容器并排：放得下均分、放不下整图撑�
   }
 })
 
-test('R82→r84-06 连线 routing：同层环 same 走上侧走廊、跨层直下 straight、边全在容器级', () => {
+test('R82→r84-06 连线 routing：同层环不画线（r86 只连相邻层）、相邻层直下 straight/down', () => {
   const cyc = flowLayoutOf(
     flowOf(
       [nodeOf('a', { roleId: 'api', roleName: '接口' }), nodeOf('b', { roleId: 'qa', roleName: '验收' })],
@@ -264,9 +264,7 @@ test('R82→r84-06 连线 routing：同层环 same 走上侧走廊、跨层直�
     800,
   )
   assert.deepEqual(cyc.levels.map((l) => l.level), [0], '环上节点同在 0 层')
-  assert.deepEqual(cyc.stageLinks.map((l) => l.kind), ['same', 'same'])
-  assert.equal(cyc.stageLinks[0]!.d, 'M 199 38 V 6 H 601 V 38')
-  assert.equal(cyc.stageLinks[1]!.d, 'M 601 38 V 6 H 199 V 38')
+  assert.equal(cyc.stageLinks.length, 0, 'r86：同层依赖（环）只在卡片「依赖 …」体现，不画 path')
   // 两个父在不同列、主父取列小者：c 归 api 列 → api→c straight、ui→c down。
   const fork = flowLayoutOf(
     flowOf(
@@ -285,7 +283,7 @@ test('R82→r84-06 连线 routing：同层环 same 走上侧走廊、跨层直�
   assert.equal(linkOf(fork, 'stage:0:1:ui->stage:1:0:qa').kind, 'down')
 })
 
-test('R82→r84-07 跨列 down / 跨层 span 走间隙走廊；同列 straight 直线', () => {
+test('R82→r84-07 跨列 down 走间隙走廊；同列 straight 直线；跨层不画线', () => {
   const fork = flowLayoutOf(
     flowOf(
       [
@@ -298,14 +296,14 @@ test('R82→r84-07 跨列 down / 跨层 span 走间隙走廊；同列 straight �
     800,
   )
   near(fork.width, 800, 'fork width')
-  near(fork.height, 316, 'fork height')
+  near(fork.height, 356, 'fork height')
   assert.equal(
     linkOf(fork, 'stage:0:1:ui->stage:1:0:qa').d,
-    'M 601 144 V 158 H 199 V 198',
+    'M 601 164 V 178 H 199 V 218',
   )
   assert.equal(
     linkOf(fork, 'stage:0:0:api->stage:1:0:qa').d,
-    'M 199 144 L 199 198',
+    'M 199 164 L 199 218',
   )
   const chain = flowLayoutOf(
     flowOf(
@@ -318,9 +316,14 @@ test('R82→r84-07 跨列 down / 跨层 span 走间隙走廊；同列 straight �
       ),
     296,
   )
-  assert.equal(chain.stageLinks.length, 3, '容器对合并后仍保留跨层直达 span')
-  assert.equal(linkOf(chain, 'stage:0:0:api->stage:2:0:pm').kind, 'span')
-  assert.equal(linkOf(chain, 'stage:0:0:api->stage:2:0:pm').d, 'M 148 144 V 158 H 290 V 318 H 148 V 358')
+  assert.equal(chain.stageLinks.length, 2, 'r86：只保留相邻层两条（a→b、b→c），跨层 a→c 不画线')
+  assert.deepEqual(chain.stageLinks.map((l) => [l.fromTask, l.toTask, l.kind, l.d]), [
+    ['a', 'b', 'straight', 'M 148 164 L 148 218'],
+    ['b', 'c', 'straight', 'M 148 344 L 148 398'],
+  ])
+  assert.equal(chain.stageLinks.some((l) => l.toLevel !== l.fromLevel + 1), false, '不存在跨层或同层 path')
+  assert.deepEqual(cardOf(chain, 'c').upstream, ['b', 'a'], '跨层边仍记入依赖标签（按入边顺序）')
+  assert.equal(cardOf(chain, 'c').upstreamPending, 0)
 })
 
 test('R82→r84-08 edges 缺失/非法/空输出一致；无时间/角色键回退不丢卡；不修改入参', () => {
@@ -379,7 +382,7 @@ test('R82→r84-09 cancelled/skipped 留在容器内；allDone 仅全 done；边
   )
   assert.deepEqual(g.stages.map((s) => s.key), ['stage:0:0:api', 'stage:1:0:qa', 'stage:1:1:ui', 'stage:2:0:pm'])
   assert.deepEqual(g.stageLinks.map((l) => l.kind), ['straight', 'down', 'straight'], '自环与悬空边被过滤、重复边折叠')
-  assert.deepEqual(cardOf(g, 'b').upstream, ['a', 'a'], 'upstream 按原始入边顺序、不合并重复')
+  assert.deepEqual(cardOf(g, 'b').upstream, ['a'], 'upstream 按 id 去重（r86）')
   assert.equal(cardOf(g, 'b').upstreamPending, 0)
   assert.deepEqual(cardOf(g, 'c').upstream, ['a'])
   assert.equal(cardOf(g, 'c').upstreamPending, 1, '边 upstreamDone=false → 计入 pending')
@@ -557,14 +560,14 @@ test('R82→r84-13 渲染：依赖流程 aria/空态/画布属性/视口尺寸/�
   const label = String(canvas.props[ARIA_LABEL])
   assert.equal(
     label,
-    '依赖流程图，共 2 层（依赖层级）、3 个角色容器、4 个任务；每层自上而下，同一层内角色容器从左到右；实线箭头表示上游已完成，虚线表示上游未完成',
+    '依赖流程图，共 2 层（依赖层级）、3 个角色容器、4 个任务；每层自上而下，同一层内角色容器从左到右；箭头只连相邻层，跨层与同层依赖写在卡片「依赖 …」里；实线箭头表示上游已完成，虚线表示上游未完成',
   )
   assert.equal(label.includes('可拖动平移'), false, 'canPan=false 时不带平移后缀')
 
   const viewport = byAttr(nodes, 'data-flow-viewport')[0]!
   const vstyle = viewport.props.style as Record<string, unknown>
   assert.equal(vstyle.width, 568)
-  assert.equal(vstyle.height, 384)
+  assert.equal(vstyle.height, 444)
   assert.equal(byAttr(nodes, 'data-flow-toolbar').length, 0)
   assert.equal(byAttr(nodes, 'data-flow-reset').length, 0)
 
@@ -589,10 +592,10 @@ test('R82→r84-13 渲染：依赖流程 aria/空态/画布属性/视口尺寸/�
   for (const card of [r1, m1, a1, u2]) {
     const st = card.props.style as Record<string, unknown>
     assert.equal(st.width, 240)
-    assert.equal(st.height, 56)
+    assert.equal(st.height, 76)
     assert.equal(st.left, 9)
   }
-  assert.deepEqual([r1, m1].map((n) => (n.props.style as Record<string, unknown>).top), [41, 109])
+  assert.deepEqual([r1, m1].map((n) => (n.props.style as Record<string, unknown>).top), [41, 129])
   assert.equal((a1.props.style as Record<string, unknown>).top, 41)
   assert.equal(a1.props['data-flow-stage-index'], '1')
   assert.equal(u2.props['data-flow-stage-index'], '2')
@@ -608,7 +611,7 @@ test('R82→r84-13 渲染：依赖流程 aria/空态/画布属性/视口尺寸/�
   const legendP = byAttr(nodes, 'data-flow-legend')[0]!
   assert.equal(
     legendP.props.title,
-    '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；实线 = 上游已完成；虚线 = 上游未完成',
+    '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」；实线 = 上游已完成；虚线 = 上游未完成',
   )
 
   // 旧契约文案清零

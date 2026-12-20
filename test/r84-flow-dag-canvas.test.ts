@@ -634,29 +634,32 @@ test('r84-B2 画布 aria / 图例条件分支（空态、单容器、仅容器�
   const layout = flowLayoutOf(flow, 1600)
   const bounds = flowPanMaxOf(layout.width, layout.height, 1600, 480)
   const canPan = bounds.maxX > 0 || bounds.maxY > 0
-  assert.equal(canPan, true, 'F@1600x480：高 544 > 480 → 可平移')
+  assert.equal(canPan, true, 'F@1600x480：高 624 > 480 → 可平移')
   const canvas = rt.canvas()
   const base = `依赖流程图，共 ${layout.levels.length} 层（依赖层级）、${layout.stages.length} 个角色容器、${layout.nodes.length} 个任务；每层自上而下，同一层内角色容器从左到右`
+  const adjacentText = '；箭头只连相邻层，跨层与同层依赖写在卡片「依赖 …」里'
   const linkText = '；实线箭头表示上游已完成，虚线表示上游未完成'
   const panText = '；可拖动平移，方向键移动，Home 键复位'
-  assert.equal(String(canvas.props[ARIA_ATTR]), `${base}${linkText}${panText}`)
+  assert.equal(String(canvas.props[ARIA_ATTR]), `${base}${adjacentText}${linkText}${panText}`)
   assert.equal(canvas.props.role, 'group')
   assert.equal(canvas.props.tabIndex, 0)
   assert.equal(canvas.props['data-can-pan'], 'true')
 
-  // 图例：层 → 容器 → solid/dashed（顺序）
+  // 图例：层 → 容器 → 相邻层说明 → solid/dashed（顺序）
   const legend = rt.find((h) => h.props['data-flow-legend'] !== undefined)!
   assert.ok(legend)
   assert.equal(
     legend.props.title,
-    '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；实线 = 上游已完成；虚线 = 上游未完成',
+    '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」；实线 = 上游已完成；虚线 = 上游未完成',
   )
   const legendHtml = JSON.stringify(legend.props.children)
   const iLevels = legendHtml.indexOf('data-legend-levels')
   const iContainers = legendHtml.indexOf('data-legend-containers')
+  const iAdjacent = legendHtml.indexOf('data-legend-adjacent')
   const iSolid = legendHtml.indexOf('"data-legend-line":"solid"')
   const iDashed = legendHtml.indexOf('"data-legend-line":"dashed"')
-  assert.ok(iLevels >= 0 && iContainers > iLevels && iSolid > iContainers && iDashed > iSolid, '图例段顺序：层→容器→solid→dashed')
+  assert.ok(iLevels >= 0 && iContainers > iLevels && iAdjacent > iContainers && iSolid > iAdjacent && iDashed > iSolid, '图例段顺序：层→容器→相邻层→solid→dashed')
+  assert.ok(String(byHook(rt, 'data-legend-adjacent')[0]!.props.children).includes('箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」'))
   assert.ok(String(byHook(rt, 'data-legend-levels')[0]!.props.children).includes('自上而下 = 依赖层级'))
   assert.ok(String(byHook(rt, 'data-legend-containers')[0]!.props.children).includes('同层同一角色的任务 = 一个角色容器'))
   rt.unmount()

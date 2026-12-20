@@ -518,9 +518,9 @@ test('r33 ③ 流程图节点：原生 button，可跳优先、不可跳给原�
   assert.match(source, /data-flow-node=\{node\.id\}/)
   assert.match(source, /data-member-jump=\{jump\.available \? 'available' : 'unavailable'\}/)
   assert.match(source, /data-member-id=\{jump\.memberId\}/)
-  // r75：节点 title/aria-label 在 jump 文案上追加「上游 N 项」补充，但同源来自 memberJumpOf。
-  assert.ok(source.includes('depSummary === \'\' ? jump.title : `${jump.title}；${depSummary}`'), '节点 title 必须来自 jump.title')
-  assert.ok(source.includes('depCount > 0\n                    ? `${jump.label}，上游 ${depCount} 项，${card.upstreamPending} 项未完成`\n                    : jump.label'), '节点 aria-label 必须来自 jump.label')
+  // r86：节点 title/aria-label 在 jump 文案上追加卡片「依赖 …」补充，但同源来自 memberJumpOf。
+  assert.ok(source.includes('const titleText = `${jump.title}；${card.dependencySummary}`'), '节点 title 必须来自 jump.title')
+  assert.ok(source.includes('const labelText = `${jump.label}，${card.dependencyTitle}`'), '节点 aria-label 必须来自 jump.label')
   assert.match(source, /title=\{titleText\}/)
   assert.match(source, /aria-label=\{labelText\}/)
   assert.match(source, /if \(jump\.available\) \{[\s\S]*?onJump\(jump\)[\s\S]*?return/, '可跳时必须真的调用落地动作')

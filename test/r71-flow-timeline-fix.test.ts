@@ -178,7 +178,7 @@ test('r71②：容器内网格 row-major 且任意两张卡片矩形不重叠；
     // 宽度不足时撑到 2×258+28+24=568；760 宽时 (736-28)/2=354 一列；1000 宽时 (976-28)/2=474 仍 <504 → 一列。
     assert.equal(colW, width === 760 ? 354 : width === 1000 ? 474 : 258, `w=${width} 容器宽`)
     assert.equal(layout.width, width === 760 || width === 1000 ? width : 568, `w=${width} 画布宽`)
-    assert.equal(layout.height, 24 + 26 + Math.max(38 + 68 * 4, 38 + 68 * 3), `w=${width} 画布高`)
+    assert.equal(layout.height, 24 + 26 + Math.max(38 + 88 * 4, 38 + 88 * 3), `w=${width} 画布高`)
     for (let i = 0; i < layout.nodes.length; i += 1) {
       const card = layout.nodes[i]!
       assert.ok(card.width > 0 && card.height === FLOW_CARD_HEIGHT)
@@ -195,13 +195,13 @@ test('r71②：容器内网格 row-major 且任意两张卡片矩形不重叠；
       assert.equal(stage.headHeight, FLOW_STAGE_HEAD_HEIGHT)
       assert.equal(stage.cols, 1, `w=${width} 容器宽 ${colW} < 504 → 单列网格`)
       assert.equal(stage.rows, stage.count)
-      assert.equal(stage.height, 38 + 68 * stage.rows, `w=${width} 容器高 = 38 + 68×rows`)
+      assert.equal(stage.height, 38 + 88 * stage.rows, `w=${width} 容器高 = 38 + 88×rows`)
       assert.equal(stage.nodes.length, stage.count)
       // 容器内 row-major：row = i，col = 0，左对齐。
       stage.nodes.forEach((card, index) => {
         assert.equal(card.row, index)
         assert.equal(card.col, 0)
-        assert.ok(Math.abs(card.y - (stage.y + 41 + index * 68)) < 0.01)
+        assert.ok(Math.abs(card.y - (stage.y + 41 + index * 88)) < 0.01)
         assert.ok(Math.abs(card.x - (stage.x + 9)) < 0.01)
       })
       // r84：同层容器并排顶对齐、水平留 28px 走廊；宽度不够时撑宽（不竖排、不横向滚动）。

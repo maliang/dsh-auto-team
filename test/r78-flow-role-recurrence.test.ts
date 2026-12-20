@@ -306,9 +306,10 @@ test('r78→r84 FlowCanvas 文案：「依赖层级/角色容器」而非「角�
   assert.match(aria, /实线箭头表示上游已完成，虚线表示上游未完成/)
   assert.equal(/波次|链路|角色列/.test(aria), false)
   const legend = nodes.find((x) => x.props['data-flow-legend'] !== undefined)!
-  assert.equal(legend.props.title, '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；实线 = 上游已完成；虚线 = 上游未完成')
+  assert.equal(legend.props.title, '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」；实线 = 上游已完成；虚线 = 上游未完成')
   const legendText = text(legend)
   assert.match(legendText, /同层同一角色的任务 = 一个角色容器/)
+  assert.match(legendText, /箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」/)
   assert.match(legendText, /实线 = 上游已完成/)
   assert.match(legendText, /虚线 = 上游未完成/)
   const tierHeads = nodes.filter((x) => x.props['data-flow-tier-head'] !== undefined)

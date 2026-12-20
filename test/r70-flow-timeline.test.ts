@@ -72,13 +72,13 @@ test('r70①②（r84）：无依赖边同层按角色建容器（计划序首�
   )
   // 三容器同层并排，320 宽放不下 → 各 258 宽撑到 854。
   assert.equal(layout.width, 854)
-  assert.equal(layout.height, 224)
+  assert.equal(layout.height, 264)
   assert.equal(layout.levels.length, 1)
-  assert.equal(layout.levels[0]!.height, 200)
+  assert.equal(layout.levels[0]!.height, 240)
   assert.deepEqual(layout.stages.map((s) => [s.key, s.level, s.col, s.x, s.y, s.width, s.height]), [
-    ['stage:0:0:pm', 0, 0, 12, 38, 258, 106],
-    ['stage:0:1:dev', 0, 1, 298, 38, 258, 174],
-    ['stage:0:2:qa', 0, 2, 584, 38, 258, 106],
+    ['stage:0:0:pm', 0, 0, 12, 38, 258, 126],
+    ['stage:0:1:dev', 0, 1, 298, 38, 258, 214],
+    ['stage:0:2:qa', 0, 2, 584, 38, 258, 126],
   ])
   // 同层容器互不重叠（x 间距 = 容器宽 + 28 gap）。
   for (let i = 1; i < layout.stages.length; i += 1) {
@@ -98,13 +98,13 @@ test('r70③④：容器内网格 row-major（≥504 两列）；无时间任务
   // dev 同层：a 无时间、b@9:00、c@8:00 → 容器内 c,b,a；W=530 → 容器 506 ≥504 → 两列。
   const layout = flowLayoutOf(flowOf([nodeOf('a', undefined), nodeOf('b', at(0, 9)), nodeOf('c', at(0, 8))]), 530)
   assert.equal(layout.width, 530)
-  assert.equal(layout.height, 224)
+  assert.equal(layout.height, 264)
   const stage = layout.stages[0]!
-  assert.deepEqual([stage.cols, stage.rows, stage.width, stage.height], [2, 2, 506, 174])
+  assert.deepEqual([stage.cols, stage.rows, stage.width, stage.height], [2, 2, 506, 214])
   assert.deepEqual(stage.nodes.map((c) => [c.node.id, c.row, c.col, c.x, c.y, c.width]), [
     ['c', 0, 0, 21, 79, 241],
     ['b', 0, 1, 268, 79, 241],
-    ['a', 1, 0, 21, 147, 241],
+    ['a', 1, 0, 21, 167, 241],
   ])
   // 容器内任意两张卡片矩形不重叠。
   for (let i = 0; i < stage.nodes.length; i += 1) {
@@ -115,12 +115,12 @@ test('r70③④：容器内网格 row-major（≥504 两列）；无时间任务
       assert.equal(overlap, false, `${a.node.id} 与 ${b.node.id} 不得重叠`)
     }
   }
-  // 窄宽（320）单列：无时间任务仍在末尾，行距 68。
+  // 窄宽（320）单列：无时间任务仍在末尾，行距 88。
   const narrow = flowLayoutOf(flowOf([nodeOf('a', undefined), nodeOf('b', at(0, 9)), nodeOf('c', at(0, 8))]), 320)
   const s = narrow.stages[0]!
-  assert.deepEqual([s.cols, s.rows, s.height], [1, 3, 242])
+  assert.deepEqual([s.cols, s.rows, s.height], [1, 3, 302])
   assert.deepEqual(s.nodes.map((c) => [c.node.id, c.row, c.col, c.y - s.y]), [
-    ['c', 0, 0, 41], ['b', 1, 0, 109], ['a', 2, 0, 177],
+    ['c', 0, 0, 41], ['b', 1, 0, 129], ['a', 2, 0, 217],
   ])
 })
 
@@ -193,10 +193,10 @@ test('r70⑥：确定性——同输入两次 deepEqual；无依赖边按角色�
   assert.deepEqual(withEdges.stages.map((s) => s.mainKey), [null, null, 'stage:0:0:dev', 'stage:0:1:qa'])
   assert.deepEqual(withEdges.stages.map((s) => s.nodes.map((c) => c.node.id)), [['t2'], ['t4'], ['t3'], ['t1']])
   assert.equal(withEdges.width, 568)
-  assert.equal(withEdges.height, 316)
+  assert.equal(withEdges.height, 356)
   assert.deepEqual(withEdges.stageLinks.map((l) => [l.key, l.kind, l.fromLevel, l.toLevel, l.fromTask, l.toTask, l.upstreamDone, l.d]), [
-    ['stage:0:1:qa->stage:1:1:pm', 'straight', 0, 1, 't4', 't1', false, 'M 427 144 L 427 198'],
-    ['stage:0:0:dev->stage:1:0:dev', 'straight', 0, 1, 't2', 't3', true, 'M 141 144 L 141 198'],
+    ['stage:0:1:qa->stage:1:1:pm', 'straight', 0, 1, 't4', 't1', false, 'M 427 164 L 427 218'],
+    ['stage:0:0:dev->stage:1:0:dev', 'straight', 0, 1, 't2', 't3', true, 'M 141 164 L 141 218'],
   ])
   // 同开始时刻 → 按计划序稳定；换计划序 → 同一容器内显示序随之变化。
   const tie = flowOf([
@@ -217,35 +217,35 @@ test('r70⑦：空计划合法；单节点几何有限并符合 r84 公式', () 
   }
   const layout = flowLayoutOf(flowOf([nodeOf('only', at(0, 9))]), 320)
   assert.equal(layout.width, 320)
-  assert.equal(layout.height, 156)
+  assert.equal(layout.height, 176)
   assert.equal(layout.levels.length, 1)
   assert.equal(layout.stages.length, 1)
   assert.equal(layout.nodes.length, 1)
   assert.deepEqual(layout.stageLinks, [])
   const stage = layout.stages[0]!
   const card = layout.nodes[0]!
-  // 单节点：level0 y=12；容器 x=12、y=12+26、width=W−24、height=38+68*1=106；卡片 y=容器 y+41。
+  // 单节点：level0 y=12；容器 x=12、y=12+26、width=W−24、height=38+88*1=126；卡片 y=容器 y+41。
   assert.equal(stage.x, FLOW_PADDING)
   assert.equal(stage.y, FLOW_PADDING + FLOW_TIER_LEAD)
   assert.equal(stage.width, 320 - FLOW_PADDING * 2)
   assert.equal(stage.headWidth, stage.width)
-  assert.equal(stage.height, 38 + 68)
+  assert.equal(stage.height, 38 + 88)
   assert.equal(card.width, stage.width - 18)
   assert.equal(card.x, stage.x + 9)
   assert.equal(card.y, stage.y + 41)
   assert.equal(card.height, FLOW_CARD_HEIGHT)
-  assert.equal(layout.height, 24 + (26 + 106))
+  assert.equal(layout.height, 24 + (26 + 126))
   for (const value of [card.x, card.y, card.width, card.height, stage.x, stage.y, stage.width, stage.height, layout.height]) {
     assert.ok(Number.isFinite(value))
   }
   // r84：≥504 宽的容器变两列网格（不再恒定单列）。
   const wide = flowLayoutOf(flowOf([nodeOf('a', null), nodeOf('b', null), nodeOf('c', null)]), 760)
   const ws = wide.stages[0]!
-  assert.deepEqual([ws.cols, ws.rows, ws.width, ws.height], [2, 2, 736, 174])
+  assert.deepEqual([ws.cols, ws.rows, ws.width, ws.height], [2, 2, 736, 214])
   assert.deepEqual(ws.nodes.map((c) => [c.node.id, c.row, c.col, c.width, c.x, c.y]), [
     ['a', 0, 0, 356, 21, 79],
     ['b', 0, 1, 356, 383, 79],
-    ['c', 1, 0, 356, 21, 147],
+    ['c', 1, 0, 356, 21, 167],
   ])
 })
 

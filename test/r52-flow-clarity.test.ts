@@ -34,6 +34,7 @@ import type { FlowEdgeView, FlowNodeView, FlowView, TaskStatus } from '../src/sh
 
 const ROOT = new URL('../', import.meta.url)
 const FLOW_SOURCE = readFileSync(new URL('src/client/views/FlowCanvas.tsx', ROOT), 'utf8')
+const VIEWMODEL_SOURCE = readFileSync(new URL('src/client/viewmodel.ts', ROOT), 'utf8')
 
 /* ────────────────────────── 夹具 ────────────────────────── */
 
@@ -144,7 +145,7 @@ test('r52②：任意面板宽度下，容器内卡片两两不重叠、不越�
       assert.equal(stage.cols, 1, `w=${width} 258 宽容器恒单列`)
       assert.equal(stage.rows, stage.count)
       assert.equal(stage.headHeight, FLOW_STAGE_HEAD_HEIGHT)
-      assert.equal(stage.height, 38 + 68 * stage.rows)
+      assert.equal(stage.height, 38 + 88 * stage.rows)
       for (const [i, a] of stage.nodes.entries()) {
         num(a.x, 'card.x'); num(a.y, 'card.y'); num(a.width, 'card.width'); num(a.height, 'card.height')
         assert.equal(a.height, FLOW_CARD_HEIGHT)
@@ -329,10 +330,11 @@ test('r52⑤：两色区分实/虚线连接线，图例文字给出含义（不�
   // 依赖徽标：pending>0 用 warn 色 + 数字（↑N）+ title 全文；pending=0 不用警示色。
   assert.match(css, /\[data-flow-dep\]\[data-pending\]:not\(\[data-pending="0"\]\)\s*\{[^}]*color:\s*var\(--dsw-alias-state-warn-primary/)
   assert.match(FLOW_SOURCE, /data-flow-dep[\s\S]{0,200}?data-pending=\{String\(card\.upstreamPending\)\}/)
-  assert.match(FLOW_SOURCE, /`↑\$\{depCount\}`/)
-  assert.match(FLOW_SOURCE, /（\$\{\s*card\.upstreamPending > 0\s*\?\s*`\$\{card\.upstreamPending\} 项未完成`\s*:\s*'均已完成'\s*\}/) // 语义回退：只要含「项未完成 / 均已完成」两种文案
-  assert.match(FLOW_SOURCE, /\$\{card\.upstreamPending\} 项未完成/)
-  assert.match(FLOW_SOURCE, /'均已完成'/)
+  assert.match(FLOW_SOURCE, /`↑\$\{card\.upstream\.length\}`/, 'r86：↑N 数全量有效上游任务')
+  // r86：依赖徽标文案由 viewmodel 的纯函数给出（不再在组件里拼接）。
+  assert.match(VIEWMODEL_SOURCE, /（\$\{\s*pending > 0\s*\?\s*`\$\{pending\} 项未完成`\s*:\s*'均已完成'\s*\}/) // 语义回退：只要含「项未完成 / 均已完成」两种文案
+  assert.match(VIEWMODEL_SOURCE, /\$\{pending\} 项未完成/)
+  assert.match(VIEWMODEL_SOURCE, /'均已完成'/)
 })
 
 test('r52⑤：聚焦只在卡片自身与画布上表达（outline），旧 data-edge-focus / 透明度降噪已删', () => {

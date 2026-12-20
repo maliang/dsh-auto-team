@@ -137,17 +137,17 @@ test('r16 布局（r84）：依赖层级分层、同层同角色同主父聚合�
   const layout = flowLayoutOf(flow, 296)
   // K=2 列（level0 dev 游离根占 col1）→ C=272 < 2×258+28 → 撑宽 568。
   assert.equal(layout.width, 568)
-  assert.equal(layout.height, 544)
+  assert.equal(layout.height, 624)
   assert.deepEqual(layout.levels.map((l) => [l.key, l.level, l.y, l.height, l.count, l.containerCount]), [
-    ['tier:0', 0, 12, 132, 2, 2],
-    ['tier:1', 1, 172, 200, 2, 1],
-    ['tier:2', 2, 400, 132, 1, 1],
+    ['tier:0', 0, 12, 152, 2, 2],
+    ['tier:1', 1, 192, 240, 2, 1],
+    ['tier:2', 2, 460, 152, 1, 1],
   ])
   assert.deepEqual(layout.stages.map((s) => [s.key, s.index, s.level, s.col, s.x, s.y, s.width, s.height]), [
-    ['stage:0:0:pm', 0, 0, 0, 12, 38, 258, 106],
-    ['stage:0:1:dev', 1, 0, 1, 298, 38, 258, 106],
-    ['stage:1:0:dev', 2, 1, 0, 12, 198, 258, 174],
-    ['stage:2:0:qa', 3, 2, 0, 12, 426, 258, 106],
+    ['stage:0:0:pm', 0, 0, 0, 12, 38, 258, 126],
+    ['stage:0:1:dev', 1, 0, 1, 298, 38, 258, 126],
+    ['stage:1:0:dev', 2, 1, 0, 12, 218, 258, 214],
+    ['stage:2:0:qa', 3, 2, 0, 12, 486, 258, 126],
   ])
   // t5 是无入边的游离 dev 根（level0），不与 level1 的 dev 容器合并；同层同角色不同主父不聚合。
   assert.deepEqual(layout.stages.map((s) => s.mainKey), [null, null, 'stage:0:0:pm', 'stage:1:0:dev'])
@@ -165,7 +165,7 @@ test('r16 布局（r84）：依赖层级分层、同层同角色同主父聚合�
   assert.equal(t4.stageKey, 'stage:2:0:qa')
   assert.equal(t4.row, 0)
   assert.equal(t4.col, 0)
-  assert.deepEqual([t4.x, t4.y, t4.width, t4.height], [21, 467, 240, 56])
+  assert.deepEqual([t4.x, t4.y, t4.width, t4.height], [21, 527, 240, 76])
   // 容器头尺寸。
   for (const s of layout.stages) {
     assert.equal(s.headHeight, FLOW_STAGE_HEAD_HEIGHT)
@@ -178,35 +178,35 @@ test('r16 布局（r84）：依赖层级分层、同层同角色同主父聚合�
   assert.equal(dev1.y, layout.levels[1]!.y + 26)
 })
 
-test('r16 布局（r84）：单容器宽度 <282 撑宽、≥282 均分、≥504 才两列；卡行距 68', () => {
+test('r16 布局（r86）：单容器宽度 <282 撑宽、≥282 均分、≥504 才两列；卡行距 88', () => {
   const flow = flowOf(['a', 'b', 'c', 'd'].map((id) => nodeOf(id, 'pending')))
   // 单角色宽 240 → 内容 216 不够 → 撑到 258（整图 282）；卡 240 宽单列 4 行。
   const narrow = flowLayoutOf(flow, 240)
   assert.equal(narrow.width, 282)
-  assert.equal(narrow.height, 360)
-  assert.deepEqual([narrow.stages[0]!.x, narrow.stages[0]!.y, narrow.stages[0]!.width, narrow.stages[0]!.height], [12, 38, 258, 310])
+  assert.equal(narrow.height, 440)
+  assert.deepEqual([narrow.stages[0]!.x, narrow.stages[0]!.y, narrow.stages[0]!.width, narrow.stages[0]!.height], [12, 38, 258, 390])
   assert.equal(narrow.stages[0]!.cols, 1)
   assert.equal(narrow.stages[0]!.rows, 4)
   assert.deepEqual(narrow.nodes.map((c) => [c.x, c.y, c.width]), [
-    [21, 79, 240], [21, 147, 240], [21, 215, 240], [21, 283, 240],
+    [21, 79, 240], [21, 167, 240], [21, 255, 240], [21, 343, 240],
   ])
   // 320 → 296 容器，单列卡宽 278（296-18）。
   const w320 = flowLayoutOf(flow, 320)
   assert.equal(w320.width, 320)
   assert.deepEqual([w320.stages[0]!.width, w320.stages[0]!.cols, w320.stages[0]!.rows], [296, 1, 4])
   assert.equal(w320.nodes[0]!.width, 278)
-  // 530 → 506 容器 ≥504 → 两列网格：卡宽 (506-18-6)/2=241，行高 68。
+  // 530 → 506 容器 ≥504 → 两列网格：卡宽 (506-18-6)/2=241，行高 88。
   const two = flowLayoutOf(flow, 530)
-  assert.equal(two.height, 224)
-  assert.deepEqual([two.stages[0]!.cols, two.stages[0]!.rows, two.stages[0]!.height], [2, 2, 174])
+  assert.equal(two.height, 264)
+  assert.deepEqual([two.stages[0]!.cols, two.stages[0]!.rows, two.stages[0]!.height], [2, 2, 214])
   assert.deepEqual(two.nodes.map((c) => [c.row, c.col, c.x, c.y, c.width]), [
-    [0, 0, 21, 79, 241], [0, 1, 268, 79, 241], [1, 0, 21, 147, 241], [1, 1, 268, 147, 241],
+    [0, 0, 21, 79, 241], [0, 1, 268, 79, 241], [1, 0, 21, 167, 241], [1, 1, 268, 167, 241],
   ])
-  // 760 → 736 容器，两列卡宽 (736-18-6)/2=356；仍 2 行 174 高。
+  // 760 → 736 容器，两列卡宽 (736-18-6)/2=356；仍 2 行 214 高。
   const wide = flowLayoutOf(flow, 760)
-  assert.equal(wide.height, 224)
+  assert.equal(wide.height, 264)
   assert.deepEqual(wide.nodes.map((c) => [c.x, c.y, c.width]), [
-    [21, 79, 356], [383, 79, 356], [21, 147, 356], [383, 147, 356],
+    [21, 79, 356], [383, 79, 356], [21, 167, 356], [383, 167, 356],
   ])
   // 非有限宽度回退 240（同样撑到 282）。
   for (const bad of [Number.NaN, undefined as unknown as number]) {
@@ -227,12 +227,12 @@ test('r16 布局（r84）：连线是容器级的——同列上下直线、边�
   assert.deepEqual(layout.stageLinks[1]!.edges, ['t2->t4', 't3->t4'])
   assert.equal(layout.stageLinks[0]!.upstreamDone, true)
   assert.equal(layout.stageLinks[1]!.upstreamDone, false, '本对贡献边有一条 upstreamDone=false → 虚线')
-  assert.equal(layout.stageLinks[0]!.d, 'M 141 144 L 141 198')
-  assert.equal(layout.stageLinks[1]!.d, 'M 141 372 L 141 426')
+  assert.equal(layout.stageLinks[0]!.d, 'M 141 164 L 141 218')
+  assert.equal(layout.stageLinks[1]!.d, 'M 141 432 L 141 486')
   // 760 宽（容器 354 宽 → 中心 189）。
   const wide = flowLayoutOf(flow, 760)
   assert.equal(wide.width, 760)
-  assert.equal(wide.stageLinks[0]!.d, 'M 189 144 L 189 198')
+  assert.equal(wide.stageLinks[0]!.d, 'M 189 164 L 189 218')
   // 无依赖边零连线；单容器零连线。
   assert.deepEqual(flowLayoutOf(flowOf([nodeOf('a', 'pending'), nodeOf('b', 'pending')]), 296).stageLinks, [])
 })
@@ -545,19 +545,20 @@ test('r16 渲染（r84）：多层多容器——层级头/容器头/容器级�
   assert.deepEqual(links.map((l) => l.props['data-flow-link-from-level']), ['0', '1'])
   assert.deepEqual(links.map((l) => l.props['data-flow-link-to-level']), ['1', '2'])
   assert.deepEqual(links.map((l) => l.props['data-upstream-done']), ['true', 'false'])
-  assert.deepEqual(links.map((l) => l.props.d), ['M 141 144 L 141 198', 'M 141 372 L 141 426'])
+  assert.deepEqual(links.map((l) => l.props.d), ['M 141 164 L 141 218', 'M 141 432 L 141 486'])
   assert.deepEqual(byHook(nodes, 'data-flow-arrow').map((m) => m.props['data-flow-arrow']), ['done', 'undone'])
   assert.match(String(links[0]!.props.markerEnd), /-done\)$/)
   assert.match(String(links[1]!.props.markerEnd), /-undone\)$/)
 
-  // 图例：层级/容器/两色线三段（文字不只靠颜色）。
+  // 图例：层级/容器/相邻层说明/两色线四段（文字不只靠颜色）。
   const legend = byHook(nodes, 'data-flow-legend')[0]!
   assert.ok(legend)
   const legendText = textOf(legend.props.children)
-  for (const part of ['自上而下 = 依赖层级', '同层同一角色的任务 = 一个角色容器', '实线 = 上游已完成', '虚线 = 上游未完成']) {
+  for (const part of ['自上而下 = 依赖层级', '同层同一角色的任务 = 一个角色容器', '箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」', '实线 = 上游已完成', '虚线 = 上游未完成']) {
     assert.ok(legendText.includes(part), `图例缺「${part}」`)
   }
-  assert.equal(legend.props.title, '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；实线 = 上游已完成；虚线 = 上游未完成')
+  assert.equal(legend.props.title, '自上而下 = 依赖层级；同层同一角色的任务 = 一个角色容器；箭头只连相邻层；跨层与同层依赖看卡片「依赖 …」；实线 = 上游已完成；虚线 = 上游未完成')
+  assert.equal(byHook(nodes, 'data-legend-adjacent').length, 1)
   assert.equal(byHook(nodes, 'data-legend-levels').length, 1)
   assert.equal(byHook(nodes, 'data-legend-containers').length, 1)
   assert.deepEqual(nodes.filter((n) => n.props['data-legend-line'] !== undefined).map((n) => n.props['data-legend-line']), ['solid', 'dashed'])
@@ -566,7 +567,7 @@ test('r16 渲染（r84）：多层多容器——层级头/容器头/容器级�
   const canvas = byHook(nodes, 'data-flow-canvas')[0]!
   assert.equal(
     canvas.props['aria-label'],
-    '依赖流程图，共 3 层（依赖层级）、4 个角色容器、5 个任务；每层自上而下，同一层内角色容器从左到右；实线箭头表示上游已完成，虚线表示上游未完成',
+    '依赖流程图，共 3 层（依赖层级）、4 个角色容器、5 个任务；每层自上而下，同一层内角色容器从左到右；箭头只连相邻层，跨层与同层依赖写在卡片「依赖 …」里；实线箭头表示上游已完成，虚线表示上游未完成',
   )
   const heads = byHook(nodes, 'data-flow-stage-head')
   assert.equal(heads[0]!.props['aria-label'], '第 1 层角色容器：产品经理，共 1 个任务，全部完成')
@@ -588,8 +589,8 @@ test('r16 渲染（r84）：多层多容器——层级头/容器头/容器级�
   assert.equal(t4Dep.props.title, '上游：t2、t3（1 项未完成）')
   assert.equal(textOf(t4Dep.props.children), '↑2')
   assert.equal(depOf('t2').props.title, '上游：t1（均已完成）')
-  assert.match(String(btnOf('t4').props.title), /；上游 t2、t3（1 项未完成）$/)
-  assert.match(String(btnOf('t4').props['aria-label']), /，上游 2 项，1 项未完成$/)
+  assert.match(String(btnOf('t4').props.title), /；依赖 t2、t3（1 项未完成）$/)
+  assert.match(String(btnOf('t4').props['aria-label']), /，依赖 t2、t3（共 2 项，1 项未完成）$/)
   // 卡片可见角色名前缀（r71 不回归）。
   const t4Role = byHook(elementsOf(btnOf('t4').props.children), 'data-flow-node-role')[0]!
   assert.equal(textOf(t4Role.props.children), 'QA 测试工程师')
