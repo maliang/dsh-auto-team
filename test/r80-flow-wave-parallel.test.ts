@@ -318,7 +318,8 @@ test('r80→r84⑥ key/index/count/allDone/name/icon 与角色容器口径', () 
     flowStageIconOf('qa', 'qa'),
   ])
   assert.equal(layout.stages[1]!.headHeight, FLOW_STAGE_HEAD_HEIGHT)
-  assert.equal(layout.stages[1]!.headWidth, layout.stages[1]!.width)
+  // r87：头宽 = 容器宽 − 2×1px 边框
+  assert.equal(layout.stages[1]!.headWidth, layout.stages[1]!.width - 2)
   assert.deepEqual(layout.levels.map((lv) => [lv.key, lv.level, lv.containerCount, lv.count]), [
     ['tier:0', 0, 3, 4],
   ])

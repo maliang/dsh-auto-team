@@ -2168,11 +2168,18 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const pending = pendingViewOf(state?.pendingConfirmation, at)
     // r26：当前 run 与历史行共用同一组阶段计数（与 `RunSummary` 的四个字段同构）。
     const runCounts = runStageCountsOf(state)
+    // r88：分配模式与理由只透出宿主真正记录的值；旧 run（或字段非法）→ 字段缺席，客户端不补猜。
+    const allocation = state?.plan.allocation
+    const allocationReason = state?.plan.allocationReason
 
     return {
       enabled: flags[sessionId]?.enabled === true,
       runId: state?.plan.runId,
       planStatus: state?.plan.status,
+      ...(allocation === 'solo' || allocation === 'team' ? { allocation } : {}),
+      ...(typeof allocationReason === 'string' && allocationReason.trim() !== ''
+        ? { allocationReason }
+        : {}),
       plannedAt: state?.plannedAt,
       // r21：目标全文与修订史（含「需求修订」段落）。缺省时字段缺席，客户端显示「不可得」而不是空串。
       ...(state?.plan.goal === undefined ? {} : { goal: state.plan.goal }),

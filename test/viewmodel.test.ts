@@ -1156,8 +1156,9 @@ test('flowLayoutOf（r84）：无依赖边按角色建容器，容器内按 star
   const qa = layout.stages[1]!
   assert.deepEqual([dev.x, dev.y, dev.width, dev.height, dev.cols, dev.rows], [12, 38, 258, 390, 1, 4])
   assert.deepEqual([qa.x, qa.y, qa.width, qa.height, qa.cols, qa.rows], [298, 38, 258, 126, 1, 1])
-  assert.deepEqual([dev.headWidth, dev.headHeight], [258, 32])
-  assert.deepEqual([qa.headWidth, qa.headHeight], [258, 32])
+  // r87：头宽 = 容器宽 − 2×1px 边框
+  assert.deepEqual([dev.headWidth, dev.headHeight], [256, 32])
+  assert.deepEqual([qa.headWidth, qa.headHeight], [256, 32])
   assert.deepEqual(dev.nodes.map((c) => c.node.id), ['t1', 't5', 't4', 't3'], '容器内按 startAt 升序；无时间排末尾')
   assert.deepEqual(qa.nodes.map((c) => c.node.id), ['t2'])
   assert.deepEqual(dev.nodes.map((c) => [c.row, c.col]), [[0, 0], [1, 0], [2, 0], [3, 0]])

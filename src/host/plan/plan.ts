@@ -1,8 +1,9 @@
 /**
  * 计划构造、续派与规范化。依赖 graph.ts 的纯校验，自身也不碰宿主服务（只碰 fs 由 store 负责）。
  */
-import type { Plan, PlanRevision, PlanTask, TaskStatus } from '../../shared/types.ts'
+import type { AllocationMode, Plan, PlanRevision, PlanTask, TaskStatus } from '../../shared/types.ts'
 import { DEFAULT_MAX_CONCURRENT, MAX_CONCURRENT_LIMIT } from '../config.ts'
+import { deriveAllocation, validateSoloRoles } from './allocation.ts'
 import { validateGraph } from './graph.ts'
 
 export interface PlanDraftTask {
@@ -21,6 +22,8 @@ export interface PlanDraft {
   sessionId: string
   goal?: string
   maxConcurrent?: number
+  /** r88：显式指定的分配模式（solo / team）；缺省由任务推导。 */
+  allocation?: AllocationMode
   tasks: PlanDraftTask[]
 }
 
@@ -35,6 +38,49 @@ function scopesOf(input: readonly string[] | undefined): string[] {
     scopes.push(scope)
   }
   return scopes
+}
+
+/**
+ * r88：解析最终分配模式与理由（显式优先，缺省推导）。
+ * 失败（显式 solo 却出现多角色 / 非法值）返回人话原因，由 buildPlan 原样转成 `{ok:false}`。
+ */
+function resolveAllocation(
+  tasks: readonly PlanTask[],
+  explicit: AllocationMode | undefined,
+): { ok: true; allocation: AllocationMode; reason: string } | { ok: false; reason: string } {
+  if (explicit !== undefined && explicit !== 'solo' && explicit !== 'team') {
+    return { ok: false, reason: `allocation 只能是 solo 或 team（收到「${String(explicit)}」）` }
+  }
+  if (explicit === 'solo') {
+    const check = validateSoloRoles(tasks)
+    if (!check.ok) {
+      return { ok: false, reason: `显式指定 solo 不可行：${check.reason}（要多人协作请改为 team）` }
+    }
+    return { ok: true, allocation: 'solo', reason: '显式指定 solo：单 agent 串行完成，maxConcurrent 固定为 1' }
+  }
+  if (explicit === 'team') {
+    if (tasks.length <= 1) {
+      return {
+        ok: true,
+        allocation: 'solo',
+        reason: '仅 1 张任务卡，即使显式指定 team 也按 solo 分配（单 agent 串行），maxConcurrent 固定为 1',
+      }
+    }
+    return { ok: true, allocation: 'team', reason: '显式指定 team：按 team 多 agent 并行协作，并发上限按 maxConcurrent 生效' }
+  }
+  const derived = deriveAllocation(tasks)
+  return { ok: true, allocation: derived.allocation, reason: derived.reason }
+}
+
+/**
+ * r88：solo 计划的角色锁。
+ * - 非 solo（含旧计划没有 allocation 字段）→ `null`（不启用角色约束，旧行为不变）；
+ * - solo → 现有任务唯一角色；现有任务为空/角色不唯一时返回 undefined（只要求结果至多一个角色）。
+ */
+function soloRoleLockOf(plan: Plan): string | undefined | null {
+  if (plan.allocation !== 'solo') return null
+  const roles = new Set(plan.tasks.map((task) => task.roleId.trim()).filter((role) => role !== ''))
+  return roles.size === 1 ? [...roles][0] : undefined
 }
 
 /** 校验草稿并统一成 Plan；失败返回中文原因（面板与工具都直接展示）。 */
@@ -61,8 +107,14 @@ export function buildPlan(draft: PlanDraft, runId: string, now: number): { ok: t
   const check = validateGraph(tasks.map((task) => ({ id: task.id, dependsOn: task.dependsOn })))
   if (!check.ok) return { ok: false, reason: check.reason }
 
+  // r88：分配模式（显式优先；缺省按规则推导）。显式 solo 多角色 → 整单拒绝。
+  const allocated = resolveAllocation(tasks, draft.allocation)
+  if (!allocated.ok) return allocated
+
   const requested = draft.maxConcurrent ?? DEFAULT_MAX_CONCURRENT
-  const maxConcurrent = Math.min(Math.max(1, requested), MAX_CONCURRENT_LIMIT)
+  // solo 是单 agent 串行：无论草稿给了多少并发上限，都强制为 1
+  const maxConcurrent =
+    allocated.allocation === 'solo' ? 1 : Math.min(Math.max(1, requested), MAX_CONCURRENT_LIMIT)
 
   // r14 AC-15：目标原文必须落盘 —— r13 的 PlanDraft 有 goal，但装配时被丢掉了，
   // 于是项目页只能拿 runId 当标题。空串等同于没写（不写可选字段，旧夹具形状不变）。
@@ -75,6 +127,8 @@ export function buildPlan(draft: PlanDraft, runId: string, now: number): { ok: t
     status: 'draft',
     tasks,
     maxConcurrent,
+    allocation: allocated.allocation,
+    allocationReason: allocated.reason,
   }
   if (goal !== '') plan.goal = goal
 
@@ -221,6 +275,15 @@ export function extendPlan(plan: Plan, inputs: readonly PlanDraftTask[], now: nu
   const merged: PlanTask[] = [...plan.tasks, ...candidates]
   const check = validateGraph(merged.map((task) => ({ id: task.id, dependsOn: task.dependsOn })))
   if (!check.ok) return { ok: false, reason: check.reason }
+
+  // r88：solo 计划锁死角色 —— 不能换角色，也不能加入其它角色的任务（旧计划无字段 → 不校验）。
+  const soloRole = soloRoleLockOf(plan)
+  if (soloRole !== null) {
+    const solo = validateSoloRoles(merged, soloRole)
+    if (!solo.ok) {
+      return { ok: false, reason: `这是 solo 计划，不能换角色或加入其它角色的任务：${solo.reason}（要多人协作请新开 team 计划）` }
+    }
+  }
 
   // Plan 的字段集保持不变（不加 updatedAt）：面板的「刚追加」由任务自身的 createdAt/状态表达。
   void now
@@ -460,6 +523,15 @@ export function revisePlan(plan: Plan, input: RevisionInput, now: number): Revis
   const check = validateGraph(nextTasks.map((task) => ({ id: task.id, dependsOn: task.dependsOn })))
   if (!check.ok) return { ok: false, reason: check.reason }
 
+  // r88：solo 计划禁止换角色 / 加其它角色的任务（角色锁取修订前的唯一角色；旧计划无字段 → 不校验）。
+  const soloRole = soloRoleLockOf(plan)
+  if (soloRole !== null) {
+    const solo = validateSoloRoles(nextTasks, soloRole)
+    if (!solo.ok) {
+      return { ok: false, reason: `这是 solo 计划，不能换角色或加入其它角色的任务：${solo.reason}（要多人协作请新开 team 计划）` }
+    }
+  }
+
   const stamp = revisionStamp(now)
   const revision: PlanRevision = {
     at: now,
@@ -478,7 +550,10 @@ export function revisePlan(plan: Plan, input: RevisionInput, now: number): Revis
     revisions: [...(plan.revisions ?? []), revision],
   }
   if (goal !== '') nextPlan.goal = goal
-  if (input.maxConcurrent !== undefined) {
+  if (nextPlan.allocation === 'solo') {
+    // r88：solo 计划恒为单 agent 串行（旧计划没有 allocation 字段 → 走原分支，行为不变）
+    nextPlan.maxConcurrent = 1
+  } else if (input.maxConcurrent !== undefined) {
     nextPlan.maxConcurrent = Math.min(Math.max(1, input.maxConcurrent), MAX_CONCURRENT_LIMIT)
   }
 

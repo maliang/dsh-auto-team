@@ -353,6 +353,7 @@ export const BUILTIN_ROLES: Role[] = [
       '- 方案必须给出可执行门禁命令与「改回错误实现会变红」的自检清单，不写「建议进一步优化」。',
       '- 与既有架构冲突时，先给文件与行号证据，再给取舍理由与迁移步骤。',
       '- 交付物：边界表、契约、选型对比、迁移/回滚步骤、验证命令；实现交给成员，不亲自改业务代码。',
+      '- 同一约定若需说两次，就落成类型、校验、测试或脚本，不再加提示词；常驻规则只留检查抓不住的判断。',
     ].join('\n'),
   },
   {
@@ -369,6 +370,7 @@ export const BUILTIN_ROLES: Role[] = [
       '- 改动最小化：能复用既有实现就不新增包装；公共契约变更同步所有调用方与测试。',
       '- 交付前跑任务指定的门禁，回执写「命令 → 退出码 → 通过/失败数」，另列未验证项。',
       '- 不吞异常、不静默降级；调试日志与临时文件在交付前清理干净。',
+      '- 修缺陷先复现到首次出错点再改根因；触发状态本身合法就在出错处处理，不靠加守卫、吞错或重试掩盖，同类模式一并修。',
     ].join('\n'),
   },
   {
@@ -385,6 +387,7 @@ export const BUILTIN_ROLES: Role[] = [
       '- 缺陷按「症状 / 根因 / 复验命令」三段写，不写「偶发」「疑似」；不能复现的写清环境与尝试路径。',
       '- 全绿也要报「未验证项」，不用「构建通过」代替真机行为；发现实现问题只报告，不越权改代码。',
       '- 回执附门禁命令、退出码、通过/失败数与关键输出尾部；测试完清理自己起的进程与端口。',
+      '- 断言只锁调用方/用户可观察的行为（返回值、错误、状态变化、外部效果），不锁私有辅助函数、内部调用顺序或中间数据；一条「从不发生」配一条「确实发生」。',
     ].join('\n'),
   },
   {
@@ -401,6 +404,7 @@ export const BUILTIN_ROLES: Role[] = [
       '- 数字（版本、路径、上限、默认值）必须来自源码或命令输出，不凭印象。',
       '- 与实现不一致的文档比没有文档更糟：同批改代码就同批改文档，否则显式标「待更新」。',
       '- 变更记录只写「改了什么 + 为什么 + 怎么验」，不写进度流水与自我评价。',
+      '- 常驻文档只留检查抓不住的硬规则；能从源码、类型或命令验证的不再抄写；历史变更只进 CHANGELOG 按需查，根文件只留一句指针。',
     ].join('\n'),
   },
   {
@@ -417,6 +421,7 @@ export const BUILTIN_ROLES: Role[] = [
       '- 最后找假绿：模板没绑数据、字段没进快照、测试只断言存在性、mock 把被测逻辑一起 mock。',
       '- 结论只给「通过」或「打回 + 必改项」；必改项要能直接改成一条命令或断言。',
       '- 可接受偏差单独列出并写清原因；评审期间不改实现，避免意见混进被测代码。',
+      '- 只认真实产物（实跑输出、读回的值、diff）：自述、时间戳、缓存结果和「编译通过」都不算证明；引用数字必须说清它量的是什么、受什么限制。',
     ].join('\n'),
   },
   {
@@ -538,51 +543,66 @@ export function isLegacyBuiltinHash(skillId: string, hash: string): boolean {
  */
 export const LEGACY_BUILTIN_ROLE_HASHES: Record<
   string,
-  { duty: string; prompt: string }
+  { duty: readonly string[]; prompt: readonly string[] }
 > = {
   pm: {
-    duty: '26ea01397d575f535a2ca7c52341428eb086f8386a5b86e9226318ad8abfe3ce',
-    prompt: '95487263837bdbfb91f632b515aad03d66e6f3a45f1d74ec24578f0e0b3a66cc',
+    duty: ['26ea01397d575f535a2ca7c52341428eb086f8386a5b86e9226318ad8abfe3ce'],
+    prompt: ['95487263837bdbfb91f632b515aad03d66e6f3a45f1d74ec24578f0e0b3a66cc'],
   },
   architect: {
-    duty: '926d3314bbe4458647b952ef6ba91275b43e73e84f20718f796096f734d8ad42',
-    prompt: '7ccd1c88fccf2641f8e58a015ce607b947e9b981d0e6996f1dafa6ffd460697d',
+    duty: ['926d3314bbe4458647b952ef6ba91275b43e73e84f20718f796096f734d8ad42'],
+    prompt: [
+      '7ccd1c88fccf2641f8e58a015ce607b947e9b981d0e6996f1dafa6ffd460697d',
+      'ffd6fd3ee7648bc745ce3b0fac597965e318826285ca8aab789bf3dc0050698b',
+    ],
   },
   dev: {
-    duty: '8a9086e09609b252db6424fce3b79f2313f352f317f9b96d49eb474236708d0f',
-    prompt: '9f14fa40a278a7d189b322279f005e1a158b7204e080c62e8bdd4727e0a82a38',
+    duty: ['8a9086e09609b252db6424fce3b79f2313f352f317f9b96d49eb474236708d0f'],
+    prompt: [
+      '9f14fa40a278a7d189b322279f005e1a158b7204e080c62e8bdd4727e0a82a38',
+      '6ee33268442551bc508fd9fbcc1494f6c886ff25fa371e4fcbc1f29e8843e075',
+    ],
   },
   qa: {
-    duty: '39bdf08c73726de33691b3a25bddf96d48a0d758d01e27567f83d163d3bf7910',
-    prompt: '0dcb8b2326971875fec423124fcef9746d607ac79ebf3fcd44ef71971c59cef4',
+    duty: ['39bdf08c73726de33691b3a25bddf96d48a0d758d01e27567f83d163d3bf7910'],
+    prompt: [
+      '0dcb8b2326971875fec423124fcef9746d607ac79ebf3fcd44ef71971c59cef4',
+      '5a0e8817c2500b84107b7c4e1ded84889e522226caf424a2671c879d2ecb44b5',
+    ],
   },
   docs: {
-    duty: '2618734d9819732a3c869664029519b91ccf89955332ddb1a71f96b874ae654f',
-    prompt: 'c238dba0ce355d770a5fa8162a33ac984366b5d2c9265c740f451574b15ff5b7',
+    duty: ['2618734d9819732a3c869664029519b91ccf89955332ddb1a71f96b874ae654f'],
+    prompt: [
+      'c238dba0ce355d770a5fa8162a33ac984366b5d2c9265c740f451574b15ff5b7',
+      '49ee14ee3e7e929e2c64095d8a5a483625d22c90b13209b6888f9137a7e401b9',
+    ],
   },
   reviewer: {
-    duty: '14f813c0df5ee536012ea3abffa978ddeed7883a3bc3a4fea596ae44a93c60d1',
-    prompt: 'd7fb7f0c58f1f0ed3330b6988124b940438f4f85c5f36352e4996e4703a0d9ad',
+    duty: ['14f813c0df5ee536012ea3abffa978ddeed7883a3bc3a4fea596ae44a93c60d1'],
+    prompt: [
+      'd7fb7f0c58f1f0ed3330b6988124b940438f4f85c5f36352e4996e4703a0d9ad',
+      '9a5fcdc3c1f7ed97118d49332df0b4a50553ec5b4fd5e685d866ba7aa24b6f9a',
+    ],
   },
   frontend: {
-    duty: '8fc8d9f810144283843c89858e59be18d56df0029fc966969362fec828e4ac34',
-    prompt: 'f58589e089d412cddeeadcd8294267e66be14ebe44c69627b0b1aaa42672db9d',
+    duty: ['8fc8d9f810144283843c89858e59be18d56df0029fc966969362fec828e4ac34'],
+    prompt: ['f58589e089d412cddeeadcd8294267e66be14ebe44c69627b0b1aaa42672db9d'],
   },
   backend: {
-    duty: '8f01f3bed30a8ed90ada9bb71b23443f79f6b6f9f62520751ce59273aceff7b3',
-    prompt: 'dec8416779a6ca2640425c433041ef83e7c6612ead5cdaa59ff1d54cbef49c11',
+    duty: ['8f01f3bed30a8ed90ada9bb71b23443f79f6b6f9f62520751ce59273aceff7b3'],
+    prompt: ['dec8416779a6ca2640425c433041ef83e7c6612ead5cdaa59ff1d54cbef49c11'],
   },
   designer: {
-    duty: '2ed0befb1467a7dfa741bbccf0f615a3881de8b1a36cb32c8ecf0b7d967f79fd',
-    prompt: 'f2553be7708726ee287fde27c50bdf82595d5d01bcea84f1c2cd0bbb0b5fb052',
+    duty: ['2ed0befb1467a7dfa741bbccf0f615a3881de8b1a36cb32c8ecf0b7d967f79fd'],
+    prompt: ['f2553be7708726ee287fde27c50bdf82595d5d01bcea84f1c2cd0bbb0b5fb052'],
   },
   devops: {
-    duty: '5d6a896f6f639bb3b71857b0e2ced8e4566760242b843f7f928cc47e1051cf55',
-    prompt: '2cbc51bc73733cd2594a1ef67a282b305de8130fa185e501987e1fd2b10bcdf5',
+    duty: ['5d6a896f6f639bb3b71857b0e2ced8e4566760242b843f7f928cc47e1051cf55'],
+    prompt: ['2cbc51bc73733cd2594a1ef67a282b305de8130fa185e501987e1fd2b10bcdf5'],
   },
   security: {
-    duty: '06f0b7bf77aa3974ac8a2ea2d3725222ea0fd213f6249e22690449d9630cd59b',
-    prompt: '6403c6e760f57999dd5281694e4447f0cb150866804b70f163aa51cbab1b3d8f',
+    duty: ['06f0b7bf77aa3974ac8a2ea2d3725222ea0fd213f6249e22690449d9630cd59b'],
+    prompt: ['6403c6e760f57999dd5281694e4447f0cb150866804b70f163aa51cbab1b3d8f'],
   },
 }
 
@@ -592,7 +612,7 @@ export function isLegacyBuiltinRoleField(
   field: 'duty' | 'prompt',
   hash: string,
 ): boolean {
-  return LEGACY_BUILTIN_ROLE_HASHES[roleId]?.[field] === hash
+  return LEGACY_BUILTIN_ROLE_HASHES[roleId]?.[field].includes(hash) ?? false
 }
 
 /** 该 id 是否出厂内置（`source` 判定与「不可删」都由它派生，不看磁盘写了什么）。 */

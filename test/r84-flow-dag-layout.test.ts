@@ -194,7 +194,8 @@ function assertGeometry(layout: FlowLayout): void {
     finite(stage.width, 'stage.width')
     finite(stage.height, 'stage.height')
     assert.equal(stage.width > 0 && stage.height > 0, true, `${stage.key} 宽高应为正`)
-    assert.equal(stage.headWidth, stage.width)
+    // r87：头是边框内侧 left:0 的 absolute 子元素，宽需扣两侧 1px 边框
+    assert.equal(stage.headWidth, round2(stage.width - 2 * FLOW_STAGE_BORDER))
     assert.equal(stage.headHeight, FLOW_STAGE_HEAD_HEIGHT)
     assert.equal(stage.cols === 1 || stage.cols === 2, true, '容器内列数只能是 1 或 2')
     assert.equal(stage.rows, Math.ceil(stage.count / stage.cols))
@@ -383,13 +384,13 @@ test('r84-A4 黄金夹具 F @1600：容器/层级/卡片/5 条容器级箭头逐
       headHeight: s.headHeight,
     })),
     [
-      { key: 'stage:0:0:a', index: 0, level: 0, col: 0, x: 12, y: 38, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色1', roleKey: 'a', mainKey: null, headWidth: 506.67, headHeight: 32 },
-      { key: 'stage:0:1:b', index: 1, level: 0, col: 1, x: 546.67, y: 38, width: 506.67, height: 214, cols: 2, rows: 2, count: 3, name: '角色2', roleKey: 'b', mainKey: null, headWidth: 506.67, headHeight: 32 },
-      { key: 'stage:1:0:c', index: 2, level: 1, col: 0, x: 12, y: 306, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色3', roleKey: 'c', mainKey: 'stage:0:0:a', headWidth: 506.67, headHeight: 32 },
-      { key: 'stage:1:1:c', index: 3, level: 1, col: 1, x: 546.67, y: 306, width: 506.67, height: 126, cols: 1, rows: 1, count: 1, name: '角色3', roleKey: 'c', mainKey: 'stage:0:1:b', headWidth: 506.67, headHeight: 32 },
-      { key: 'stage:2:0:a', index: 4, level: 2, col: 0, x: 12, y: 486, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色1', roleKey: 'a', mainKey: 'stage:1:0:c', headWidth: 506.67, headHeight: 32 },
-      { key: 'stage:2:1:d', index: 5, level: 2, col: 1, x: 546.67, y: 486, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色4', roleKey: 'd', mainKey: 'stage:1:1:c', headWidth: 506.67, headHeight: 32 },
-      { key: 'stage:2:2:e', index: 6, level: 2, col: 2, x: 1081.33, y: 486, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色5', roleKey: 'e', mainKey: 'stage:1:1:c', headWidth: 506.67, headHeight: 32 },
+      { key: 'stage:0:0:a', index: 0, level: 0, col: 0, x: 12, y: 38, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色1', roleKey: 'a', mainKey: null, headWidth: 504.67, headHeight: 32 },
+      { key: 'stage:0:1:b', index: 1, level: 0, col: 1, x: 546.67, y: 38, width: 506.67, height: 214, cols: 2, rows: 2, count: 3, name: '角色2', roleKey: 'b', mainKey: null, headWidth: 504.67, headHeight: 32 },
+      { key: 'stage:1:0:c', index: 2, level: 1, col: 0, x: 12, y: 306, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色3', roleKey: 'c', mainKey: 'stage:0:0:a', headWidth: 504.67, headHeight: 32 },
+      { key: 'stage:1:1:c', index: 3, level: 1, col: 1, x: 546.67, y: 306, width: 506.67, height: 126, cols: 1, rows: 1, count: 1, name: '角色3', roleKey: 'c', mainKey: 'stage:0:1:b', headWidth: 504.67, headHeight: 32 },
+      { key: 'stage:2:0:a', index: 4, level: 2, col: 0, x: 12, y: 486, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色1', roleKey: 'a', mainKey: 'stage:1:0:c', headWidth: 504.67, headHeight: 32 },
+      { key: 'stage:2:1:d', index: 5, level: 2, col: 1, x: 546.67, y: 486, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色4', roleKey: 'd', mainKey: 'stage:1:1:c', headWidth: 504.67, headHeight: 32 },
+      { key: 'stage:2:2:e', index: 6, level: 2, col: 2, x: 1081.33, y: 486, width: 506.67, height: 126, cols: 2, rows: 1, count: 2, name: '角色5', roleKey: 'e', mainKey: 'stage:1:1:c', headWidth: 504.67, headHeight: 32 },
     ],
   )
   assert.deepEqual(

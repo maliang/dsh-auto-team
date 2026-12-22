@@ -202,7 +202,8 @@ test('r75→r84 ⑥：单容器几何——宽度分档（<282 撑到最小容�
     assert.equal(st.x, 12)
     assert.equal(st.y, 12 + FLOW_TIER_LEAD)
     assert.equal(st.height, 126, '2+32+8+76+8 = 126')
-    assert.equal(st.headWidth, colW)
+    // r87：头宽 = 容器宽 − 2×1px 边框
+    assert.equal(st.headWidth, colW - 2)
     assert.equal(st.headHeight, FLOW_STAGE_HEAD_HEIGHT)
     assert.equal(st.cols, 1)
     assert.equal(st.rows, 1)

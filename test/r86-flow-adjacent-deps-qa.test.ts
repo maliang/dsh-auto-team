@@ -732,7 +732,8 @@ function assertLayoutInvariants(layout: FlowLayout, W: number): void {
     assert.equal(s.cols, s.count >= 2 && colW >= 504 ? 2 : 1)
     assert.equal(s.rows, Math.ceil(s.count / s.cols))
     assert.equal(s.height, 38 + 88 * s.rows)
-    assert.equal(s.headWidth, colW)
+    // r87：头宽 = 容器宽 − 2×1px 边框
+    assert.equal(s.headWidth, r2(colW - 2))
     assert.equal(s.headHeight, 32)
     assert.equal(s.count, s.nodes.length)
     assert.equal(s.allDone, s.nodes.every((c) => c.node.status === 'done'))

@@ -323,8 +323,12 @@ test('r19：workspaceOf 抛错不崩，回退到装配 workspace（一次计划�
 test('AC-9/AC-11：add_tasks 幂等 —— 连调两次 added=0、tasks 与 runId 不变', async () => {
   const h = setup()
   const planned = await call(h, 'auto_team_plan', {
-    goal: '先一个任务，再补两个',
-    tasks: [{ title: '第一件', roleId: 'dev', acceptance: 'pnpm typecheck' }],
+    goal: '先两个可并行任务，再补两个',
+    // r88：同角色、互不依赖且写域不冲突的两张卡推导为 team，后续才能追加其它角色的任务。
+    tasks: [
+      { title: '第一件', roleId: 'dev', acceptance: 'pnpm typecheck', writeScopes: ['src/a.ts'] },
+      { title: '第二件', roleId: 'dev', acceptance: 'pnpm typecheck', writeScopes: ['src/b.ts'] },
+    ],
   })
   assert.equal(planned.ok, true)
   const runId = String(planned.runId)
@@ -337,13 +341,13 @@ test('AC-9/AC-11：add_tasks 幂等 —— 连调两次 added=0、tasks 与 runI
   const first = await call(h, 'auto_team_add_tasks', { runId, tasks: payload })
   assert.equal(first.ok, true)
   assert.equal(first.runId, runId, '追加不换 runId（AC-11）')
-  assert.deepEqual(first.added, ['t2', 't9'], 'id 缺省按 t<next> 递增，显式 id 原样保留')
+  assert.deepEqual(first.added, ['t3', 't9'], 'id 缺省按 t<next> 递增，显式 id 原样保留')
   assert.deepEqual(first.skipped, [])
-  assert.equal(first.tasks, 3)
+  assert.equal(first.tasks, 4)
 
   const afterFirst = h.store.load(runId)
   assert.ok(afterFirst)
-  assert.equal(afterFirst.plan.tasks.length, 3, 'tasks.length = 追加前 1 + added 2')
+  assert.equal(afterFirst.plan.tasks.length, 4, 'tasks.length = 追加前 2 + added 2')
   assert.equal(h.store.list().length, 1, '追加不新建 run')
 
   const snapshotAfterFirst = dirSnapshot(h.dir)
@@ -353,7 +357,7 @@ test('AC-9/AC-11：add_tasks 幂等 —— 连调两次 added=0、tasks 与 runI
   assert.deepEqual(second.added, [], '同样内容再来一次必须一条都不加')
   // skipped 回报的是「调用方认得出的标识」：有显式 id 用 id，否则用标题（plan.ts 的既定语义）。
   assert.deepEqual(second.skipped, ['依赖既有任务', 't9'], '被跳过的条目必须逐条回报，模型才知道哪条没进去')
-  assert.equal(second.tasks, 3)
+  assert.equal(second.tasks, 4)
   assert.deepEqual(dirSnapshot(h.dir), snapshotAfterFirst, '全被跳过时不落盘（幂等判据是文件字节都不变）')
 })
 
@@ -441,10 +445,15 @@ test('未启用时 plan / add_tasks 都返回统一文案', async () => {
 
 test('auto_team_plan：缺省并发跟随设置页；显式 maxConcurrent 仍优先', async () => {
   const h = setup({ defaultConcurrency: 6 })
-  const task = { title: '任务', roleId: 'dev', acceptance: 'exit 0' }
-  const fallback = await call(h, 'auto_team_plan', { goal: '目标', tasks: [task] })
+  // r88：只有 ≥2 个互不依赖、写域不重叠的独立变更才推导为 team（solo 固定并发 1）。
+  const tasks = [
+    { title: '任务 A', roleId: 'dev', acceptance: 'exit 0', writeScopes: ['src/a.ts'] },
+    { title: '任务 B', roleId: 'dev', acceptance: 'exit 0', writeScopes: ['src/b.ts'] },
+  ]
+  const fallback = await call(h, 'auto_team_plan', { goal: '目标', tasks })
+  assert.equal(fallback.allocation, 'team')
   assert.equal(fallback.maxConcurrent, 6, '未显式给 maxConcurrent 时必须使用设置页的并发上限')
 
-  const explicit = await call(h, 'auto_team_plan', { goal: '目标', tasks: [task], maxConcurrent: 2 })
+  const explicit = await call(h, 'auto_team_plan', { goal: '目标', tasks, maxConcurrent: 2 })
   assert.equal(explicit.maxConcurrent, 2, '显式值优先于设置默认值')
 })

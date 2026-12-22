@@ -1709,6 +1709,23 @@ export const AUTO_TEAM_CSS = `
   color: var(--dsw-alias-state-error-primary, currentColor);
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, currentColor) 45%, transparent);
 }
+/* r88：分配模式徽标（solo = 单 agent · 串行 / team = 多 agent · 并行）；只用宿主 token。 */
+[data-region="run-head"] [data-run-allocation] {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--dsw-alias-border-l1, currentColor);
+  color: var(--dsw-alias-label-secondary, inherit);
+  white-space: nowrap;
+  font: var(--dsw-font-xxxs-11, 11px/16px sans-serif);
+}
+[data-region="run-head"] [data-run-allocation="team"] {
+  color: var(--dsw-alias-state-business-primary, currentColor);
+  border-color: color-mix(in srgb, var(--dsw-alias-state-business-primary, currentColor) 45%, transparent);
+}
 [data-region="run-head"] [data-auto-team-pause] {
   display: inline-flex;
   align-items: center;

@@ -16,6 +16,7 @@ import { plainSummaryOf } from '../shared/plain-summary.ts'
 import type { TaskActionName } from '../shared/task-actions.ts'
 import { roleStateOf, roleUsageCellOf } from '../shared/role-view.ts'
 import type {
+  AllocationMode,
   CaptainModelView,
   DeviationView,
   DurationCell,
@@ -1881,6 +1882,33 @@ export function inflightOf(state: InflightState): InflightView {
 
 /* ───────────── run 头 ───────────── */
 
+/** r88：分配模式的用户可读标签（唯一文案来源；RunHeader 只渲染，不再拼一份）。 */
+export const ALLOCATION_LABELS: Record<AllocationMode, string> = {
+  solo: '单 agent · 串行',
+  team: '多 agent · 并行',
+}
+
+/** r88：run 头的分配模式徽标（`allocation` 未记录 / 非法 → `undefined`，不显示徽标）。 */
+export interface AllocationBadgeView {
+  allocation: AllocationMode
+  label: string
+  /** 宿主落盘的分配理由（空白 / 缺省时退回标签本身，title 永远有可读文本）。 */
+  title: string
+}
+
+/**
+ * r88：由 `allocation` 生成徽标文案。只认 `solo` / `team`；旧 run 没有该字段时不显示徽标。
+ */
+export function allocationBadgeOf(
+  allocation: AllocationMode | undefined,
+  reason: string | undefined,
+): AllocationBadgeView | undefined {
+  if (allocation !== 'solo' && allocation !== 'team') return undefined
+  const label = ALLOCATION_LABELS[allocation]
+  const detail = typeof reason === 'string' ? reason.trim() : ''
+  return { allocation, label, title: detail === '' ? `分配模式：${label}` : detail }
+}
+
 export interface RunHeadView {
   runId: string
   planStatusLabel: string
@@ -1901,6 +1929,8 @@ export interface RunHeadView {
   downgrade?: string
   /** r21：宿主记录的收口原因（旧 run 没有该字段 → 缺席，界面不占位、不编原因）。 */
   terminationReason?: string
+  /** r88：分配模式徽标（旧 run 没记录 allocation → 缺席，界面不渲染徽标）。 */
+  allocationBadge?: AllocationBadgeView
 }
 
 /**
@@ -1939,6 +1969,8 @@ export function runHeadOf(
   if (detail.terminationReason !== undefined && detail.terminationReason.trim() !== '') {
     head.terminationReason = detail.terminationReason.trim()
   }
+  const allocationBadge = allocationBadgeOf(detail.allocation, detail.allocationReason)
+  if (allocationBadge !== undefined) head.allocationBadge = allocationBadge
   return head
 }
 
@@ -3615,7 +3647,8 @@ export function flowLayoutOf(flow: FlowView, width: number): FlowLayout {
       rows * FLOW_CARD_HEIGHT +
       (rows - 1) * FLOW_CARD_ROW_GAP +
       FLOW_STAGE_PAD_BOTTOM
-    stage.headWidth = colW
+    // r87：头是容器内 left:0 的 absolute 子元素，起点在 1px 边框内侧；宽 2px 会盖住右边框。
+    stage.headWidth = round2(colW - 2 * FLOW_STAGE_BORDER)
     stage.headHeight = FLOW_STAGE_HEAD_HEIGHT
     cardWByStage.set(stage.key, cardW)
   }
@@ -4405,6 +4438,13 @@ export function buildRunDetail(source: RunDetailSource, runId?: string): RunDeta
   if (snapshot.plannedAt) detail.plannedAt = snapshot.plannedAt
   if (duration.endAt) detail.finishedAt = duration.endAt
   if (snapshot.pendingConfirmation) detail.pendingConfirmation = snapshot.pendingConfirmation
+  // r88：分配模式与理由按快照原值透传（旧 run 缺字段 → 详情也缺字段，不补默认）。
+  if (snapshot.allocation === 'solo' || snapshot.allocation === 'team') {
+    detail.allocation = snapshot.allocation
+  }
+  if (typeof snapshot.allocationReason === 'string' && snapshot.allocationReason.trim() !== '') {
+    detail.allocationReason = snapshot.allocationReason
+  }
   const termination = typeof snapshot.terminationReason === 'string' ? snapshot.terminationReason.trim() : ''
   if (termination !== '') detail.terminationReason = termination
   return detail

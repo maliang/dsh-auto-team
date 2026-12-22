@@ -25,7 +25,7 @@ const ROLE_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,31}$/
  * 升到 3 补齐新字段/新角色；升到 4 **只升级内容**，不再 backfill —— 否则会把你
  * 主动清空的 prompt 当成「缺字段」复活。
  */
-const ROLES_SCHEMA_VERSION = 4
+const ROLES_SCHEMA_VERSION = 5
 
 /** 补齐标记文件名：**不带 .json**，避免被 list()/restoreDefaults() 的 `*.json` 扫描当成角色。 */
 const SEED_MARKER = '.seeded'

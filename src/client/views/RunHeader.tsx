@@ -50,6 +50,14 @@ export function RunHeader(props: RunHeaderProps): React.ReactElement {
         <span data-plan-status data-tone={head.planStatusTone} title={head.planStatusDetail}>
           {head.planStatusLabel}
         </span>
+        {head.allocationBadge ? (
+          <span
+            data-run-allocation={head.allocationBadge.allocation}
+            title={head.allocationBadge.title}
+          >
+            {head.allocationBadge.label}
+          </span>
+        ) : null}
         {onTogglePause ? (
           <button
             type="button"

@@ -256,6 +256,14 @@ export interface DeviationView {
   count: number
 }
 
+/**
+ * r88：计划分配模式。
+ * - `solo`：单 agent 串行，只由一个角色完成（maxConcurrent 固定为 1）；
+ * - `team`：多 agent 协作（多角色，或同角色但存在可并行的独立写域任务）。
+ * 旧计划没有这个字段 = r88 之前创建的计划，行为保持不变（不推导、不限制）。
+ */
+export type AllocationMode = 'solo' | 'team'
+
 /** 一份计划（落盘时包在 RunState 里，见 src/host/store.ts）。 */
 export interface Plan {
   runId: string
@@ -269,6 +277,13 @@ export interface Plan {
   goal?: string
   tasks: PlanTask[]
   maxConcurrent: number
+  /**
+   * r88：分配模式（buildPlan 新计划必写；旧计划缺省 = 未记录，不补猜）。
+   * `solo` 的计划 `maxConcurrent` 恒为 1；`team` 按 maxConcurrent 并发。
+   */
+  allocation?: AllocationMode
+  /** r88：分配理由（中文人话，面板原样展示；新计划必写，旧计划缺省）。 */
+  allocationReason?: string
   /** r21 AC-2：历次需求修订（只增不删；旧 run 没有此字段 = 从未修订过）。 */
   revisions?: PlanRevision[]
 }
@@ -931,6 +946,12 @@ export interface RunDetailView {
    * 同一判据。可选以兼容旧夹具；新产出必填。RunHeader 的暂停态只看所选 run 的这份字段。
    */
   paused?: boolean
+  /**
+   * r88：该 run 的分配模式（取自 `plan.allocation`；旧 run 缺省 = 未记录，客户端不补猜）。
+   */
+  allocation?: AllocationMode
+  /** r88：分配理由（取自 `plan.allocationReason`；旧 run 缺省）。 */
+  allocationReason?: string
   plannedAt?: number
   finishedAt?: number
   /** r21：收口原因（与 `finishedAt` 同时落盘；缺省 = 旧 run 没记录，界面不补猜）。 */
@@ -1134,6 +1155,12 @@ export interface PanelSnapshot {
   enabled: boolean
   runId?: string
   planStatus?: PlanStatus
+  /**
+   * r88：当前 run 的分配模式投影（取自 `plan.allocation`；旧 run / 未记录时缺省）。
+   */
+  allocation?: AllocationMode
+  /** r88：当前 run 的分配理由投影（取自 `plan.allocationReason`；缺省 = 未记录）。 */
+  allocationReason?: string
   /**
    * 本次 run 的终止原因（宿主 `state.termination.reason`）。
    *

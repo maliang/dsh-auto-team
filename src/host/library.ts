@@ -278,6 +278,13 @@ export function runDetailOf(
   const members = membersOfState(state, at, roles, roleNames, stallMs)
   if (members !== undefined) detail.members = members
   if (state.project !== undefined) detail.project = state.project
+  // r88：分配模式/理由按盘上原值透出；旧 run 没有该字段 → 保持缺席，界面不补猜。
+  const allocation = state.plan.allocation
+  if (allocation === 'solo' || allocation === 'team') detail.allocation = allocation
+  const allocationReason = state.plan.allocationReason
+  if (typeof allocationReason === 'string' && allocationReason.trim() !== '') {
+    detail.allocationReason = allocationReason
+  }
   // r21：终止原因与结束时刻同源落盘（旧 run 文件没有该字段 → 字段缺席，客户端显示不可得）。
   if (state.termination !== undefined) detail.terminationReason = state.termination.reason
   const finishedAt = finishedAtOf(state)

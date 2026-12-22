@@ -1445,6 +1445,13 @@ function normalizePlan(raw: Record<string, unknown>): Plan | null {
   // r21：需求修订留痕（旧文件没有 = 从未修订；坏条目丢弃而不是让整个 run 读不出来）。
   const revisions = normalizeRevisions(raw.revisions)
   if (revisions.length > 0) plan.revisions = revisions
+  // r88：分配模式与理由（缺省/坏值不补猜；旧计划缺字段不补写，行为不变）。
+  if (raw.allocation === 'solo' || raw.allocation === 'team') {
+    plan.allocation = raw.allocation
+    if (typeof raw.allocationReason === 'string' && raw.allocationReason.trim() !== '') {
+      plan.allocationReason = raw.allocationReason
+    }
+  }
   return plan
 }
 

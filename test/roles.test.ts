@@ -220,7 +220,7 @@ test('seed() 升级路径：r7 安装（标记 schema=2、只有 6 个内置角�
       assert.equal(repo.get(id)?.prompt, BUILTIN_ROLES.find((role) => role.id === id)?.prompt, `${id} 的 prompt 必须是内置原样`)
     }
     assert.equal(repo.get('pm')?.duty, '用户改过的职责', '既有文件只补缺键：用户改过的 duty 不许被覆盖')
-    assert.equal(JSON.parse(readFileSync(join(dir, '.seeded'), 'utf8')).schema, 4, '迁移完成后标记必须升到 4，否则每次启动都重迁')
+    assert.equal(JSON.parse(readFileSync(join(dir, '.seeded'), 'utf8')).schema, 5, '迁移完成后标记必须升到 5，否则每次启动都重迁')
   })
 })
 
@@ -401,7 +401,7 @@ test('restoreDefaults()：把被删掉的内置角色文件补回盘上（不新
   })
 })
 
-test('seed()：schema=3 → 4 只升级未被用户改过的内置 prompt/duty，不复活已清空的 prompt', () => {
+test('seed()：schema=3 → 5 只升级未被用户改过的内置 prompt/duty，不复活已清空的 prompt', () => {
   withRepo((repo, dir) => {
     // 先落一份「旧出厂」角色：prompt/duty 与 legacy 哈希匹配（这里直接写旧正文）。
     const oldPmPrompt = [
@@ -441,6 +441,6 @@ test('seed()：schema=3 → 4 只升级未被用户改过的内置 prompt/duty�
     const qa = JSON.parse(readFileSync(join(dir, 'qa.json'), 'utf8')) as { prompt?: string; duty?: string }
     assert.equal(qa.prompt, '我的自定义 QA 要求', '用户改过的 prompt 逐字保留')
     assert.equal(qa.duty, undefined, '用户清空的 duty 不许被 backfill 复活')
-    assert.equal(JSON.parse(readFileSync(join(dir, '.seeded'), 'utf8')).schema, 4)
+    assert.equal(JSON.parse(readFileSync(join(dir, '.seeded'), 'utf8')).schema, 5)
   })
 })

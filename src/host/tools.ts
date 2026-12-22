@@ -13,6 +13,7 @@
  */
 import type {
   ActResult,
+  AllocationMode,
   MemberBinding,
   MemoryLevel,
   MemoryTopicId,
@@ -654,6 +655,10 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         '把一个目标拆成有依赖的任务图并生成执行计划（不创建任何成员）。每个任务需要 roleId 与 acceptance（可执行的验收命令）。'
         + '**单任务计划合法**：哪怕只有一件小事、只改一处，也必须走这里拆成 1 个任务并派 1 个成员去做——'
         + '简单任务同样属于团队，队长不自己动手。'
+        + '**分配模式 allocation**（可选，缺省自动推导）：小改动、串行或强耦合的改动 → `solo`（单 agent 串行，并发上限固定为 1）；'
+        + '只有 ≥2 个互不依赖、写域不重叠、可并行的独立变更才用 `team`（多 agent 协作）。'
+        + '**切卡按变更单元**（一个可独立验收的完整变更），不按文件数硬切：≤3 个文件只是软提示而非上限；'
+        + '同角色任务由同一成员续聊推进，不为每张卡新建 agent。'
         + `验收命令必须真能执行（exit 0 才算过），可直接用：${ACCEPTANCE_TEMPLATES.join(' / ')}（尖括号换成实际值）。`
         + '返回 runId，派发时必须带上它；后续要加任务用 auto_team_add_tasks，不要新开计划。'
         + '**改代码任务的默认路径**：判断为需要修改代码后，先 plan 再 dispatch；计划落盘即自动派发，不必等用户确认。',
@@ -662,6 +667,14 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         properties: {
           goal: { type: 'string', description: '要达成的目标（revise=true 时是「本次修订的新要求」，会作为「需求修订」段落追加，不覆盖原目标）' },
           maxConcurrent: { type: 'integer', description: '并发上限，缺省使用设置页的并发上限（再受宿主上限约束），硬上限 8' },
+          allocation: {
+            type: 'string',
+            enum: ['solo', 'team'],
+            description:
+              '分配模式：solo=单 agent 串行（maxConcurrent 固定 1）；team=多 agent 并行协作。缺省自动推导：'
+              + '小改动/串行/强耦合→solo，只有 ≥2 个互不依赖、写域不重叠、可并行的独立变更才 team；'
+              + 'revise 时保持原计划分配模式（显式给出不同值会被拒绝）',
+          },
           tasks: {
             type: 'array',
             description: '任务列表（依赖必须指向同一列表里的 id；1 条也合法）。revise=true 时：id 命中既有任务=更新其目标/验收，无 id 或新 id=追加任务',
@@ -694,6 +707,14 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         const at = deps.now()
         const goal = typeof args.goal === 'string' ? args.goal : ''
         const explicitMax = typeof args.maxConcurrent === 'number' ? args.maxConcurrent : undefined
+        const allocationArg = args.allocation as AllocationMode | undefined
+        if (allocationArg !== undefined && allocationArg !== 'solo' && allocationArg !== 'team') {
+          return {
+            ok: false,
+            code: 'BAD_REQUEST',
+            error: `allocation 只能是 solo 或 team（收到「${String(allocationArg)}」）`,
+          }
+        }
         // 新计划缺省跟随设置页；修订只认显式值（不能把用户在旧计划上的 2 悄悄抬成设置值）。
         const newPlanMax = explicitMax ?? deps.defaultConcurrency?.()
         const revise = args.revise === true
@@ -737,6 +758,15 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
               error: `run ${target.plan.runId} ${label}，不能再并入需求修订；请去掉 revise 或换一个在跑的 runId 开新计划`,
             }
           } else {
+            if (allocationArg !== undefined && allocationArg !== target.plan.allocation) {
+              return {
+                ok: false,
+                code: 'BAD_REQUEST',
+                error:
+                  `修订不能改变分配模式（计划 allocation=${target.plan.allocation ?? '未记录'}）；`
+                  + '要切换 solo/team 请去掉 revise 新开计划',
+              }
+            }
             const outcome = await deps.bridge.revise(sessionId, target.plan.runId, {
               goal,
               changeSummary: typeof args.changeSummary === 'string' ? args.changeSummary : undefined,
@@ -756,6 +786,9 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
               runId: outcome.plan.runId,
               plannedAt: target.plannedAt,
               maxConcurrent: outcome.plan.maxConcurrent,
+              ...(outcome.plan.allocation === undefined
+                ? {}
+                : { allocation: outcome.plan.allocation, allocationReason: outcome.plan.allocationReason }),
               tasks: outcome.plan.tasks.map(taskBrief),
               ready: readyTasks(outcome.plan.tasks),
               blocked: blockedTasks(outcome.plan.tasks),
@@ -787,6 +820,7 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
             sessionId,
             goal,
             maxConcurrent: newPlanMax,
+            allocation: allocationArg,
             tasks: scoped.tasks,
           },
           uniqueRunId(deps.store, sessionId, at),
@@ -823,6 +857,8 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
           runId: draft.plan.runId,
           plannedAt: state.plannedAt,
           maxConcurrent: draft.plan.maxConcurrent,
+          allocation: draft.plan.allocation,
+          allocationReason: draft.plan.allocationReason,
           tasks: draft.plan.tasks.map(taskBrief),
           ready: readyTasks(draft.plan.tasks),
           blocked: blockedTasks(draft.plan.tasks),
@@ -994,13 +1030,21 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         const limit = detail === 'full' ? STATUS_MESSAGES_FULL_LIMIT : STATUS_MESSAGES_COMPACT_LIMIT
         const messages = snapshot.messages.slice(-limit)
         // r64：返工/失败任务的解释段（读盘上真值：TaskDetailView 不带 review/lastDispatchError）。
-        const reworkTasks = reworkTaskBriefsOf(runForRework(deps.store, snapshot.runId))
+        const runState = runForRework(deps.store, snapshot.runId)
+        const reworkTasks = reworkTaskBriefsOf(runState)
+        // r88：分配模式以盘上 plan 为准（旧计划/无字段时不补猜），快照投影仅作兜底。
+        const allocation = runState?.plan.allocation ?? snapshot.allocation
+        const allocationReason =
+          runState?.plan.allocation === undefined ? snapshot.allocationReason : runState.plan.allocationReason
         return {
           ok: true,
           enabled: snapshot.enabled,
           runId: snapshot.runId,
           planStatus: snapshot.planStatus,
           plannedAt: snapshot.plannedAt,
+          ...(allocation === undefined
+            ? {}
+            : { allocation, ...(allocationReason === undefined ? {} : { allocationReason }) }),
           progress: progressOf(snapshot.tasks),
           concurrency: snapshot.concurrency,
           tasks: snapshot.tasks.map((task) => ({

@@ -170,7 +170,8 @@ test('r16 布局（r84）：依赖层级分层、同层同角色同主父聚合�
   for (const s of layout.stages) {
     assert.equal(s.headHeight, FLOW_STAGE_HEAD_HEIGHT)
     assert.equal(s.headHeight, 32)
-    assert.equal(s.headWidth, s.width)
+    // r87：头宽 = 容器宽 − 2×1px 边框
+    assert.equal(s.headWidth, s.width - 2)
   }
   // 定位口径：x 取列宽（含 gap），y 按层累加。
   assert.equal(layout.levels[1]!.y, layout.levels[0]!.y + layout.levels[0]!.height + 28)
