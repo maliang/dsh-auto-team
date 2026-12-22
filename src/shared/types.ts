@@ -135,6 +135,13 @@ export interface PlanTask {
   requireRedProof?: boolean
   /** r72：该任务已落盘的最后一份有效红证（是否有效由 shared/red-proof.ts 判）。 */
   redProof?: RedProofEvidence
+  /**
+   * r90：本次门禁尝试的开始时刻（进入 `gate` 时写入；旧 run 缺省，按 `taskTimes[id].startedAt` 判龄）。
+   * 用来区分「本次证据」与上一次尝试残留的旧证据，以及残留 gate 的宽限期起点。
+   */
+  gateAttemptAt?: number
+  /** r90：进入 `gate` 前的任务状态；残留 gate 退回时恢复它，回执收口后清除。 */
+  gatePrevStatus?: TaskStatus
   /** r42：最近一次人工验收结论（门禁通过进入 `review` 时写 pass，打回时写 fail）。 */
   review?: TaskReview
   /**

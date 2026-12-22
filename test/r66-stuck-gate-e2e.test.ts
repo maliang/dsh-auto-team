@@ -160,8 +160,9 @@ test('r66-e2e① 事故复现：t1 gate+exit0 → done、下游 blocked→pendin
     assert.deepEqual(bytesOf(dir), before, '零改动的 tick 不许重写盘面')
     assert.equal(dispatchCalls, 3, '无自愈时只该有开头那一次派发')
 
-    // 幂等守卫的现场：状态被人为/旧快照回灌成 gate，但 evidence 与活动账本还在。
-    // 去掉 `messageId === stuckGateKeyOf(task)` 这一跳，这里会再收尾一次 → changed=1 且盘面被重写。
+    // r90 迁移：状态被人为/旧快照回灌成 gate，但 evidence 与活动账本还在。
+    // 旧实现凭 `messageId === stuckGateKeyOf(task)` 跳过 → 任务永远停在 gate；现在必须真的收尾，
+    // 且同一 attempts 的活动账本不得重复写、attempts 不得被偷扣。真正收口之后下一拍才零改动。
     const replay = store.load(RUN)
     assert.ok(replay)
     store.save({
@@ -171,10 +172,16 @@ test('r66-e2e① 事故复现：t1 gate+exit0 → done、下游 blocked→pendin
         tasks: replay.plan.tasks.map((task) => (task.id === 't1' ? { ...task, status: 'gate' as const } : task)),
       },
     })
-    const bytesAfterRevert = bytesOf(dir)
     const replayed = await watcher.tick()
-    assert.equal(replayed, 0, '同一 attempts 的证据已消费，回灌后重放必须零改动')
-    assert.deepEqual(bytesOf(dir), bytesAfterRevert, '被守卫挡下的重放不许产生任何写盘')
+    assert.equal(replayed, 1, '任务仍在 gate 时必须重新推进，不能凭账本键存在就跳过')
+    const afterReplay = store.load(RUN)
+    assert.ok(afterReplay)
+    assert.equal(afterReplay.plan.tasks[0]?.status, 'done', '重放必须把任务带离 gate 落 done')
+    assert.equal(afterReplay.plan.tasks[0]?.attempts ?? 0, 0, 'done 收尾不得偷扣返工次数')
+    assert.deepEqual(noticeBodies(afterReplay), [`${MARK}t1 已有 exit 0 证据，自动收尾为 done`], '活动账本不得重复写')
+    const bytesAfterReplay = bytesOf(dir)
+    assert.equal(await watcher.tick(), 0, '真正收口后的下一拍必须零改动')
+    assert.deepEqual(bytesOf(dir), bytesAfterReplay, '零改动的 tick 不许产生任何写盘')
   })
 })
 

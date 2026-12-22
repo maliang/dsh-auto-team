@@ -13,7 +13,7 @@ import type { RunState } from '../store.ts'
 import type { RunsStore } from '../store.ts'
 import { PLAN_TERMINAL_STATUSES, STALL_ALERTS_LIMIT } from '../store.ts'
 import type { ActivityEvent, AutoTeamSettings, MemberListSource, PlanTask, RunSummary } from '../../shared/types.ts'
-import { MAX_ATTEMPTS, STALL_MS, STEP_BUDGET, STEP_REMINDER_AT, WATCHER_INTERVAL_MS } from '../config.ts'
+import { GATE_TIMEOUT_MS, MAX_ATTEMPTS, STALL_MS, STEP_BUDGET, STEP_REMINDER_AT, WATCHER_INTERVAL_MS } from '../config.ts'
 import { applyReceipt, needsReviewOf, stuckGateOf } from './dispatch.ts'
 import { appendMessage, makeMessage } from './messages.ts'
 import { releaseScopes } from './scope-locks.ts'
@@ -51,6 +51,13 @@ export interface WatcherDeps {
    * 与 `stallMs` 同一条纪律：判定实现只有一个，上限只做参数。
    */
   maxAttempts?: number
+  /**
+   * r90：单个 await 步（派发 tick / 名单 / 提醒 / 轮询 / 单 run 对账）的等待上限（毫秒）。
+   * 缺省 10s；`0`/非法 = 不设上限（仅测试用）。超时必须告警并释放本轮 `busy`，下一拍照常工作。
+   */
+  awaitTimeoutMs?: number
+  /** r90：门禁超时（残留 gate 宽限期基数；缺省 `config.GATE_TIMEOUT_MS`）。 */
+  gateTimeoutMs?: number
   /**
    * r65：人工验收策略（`settings.reviewPolicy`）。门禁悬空自愈「complete」时与正常回执
    * 同一条口径（`needsReviewOf`）：命中 `src/` 的改动先转 `review`，否则直接 `done`。
@@ -97,6 +104,32 @@ export interface WatcherDeps {
     /** 队长会话 id（run 的 `plan.sessionId`）：定时器回调没有 initiator，靠它取活 caller。 */
     sessionId?: string,
   ): Promise<{ ok: boolean; error?: string }>
+}
+
+/** r90：watcher 内部 await 的缺省等待上限（毫秒）。 */
+export const WATCHER_AWAIT_TIMEOUT_MS = 10_000
+
+/**
+ * r90：给一个可能永不 resolve 的 Promise 加等待上限。
+ *
+ * 超时只让等待方拿到 Error（含「等待超时」字样），底层 Promise 不会被取消，但它的后续
+ * settle 已被 race 接管，不会变成未处理拒绝。调用方负责把超时转成可见告警并释放 busy。
+ */
+export async function withAwaitTimeout<T>(work: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return work
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`${label} 等待超时（${Math.round(timeoutMs)}ms）`))
+        }, timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
 }
 
 export interface ReconcileResult {
@@ -567,7 +600,12 @@ export interface StuckGateAdvanceInput {
   maxAttempts?: number
   /** 人工验收策略：complete 走 `needsReviewOf` 同一口径。 */
   reviewPolicy?: AutoTeamSettings['reviewPolicy']
+  /** r90：门禁超时（残留 gate 宽限期基数；缺省 `config.GATE_TIMEOUT_MS`）。 */
+  gateTimeoutMs?: number
 }
+
+/** r90：残留 gate 宽限期的安全余量（超过「门禁超时 + 余量」仍无本次证据才判残留，避免误退在途 gate）。 */
+const RESIDUE_GRACE_MARGIN_MS = 30_000
 
 export interface StuckGateAdvance {
   state: RunState
@@ -603,38 +641,88 @@ export function advanceStuckGates(state: RunState, input: StuckGateAdvanceInput)
   // 会让历史里一个「已终止」的计划忽然多出一个 done 任务，与终态自相矛盾。
   if (PLAN_TERMINAL_STATUSES.has(state.plan.status)) return idle()
 
+  const residueGraceMs = (input.gateTimeoutMs ?? GATE_TIMEOUT_MS) + RESIDUE_GRACE_MARGIN_MS
   let next = state
   const healedTaskIds: string[] = []
   const reworkTaskIds: string[] = []
   for (const task of state.plan.tasks) {
-    const verdict = stuckGateOf(task)
+    if (task.status !== 'gate') continue
+    // 暂停中的单个任务不推进（与计划暂停同一口径：暂停只掐推进）。
+    if (state.taskPauses?.[task.id] !== undefined) continue
+    const attemptAt = task.gateAttemptAt
     const evidence = task.evidence
-    if (verdict === undefined || evidence === undefined) continue
-    // 证据已消费过：同一次尝试的自愈活动已经写过，说明状态被人为/异常改回了 gate，
-    // 再跑一遍只会多一条活动、并可能二次扣返工次数。
-    const key = stuckGateKeyOf(task)
-    if (next.messages.some((message) => message.messageId === key)) continue
+    // r90 F2：本次门禁尝试开始之后落盘的证据才算本次证据；早于 gateAttemptAt 的是上一次
+    // 尝试的残留，不得拿来把本次 gate 判成 done（旧实现只看 exitCode）。
+    const freshEvidence =
+      evidence !== undefined && (attemptAt === undefined || (evidence.at ?? 0) >= attemptAt) ? evidence : undefined
 
-    const receiptVerdict: 'done' | 'review' | 'rework' =
-      verdict === 'complete' ? (needsReviewOf(task, input.reviewPolicy) ? 'review' : 'done') : 'rework'
-    const advanced = applyReceipt(
-      next,
-      task.id,
-      { verdict: receiptVerdict, evidence },
-      input.now,
-      input.maxAttempts,
-    )
-    if (advanced === next) continue
-    const settledStatus = advanced.plan.tasks.find((item) => item.id === task.id)?.status ?? receiptVerdict
-    const body = `${STUCK_GATE_MARK}${task.id} 已有 exit ${evidence.exitCode} 证据，自动收尾为 ${stuckGateLabelOf(settledStatus)}`
-    // 活动流的来源是 `messages`（bridge.activityOf 逐条投影）—— 写一条 captain → user 的
-    // 账本记录，面板「活动」区就会显示这条自愈，且 messageId 天然充当幂等表。
-    next = appendMessage(advanced, {
+    if (freshEvidence !== undefined) {
+      // r90 边界：用户在本证据之后修订过需求 → 旧证据不再代表本次验收要求，不自动收尾。
+      if (task.revisedAt !== undefined && (freshEvidence.at ?? 0) < task.revisedAt) continue
+      const verdict = stuckGateOf(task)
+      // exitCode = null（超时/被杀）是「不确定」而不是失败也不是通过：维持 gate 留给人工。
+      if (verdict === undefined) continue
+      const key = stuckGateKeyOf(task)
+      // r90 F4：幂等键只表示「活动写过」，不代表状态已推进（t4 现场即 messageId 已在账本而
+      // 任务仍停在 gate）。所以键已存在时仍必须走 applyReceipt 把任务带离 gate，只是不再补写通知。
+      const alreadyNoticed = next.messages.some((message) => message.messageId === key)
+      const receiptVerdict: 'done' | 'review' | 'rework' =
+        verdict === 'complete' ? (needsReviewOf(task, input.reviewPolicy) ? 'review' : 'done') : 'rework'
+      const advanced = applyReceipt(
+        next,
+        task.id,
+        { verdict: receiptVerdict, evidence: freshEvidence },
+        input.now,
+        input.maxAttempts,
+      )
+      if (advanced === next) continue
+      const settledStatus = advanced.plan.tasks.find((item) => item.id === task.id)?.status ?? receiptVerdict
+      if (alreadyNoticed) {
+        next = advanced
+      } else {
+        const body = `${STUCK_GATE_MARK}${task.id} 已有 exit ${freshEvidence.exitCode} 证据，自动收尾为 ${stuckGateLabelOf(settledStatus)}`
+        // 活动流的来源是 `messages`（bridge.activityOf 逐条投影）—— 写一条 captain → user 的
+        // 账本记录，面板「活动」区就会显示这条自愈，且 messageId 天然充当幂等表。
+        next = appendMessage(advanced, {
+          ...makeMessage({ from: 'captain', to: 'user', taskId: task.id, at: input.now, body }),
+          messageId: key,
+        })
+      }
+      healedTaskIds.push(task.id)
+      if (settledStatus === 'rework') reworkTaskIds.push(task.id)
+      continue
+    }
+
+    // r90 F3：gate 且没有本次有效证据 —— 回执链路已经不会再来（t6 现场：gate 停 58 分钟、
+    // 无后续回执）。超过「门禁超时 + 余量」仍无本次证据才判残留，退回进入 gate 前的状态
+    // 等待重新回执/代跑；在途 gate（宽限期内）不动。旧 run 缺 gateAttemptAt，按任务开始时刻判龄。
+    const ageFrom = attemptAt ?? state.taskTimes?.[task.id]?.startedAt ?? state.plannedAt
+    if (ageFrom === undefined || input.now - ageFrom < residueGraceMs) continue
+    // 进入 gate 之后用户已修订需求 → 本次尝试作废，不替用户判定，也不写账本。
+    if (task.revisedAt !== undefined && task.revisedAt > ageFrom) continue
+    const key = `stuck-gate-residue:${task.id}:${attemptAt ?? 0}`
+    if (next.messages.some((message) => message.messageId === key)) continue
+    const prev = task.gatePrevStatus
+    const liveBinding = state.bindings.find((binding) => binding.taskId === task.id && binding.retired !== true)
+    const restored: PlanTask['status'] =
+      prev === undefined || prev === 'gate' ? (liveBinding !== undefined ? 'running' : 'pending') : prev
+    next = {
+      ...next,
+      plan: {
+        ...next.plan,
+        tasks: next.plan.tasks.map((item) => {
+          if (item.id !== task.id) return item
+          const { gateAttemptAt: _gateAttemptAt, gatePrevStatus: _gatePrevStatus, ...rest } = item
+          return { ...rest, status: restored }
+        }),
+      },
+    }
+    const body = `${STUCK_GATE_MARK}${task.id} 停在 gate 但无本次门禁证据（超过 ${Math.round(residueGraceMs / 1000)}s）：已退回 ${restored} 等待重新回执`
+    next = appendMessage(next, {
       ...makeMessage({ from: 'captain', to: 'user', taskId: task.id, at: input.now, body }),
       messageId: key,
     })
     healedTaskIds.push(task.id)
-    if (settledStatus === 'rework') reworkTaskIds.push(task.id)
   }
   return { state: next, healedTaskIds, reworkTaskIds, changed: healedTaskIds.length }
 }
@@ -665,6 +753,29 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
   const stallMs = deps.stallMs ?? STALL_MS
   const maxAttempts = deps.maxAttempts ?? MAX_ATTEMPTS
   const stepReminderAt = deps.stepReminderAt ?? STEP_REMINDER_AT
+  const awaitTimeoutMs = deps.awaitTimeoutMs ?? WATCHER_AWAIT_TIMEOUT_MS
+  /**
+   * r90：每个 run 最近一次发起的对账序号。外层等待超时后，迟到的旧锁回调凭序号不匹配
+   * 直接归还锁（不重复推进）；下一拍会拿到新序号，照常对账（不会被永久跳过）。
+   */
+  const lockSequence = new Map<string, number>()
+  /**
+   * r90：派发/轮询等「失败只影响本轮」的 await 统一入口：带等待上限；超时（或调用方拒收）
+   * 必须经 onWarn 可见，绝不让一个悬挂 Promise 永久占住 busy。
+   */
+  async function guardAwait(label: string, work: () => Promise<unknown>): Promise<void> {
+    try {
+      await withAwaitTimeout(work(), awaitTimeoutMs, label)
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('等待超时')) {
+        try {
+          deps.onWarn?.(`${error.message}（${label}已跳过，释放本轮占用，下一轮 tick 重试）`)
+        } catch {
+          /* 告警出口自身失败不得打断对账循环 */
+        }
+      }
+    }
+  }
   let timer: ReturnType<typeof setInterval> | null = null
   let busy = false
   /**
@@ -688,11 +799,8 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
       // 否则「新建计划不再收口旧 run」之后，旧 run 会永远停在 pending（没人再 kick 它）。
       // 放在 store.list() 之前：派发会写盘（binding、任务 running），随后的对账读到的才是新状态。
       if (deps.onDispatchTick !== undefined) {
-        try {
-          await deps.onDispatchTick()
-        } catch {
-          // 派发失败只影响本轮少一次推进，绝不能连累存活对账（下一轮 tick 会补上）。
-        }
+        // 派发失败/超时只影响本轮少一次推进，绝不能连累存活对账（下一轮 tick 会补上）。
+        await guardAwait('自动派发 tick', () => deps.onDispatchTick!())
       }
       const runs = deps.store.list()
       // r40：名单必须**按 root 分别取**。`deps.store.list()` 返回整个 dataRoot 的 run
@@ -711,7 +819,14 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         if (summaryIsSettled(summary)) continue
         // 对账是「load → await 名单/发提醒 → 改 → save」的读改写：整段在 runId 锁内跑，
         // 锁内重新 load（上面的 `runs` 列表只是待办清单，不是写盘判据）。
-        changed += await deps.store.withRunLock(summary.runId, async (): Promise<number> => {
+        const runTimeoutMs = awaitTimeoutMs > 0 ? awaitTimeoutMs * 4 : awaitTimeoutMs
+        const lockSeq = (lockSequence.get(summary.runId) ?? 0) + 1
+        lockSequence.set(summary.runId, lockSeq)
+        try {
+          changed += await withAwaitTimeout(
+            deps.store.withRunLock(summary.runId, async (): Promise<number> => {
+          // r90：已有更新一拍在排队/进行（本回调迟到）→ 直接归还锁，不再基于旧视图推进。
+          if ((lockSequence.get(summary.runId) ?? 0) !== lockSeq) return 0
           const loaded = deps.store.load(summary.runId)
           if (!loaded) return 0
         // r65②：门禁悬空自愈 —— 证据已落盘、任务却停在 gate，没人会再来推进它。
@@ -722,6 +837,7 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
           now: now(),
           maxAttempts,
           reviewPolicy: deps.reviewPolicy,
+          gateTimeoutMs: deps.gateTimeoutMs,
         })
         const state = healed.state
         if (healed.changed > 0) {
@@ -761,7 +877,8 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         if (members === undefined) {
           try {
             // r36：带 rootId —— 定时器回调没有 initiator 边界，按 caller 求 root 会每轮抛 NO_CALLER。
-            members = await deps.listMembers(rootId)
+            // r90：名单调用同样受等待上限约束 —— 宿主端口挂起时超时告警并走既有降级分支，不占死 busy。
+            members = await withAwaitTimeout(deps.listMembers(rootId), awaitTimeoutMs, '成员名单')
             membersByRoot.set(rootId, members)
             listErrorsByRoot.delete(rootId)
             lastHealthRoot = rootId
@@ -808,7 +925,11 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         if (!paused && stepReminderAt > 0 && deps.sendMemberMessage !== undefined) {
           for (const reminder of stepRemindersOf(next, stepReminderAt)) {
             try {
-              const sent = await deps.sendMemberMessage(reminder.memberId, reminder.text, state.plan.sessionId)
+              const sent = await withAwaitTimeout(
+                deps.sendMemberMessage(reminder.memberId, reminder.text, state.plan.sessionId),
+                awaitTimeoutMs,
+                '步数提醒发送',
+              )
               if (!sent.ok) continue
               next = recordStepReminder(next, reminder, at)
             } catch {
@@ -838,14 +959,25 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
         // 暂停时**不 poll**：Trigger 的每个动作都是推进，暂停期间派发会被 PAUSED 闸门拒掉，
         // 但让它白跑一轮并在账本里留「被拒」记录没有意义。
         if (!paused && deps.onPoll !== undefined) {
-          try {
-            await deps.onPoll(next)
-          } catch {
-            // 兜底失败只影响本轮少一次推进，绝不能连累存活对账（下一轮 tick 会补上）。
-          }
+          // r90：轮询兜底超时/失败只影响本轮少一次推进，绝不连累存活对账（下一轮 tick 会补上）。
+          await guardAwait('Trigger 轮询', () => deps.onPoll!(next))
         }
           return delta
-        })
+            }),
+            runTimeoutMs,
+            `run ${summary.runId} 对账`,
+          )
+        } catch (error) {
+          // r90：整 run 超时（如锁被外部永久占住）→ 告警、标记该 run 本轮跳过，继续下一 run；
+          // 不把异常抛出 tick（否则 busy 一直不释放，后续所有拍全部空转）。
+          if (error instanceof Error && error.message.includes('等待超时')) {
+            try {
+              deps.onWarn?.(`${error.message}（该 run 本轮跳过，下一轮 tick 重试）`)
+            } catch {
+              /* 告警出口自身失败不得打断对账循环 */
+            }
+          }
+        }
       }
 
       // r64：本轮扫出「该派、但没人会去派」的返工任务 → **在所有 run 锁之外**补推一次派发。
@@ -854,11 +986,8 @@ export function createMemberWatcher(deps: WatcherDeps): MemberWatcher {  const n
       // 锁内调会与 dispatchReady 抢同一把 runId 锁；而且这里只需要「叫一次派发」，
       // 具体派给谁仍由 dispatcher 自己遍历 store.list() 决定。
       if ((orphanDispatchIds.length > 0 || dispatchAfterHeal) && deps.onDispatchTick !== undefined) {
-        try {
-          await deps.onDispatchTick()
-        } catch {
-          // 与开头那次同一口径：派发失败只影响本轮少一次推进，绝不能连累存活对账。
-        }
+        // 与开头那次同一口径：派发失败/超时只影响本轮少一次推进，绝不能连累存活对账。
+        await guardAwait('自动派发 tick', () => deps.onDispatchTick!())
       }
 
       return changed

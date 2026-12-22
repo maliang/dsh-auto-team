@@ -2633,7 +2633,12 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (latest === null) return
     const current = latest.plan.tasks.find((item) => item.id === taskId)
     if (current === undefined || current.status !== 'gate') return
-    saveState(withTask(latest, taskId, (item) => ({ ...item, status: previousStatus })))
+    saveState(
+      withTask(latest, taskId, (item) => {
+        const { gateAttemptAt: _gateAttemptAt, gatePrevStatus: _gatePrevStatus, ...rest } = item
+        return { ...rest, status: previousStatus }
+      }),
+    )
   }
 
   /**
@@ -3444,6 +3449,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
           const gateState = withTask(state, action.taskId, (item) => ({
             ...item,
             status: 'gate',
+            // r90：记录本次门禁尝试的起点与进入前状态 —— 残留 gate 可确定性退回，旧证据不得误判。
+            gateAttemptAt: gateAt,
+            gatePrevStatus: item.status,
             ...(submittedRedProof !== undefined && isValidRedProof(submittedRedProof, gateAt)
               ? { redProof: normalizeRedProof(submittedRedProof) }
               : {}),
@@ -3554,13 +3562,13 @@ export function createBridge(deps: BridgeDeps): Bridge {
             }
           }
 
-          // 直通投递实发（AC-4(a)）：放在 applyReceipt 之后、saveState 之前，失败不影响落账。
-          notices.push(...(await deliverPeerHandoffs(gateState, next)))
-
           const updated = next.plan.tasks.find((item) => item.id === action.taskId)
           if (updated?.status === 'failed') {
             notices.push(`任务 ${action.taskId} 已返工 ${attemptsOf(updated)} 次仍未通过，转人工处理`)
           }
+          // r90 F6：终态先落盘，再做上游交接实发 await —— 宿主端口 sendMessage 慢/挂起时，
+          // 旧顺序把 done 挡在盘外，面板与下游看到的仍是 gate。
+          // 直通投递实发（AC-4(a)）：在 applyReceipt 落盘之后，失败不影响落账。
           // receipt 是本任务的状态机出口（done / review / rework / failed）→ `task-terminal`，
           // 下游被解锁后自动派发应立即补位（不必等 3s tick）。
           // r42：review 不是终态、不解锁下游，别推 `task-terminal`（推了也只是空扫一遍）。
@@ -3568,6 +3576,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
           // verdict 原本是 review，但任务实际已转 rework/failed，不能触发验收召集。
           if (updated?.status === 'review') {
             saveState(next)
+            notices.push(...(await deliverPeerHandoffs(gateState, next)))
             // t2：出现待验收任务 → 立即自动召集验收成员。为什么必须显式推这一把：
             // auto-dispatch 的 kick 只在「有就绪任务」时才调 dispatchReady，而「只剩 review」
             // 的 run 恰好没有就绪任务 —— 光靠 tick 永远走不到召集逻辑。
@@ -3578,7 +3587,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
                 `自动召集验收成员失败：${error instanceof Error ? error.message : String(error)}（下一轮派发会重试）`,
               )
             }
-          } else saveState(next, 'task-terminal')
+          } else {
+            saveState(next, 'task-terminal')
+            notices.push(...(await deliverPeerHandoffs(gateState, next)))
+          }
           return accept(sessionId, notices, runId)
         }
 

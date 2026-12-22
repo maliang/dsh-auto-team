@@ -66,7 +66,7 @@ import {
   type PromptInput,
   type SpawnPort,
 } from './team/dispatch.ts'
-import { createMemberWatcher, recordSilentFinish, summaryIsSettled } from './team/watcher.ts'
+import { WATCHER_AWAIT_TIMEOUT_MS, createMemberWatcher, recordSilentFinish, summaryIsSettled, withAwaitTimeout } from './team/watcher.ts'
 import { createDeviationRecorder } from './team/deviation.ts'
 import { touchProgress } from './team/stall.ts'
 import { auditRoute } from './team/route.ts'
@@ -962,6 +962,9 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
       maxAttempts: settings.maxAttempts,
       // r65：门禁悬空自愈的「complete → done/review」与正常回执同一条口径。
       reviewPolicy: settings.reviewPolicy,
+      // r90：单个 await 步等待上限 + 门禁超时（残留 gate 宽限期基数），防止悬空占死 busy。
+      awaitTimeoutMs: WATCHER_AWAIT_TIMEOUT_MS,
+      gateTimeoutMs: settings.gateTimeoutMs,
       // r39：步数提醒阈值（缺省 = config.STEP_REMINDER_AT；0 = 关闭）。
       stepReminderAt: settings.stepReminderAt,
       // r39：提醒的实发口 —— 与面板「直达消息」同一个宿主端口（按 SessionId 直发）。
@@ -974,15 +977,33 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
       // 派发语义仍在 dispatcher 里（inflightRuns 按 runId 单飞，tick 自己遍历 store.list()），这里只是「顺手推一下」。
       onDispatchTick: async () => {
         try {
-          await autoDispatcher.tick()
+          await withAwaitTimeout(autoDispatcher.tick(), WATCHER_AWAIT_TIMEOUT_MS, '自动派发 tick')
         } catch (error) {
           warn(ctx, `自动派发 tick 失败（下一轮重试）：${messageOf(error)}`)
         }
         // 轮询兜底：事件丢失/重启前就 idle 的任务，靠这一轮补上「宿主代跑门禁」。
-        const summaries = await scanAwaitingReceipts()
+        // r90：三步各自有等待上限；任一步失败/超时只跳过后续依赖它的步骤，绝不让 Promise 悬空。
+        let summaries: Awaited<ReturnType<typeof scanAwaitingReceipts>> | null = null
+        try {
+          summaries = await withAwaitTimeout(scanAwaitingReceipts(), WATCHER_AWAIT_TIMEOUT_MS, '回执扫描')
+        } catch (error) {
+          warn(ctx, `回执扫描失败（下一轮重试）：${messageOf(error)}`)
+        }
+        if (summaries === null) return
         // r85：每 5 分钟一次的卡死回执巡检（周期判定在 receipt-watchdog.ts，挂在这条既有 tick 上）。
         // 复用 scan 刚读到的 run 列表：到期巡检不再额外 list 一遍（perf-audit-r70 P0-2）。
-        await sweepStuckReceipts(summaries)
+        try {
+          // 用局部工作函数保持巡检调用点唯一且复用 scan 的 run 列表（r85 结构守卫）。
+          await withAwaitTimeout(
+            (async () => {
+              await sweepStuckReceipts(summaries)
+            })(),
+            WATCHER_AWAIT_TIMEOUT_MS,
+            '卡死回执巡检',
+          )
+        } catch (error) {
+          warn(ctx, `卡死回执巡检失败（下一轮重试）：${messageOf(error)}`)
+        }
       },
       // Trigger 轮询兜底（AC-18/AC-20）：仍然只对 active run 跑 —— 它的每个动作都是「推进」，
       // 没有在跑任务的 run 没有可轮询的 Trigger。

@@ -855,15 +855,15 @@ export class RunsStore {
     /**
      * 锁内自动 CAS：期望值 = 「手里这份 state 的版本」与「本链已写版本」的较大者。
      *
-     * 不匹配说明锁外有人写过盘（用量投影、宿主端口回调、测试的直接写盘）。锁本身已经保证
-     * 同 run 的锁内写者不交叉，所以这里**重读一次盘上版本再重基**、不把动作整体判失败：
-     * 抛给用户就是「点回执偶发失败」，比覆盖掉一次视图字段（下一帧会重写）更糟。
-     * 需要严格保护时调用方显式传 `expectRev`（见上）。
+     * 不匹配说明锁外有人写过盘（用量投影、宿主端口回调、测试的直接写盘）。r90 前这里
+     * 静默重基后整份覆盖盘上状态，会把别人刚写下的终态/消息抹掉（诊断 R2）。现在一律抛
+     * `StaleWriteError`，由调用方重读最新状态再决定怎么合并；同一锁链自己刚写完的写
+     * 不会撞（`frame.revs` 与 `state.rev` 已同步为最新版本），不需要重基。
      */
     let base = diskRev
     if (explicit === undefined && inLock) {
       const expected = Math.max(stateRev, frame.revs.get(runId) ?? 0)
-      if (expected !== base) base = this.revOf(runId)
+      if (expected !== base) throw new StaleWriteError(runId, expected, base)
     }
     const rev = Math.max(base, stateRev) + 1
     // 回写内存对象的版本号：调用方手里的 state 与盘上保持同一版本，下一次 CAS 才不会
@@ -1509,6 +1509,13 @@ function normalizeTask(raw: unknown): PlanTask | null {
   const revisedAt = finiteOptional(raw.revisedAt)
   if (revisedAt !== undefined) task.revisedAt = revisedAt
   else delete task.revisedAt
+  // r90：门禁尝试标记（旧 run 缺省；非法值丢弃，不改变既有状态机）。
+  const gateAttemptAt = finiteOptional(raw.gateAttemptAt)
+  if (gateAttemptAt !== undefined) task.gateAttemptAt = gateAttemptAt
+  else delete task.gateAttemptAt
+  if (typeof raw.gatePrevStatus === 'string' && TASK_STATUSES.includes(raw.gatePrevStatus as TaskStatus)) {
+    task.gatePrevStatus = raw.gatePrevStatus as TaskStatus
+  } else delete task.gatePrevStatus
   const revisionNote = typeof raw.revisionNote === 'string' ? raw.revisionNote.trim() : ''
   if (revisionNote !== '') task.revisionNote = revisionNote
   else delete task.revisionNote

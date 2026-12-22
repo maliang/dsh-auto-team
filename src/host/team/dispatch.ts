@@ -1456,11 +1456,16 @@ export function applyReceipt(
   }
 
   // r33：回执一落，任务就离开 running（done / rework / failed 三条都算）⇒「待回执」观察事实失效。
+  // r90：本次门禁尝试随回执收口结束，清掉进入 gate 时的尝试标记（不留过期字段）。
   next = {
     ...next,
     plan: {
       ...next.plan,
-      tasks: next.plan.tasks.map((item) => (item.id === taskId ? withoutSilentFinish(item) : item)),
+      tasks: next.plan.tasks.map((item) => {
+        if (item.id !== taskId) return item
+        const { gateAttemptAt: _gateAttemptAt, gatePrevStatus: _gatePrevStatus, ...rest } = withoutSilentFinish(item)
+        return rest
+      }),
     },
   }
 

@@ -152,7 +152,7 @@ test('r66② advanceStuckGates：gate+exit1 → rework + attempts+1，并计入 
   assert.deepEqual(noticeOf(healed.state, 't1'), [`${MARK}t1 已有 exit 1 证据，自动收尾为 rework`])
 })
 
-test('r66② 幂等：计划仍在 dispatching 时，已消费的证据重放必须被 messageId 守卫拦住（零改动 + 零写盘）', async () => {
+test('r66② 幂等（r90 迁移）：活动账本已存在但状态回灌 gate，重放必须重新收尾且不重复写活动', async () => {
   await withStore(async (store, dir) => {
     // 关键形状：**多一个未完成的兄弟任务**，首轮自愈后计划才会留在 dispatching。
     // 单任务计划会被 applyReceipt 收口成 terminated → advanceStuckGates 在 `watcher.ts:594`
@@ -193,18 +193,22 @@ test('r66② 幂等：计划仍在 dispatching 时，已消费的证据重放必
     }
     store.save(replayed)
     const file = join(dir, `${RUN}.json`)
-    const bytesBefore = readFileSync(file)
 
-    assert.equal(await watcher.tick(), 0, '已消费的证据不许二次收尾（否则返工次数会被偷扣）')
-    // 不能只看返回值：零改动必须**零写盘**，盘面逐字节一致。
-    assert.deepEqual(readFileSync(file), bytesBefore, '被守卫挡下的重放不许产生任何写盘')
+    // r90：messageId 已在账本并不代表任务真的离开了 gate（r90 t4 现场）；必须重新走 applyReceipt 收尾。
+    assert.equal(await watcher.tick(), 1, '任务仍在 gate 时必须真的推进，不能凭账本键存在就跳过')
     const afterSecond = store.load(RUN)
-    assert.equal(afterSecond?.plan.tasks[0]?.status, 'gate', '被守卫拦下后任务原样留在 gate，等人工处理')
+    assert.ok(afterSecond)
+    assert.equal(afterSecond.plan.tasks[0]?.status, 'done', '重放必须把任务带离 gate 落 done')
+    assert.equal(afterSecond.plan.tasks[0]?.attempts ?? 0, 0, 'done 收尾不得偷扣返工次数')
     assert.equal(
-      afterSecond?.messages.filter((message) => message.messageId === 'stuck-gate:t1:0').length,
+      afterSecond.messages.filter((message) => message.messageId === 'stuck-gate:t1:0').length,
       1,
-      '账本仍只 1 条',
+      '账本仍只 1 条：同一 attempts 的自愈活动不得重复写',
     )
+    // 真正收口之后的重放才该零改动 + 零写盘。
+    const bytesAfterHeal = readFileSync(file)
+    assert.equal(await watcher.tick(), 0, '已真正收尾后的下一拍必须零改动')
+    assert.deepEqual(readFileSync(file), bytesAfterHeal, '零改动的 tick 不许写盘')
   })
 })
 
