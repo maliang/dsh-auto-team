@@ -63,6 +63,7 @@ import type {
   PanelTaskView,
   Plan,
   PlanTask,
+  RedProofEvidence,
   RejectionCode,
   Result,
   Role,
@@ -93,11 +94,14 @@ import {
 import {
   DEVIATION_SNAPSHOT_LIMIT,
   ENTRIES_PER_FILE,
+  GATE_RETRY_COOLDOWN_MS,
+  GATE_TIMEOUT_MAX_STREAK,
   MAX_CONCURRENT_LIMIT,
   MEMORY_LINES_PER_TASK,
   STALL_MS,
 } from './config.ts'
-import { runGate } from './gate/gate.ts'
+import { runGate, type GateExec } from './gate/gate.ts'
+import { escalatedGateTimeoutMsOf, gateTimeoutStreakExhausted, gateVerdictOf } from './gate/verdict.ts'
 import { durationCellOf, taskDurationCellOf, usageCellOf } from './format.ts'
 import type { AutoDispatchCause } from './team/auto-dispatch.ts'
 import { autoEntryDraftsOf } from './memory/auto.ts'
@@ -150,11 +154,11 @@ import {
   type RunsStore,
 } from './store.ts'
 import type { DeviationRecorder } from './team/deviation.ts'
-import { isTerminalTaskStatus, needsReviewOf } from './team/dispatch.ts'
+import { isTerminalTaskStatus, needsReviewOf, stampTaskTime, withGateUnknownAlert } from './team/dispatch.ts'
 import { normalizeHostStatus, type HostMember } from './team/watcher.ts'
 import { panelTaskViewOf, withoutSilentFinish } from './team/silent-finish.ts'
 import { isIrreversibleAction, pendingFor, pendingViewOf } from './team/confirm.ts'
-import { isRunScopedAction, requiresExplicitRunId } from '../shared/run-scope.ts'
+import { isRunLockExemptAction, isRunScopedAction, requiresExplicitRunId } from '../shared/run-scope.ts'
 import { applyProjectionUsage, runUsageOf, taskUsageOf, type ProjectionUsageEntry } from './team/usage.ts'
 import { releaseScopes } from './team/scope-locks.ts'
 import { secondsText, stallNoteOf, stallOf } from './team/stall.ts'
@@ -303,6 +307,8 @@ export interface BridgeDeps {
     artifactsDir: string
     workspaceOf?: (sessionId: string) => string | undefined
     timeoutMs?: number
+    /** r91：注入执行器（测试/宿主适配）；缺省走 defaultGateExec。 */
+    exec?: GateExec
   }
   /** 宿主并发上限（adapters.resolveConcurrencyLimit）；缺省按 MAX_CONCURRENT_LIMIT 且标注 default。 */
   hostConcurrency?: () => { limit: number; source: 'host' | 'default'; requested?: number; clamped?: boolean }
@@ -752,8 +758,13 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
   const flags = loadFlags()
   let messageSeq = 0
-  let gateQueueDepth = 0
-  let gateChain: Promise<unknown> = Promise.resolve()
+  /**
+   * r91：门禁队列**按 run 分链**。
+   *
+   * 原来全 bridge 共享一条链（上限 8）：一个 run 的门禁悬挂会把其它 run 的排队门禁全堵死。
+   * 现在每个 run 各有一条 FIFO 链 —— 同一 run 的门禁仍串行（不并发双跑），悬挂只占本 run 的位。
+   */
+  const gateQueues = new Map<string, { tail: Promise<unknown>; depth: number }>()
   /**
    * r70：同一任务的回执在途去重（key = runId + taskId）。
    *
@@ -1264,18 +1275,30 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
   // ---------- 门禁串行队列 ----------
 
-  function enqueueGate<T>(run: () => Promise<T>): Promise<T> {
-    if (gateQueueDepth >= GATE_QUEUE_LIMIT) {
+  /**
+   * r91：按 run 串行的门禁队列。`queueKey` 用 runId（没有 run 时退回会话级键）。
+   * 上限仍是每个队列 8：一个悬挂门禁不再占用其它 run 的队列位。
+   */
+  function enqueueGate<T>(queueKey: string, run: () => Promise<T>): Promise<T> {
+    let queue = gateQueues.get(queueKey)
+    if (queue === undefined) {
+      queue = { tail: Promise.resolve(), depth: 0 }
+      gateQueues.set(queueKey, queue)
+    }
+    if (queue.depth >= GATE_QUEUE_LIMIT) {
       return Promise.reject(new Error(`门禁队列已满（上限 ${GATE_QUEUE_LIMIT}），请稍后再试`))
     }
-    gateQueueDepth += 1
-    const next = gateChain.then(run, run)
-    gateChain = next.then(
+    queue.depth += 1
+    const slot = queue
+    const next = slot.tail.then(run, run)
+    slot.tail = next.then(
       () => undefined,
       () => undefined,
     )
     return next.finally(() => {
-      gateQueueDepth -= 1
+      slot.depth -= 1
+      // 空队列从表里移除，避免 run 多了以后表无限增长；正在跑的长任务仍持有 slot 引用。
+      if (slot.depth === 0 && gateQueues.get(queueKey) === slot) gateQueues.delete(queueKey)
     })
   }
 
@@ -2512,6 +2535,11 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (runId !== undefined && (typeof runId !== 'string' || runId.trim() === '')) {
       return reject('BAD_REQUEST', 'runId 必须是非空字符串', sessionId)
     }
+    // r91：receipt 的门禁等待可以悬挂很久，不能整段包在 run 锁里。
+    // run 级目标语义不变；它由 executeAction 分三段自行持锁（预检登记 → 锁外门禁 → 锁内落盘）。
+    if (isRunLockExemptAction(action.type)) {
+      return executeAction(sessionId, action, runId, caller)
+    }
     return withRunLockOf(lockKeyOf(sessionId, action, runId), () =>
       actUnlocked(sessionId, action, runId, caller),
     )
@@ -2616,29 +2644,490 @@ export function createBridge(deps: BridgeDeps): Bridge {
   }
 
   /**
-   * r70：门禁异常 / 空验收时的回退 —— **只认最新落盘状态**。
+   * r91：一次回执门禁尝试的**身份与快照**。
    *
-   * 回执 A 在门禁 await 期间，任务可能已被另一路回执/验收推进到 review/done。
-   * 拿进入时的 `gateState` 快照 + 调用时的 task.status 回退会把终态写回 gate
-   * （r70 实测 t12 悬空 7 分钟）。这里重新读盘：任务已离开 gate 就一字不改；
-   * 仍在 gate 才用**最新**状态退回进入前的状态。
+   * 跨锁等待期间只携带这些纯数据；落盘基线永远是第三段重新读到的最新状态，绝不拿这里的
+   * `task`（进入前的快照）去覆盖盘面。
    */
-  function revertGateIfStillHeld(
-    sessionId: string,
-    state: RunState,
-    taskId: string,
-    previousStatus: TaskStatus,
-  ): void {
-    const latest = stateOf(sessionId, state.plan.runId)
+  interface ReceiptGateTicket {
+    sessionId: string
+    action: ReceiptAction
+    /** 归一后的目标 run：门禁期间出现新 run 也不跟跑。 */
+    targetRunId: string
+    taskId: string
+    /** 进入门禁前的任务快照：只用于跑门禁与失败回退到原状态，不作落盘基线。 */
+    task: PlanTask
+    gateAt: number
+    gateContext: { cwd: string; artifactsDir: string }
+    settings: AutoTeamSettings
+    empty: boolean
+    submittedRedProof?: RedProofEvidence
+    priorGateTimeouts: number
+  }
+
+  type ReceiptAction = Extract<PanelAction, { type: 'receipt' }>
+
+  type ReceiptEntry = { ticket: ReceiptGateTicket } | { result: ActResult }
+
+  /**
+   * r91：把「本次门禁尝试」的残留 gate 退回进入前状态。
+   *
+   * 只在最新落盘状态仍是同一个尝试（taskId + gateAttemptAt 一致）且计划未被暂停时生效：
+   * 门禁失败发生在等待结束之后，期间任务可能已被取消/修订/收口，旧的尝试不得回退新状态。
+   */
+  function revertReceiptGateIfCurrent(ticket: ReceiptGateTicket): void {
+    const latest = targetStateOf(ticket.sessionId, ticket.targetRunId)
     if (latest === null) return
-    const current = latest.plan.tasks.find((item) => item.id === taskId)
-    if (current === undefined || current.status !== 'gate') return
+    const current = latest.plan.tasks.find((item) => item.id === ticket.taskId)
+    if (current === undefined || current.status !== 'gate' || current.gateAttemptAt !== ticket.gateAt) return
+    if (latest.plan.status === 'paused' || latest.pause !== undefined) return
     saveState(
-      withTask(latest, taskId, (item) => {
+      withTask(latest, ticket.taskId, (item) => {
         const { gateAttemptAt: _gateAttemptAt, gatePrevStatus: _gatePrevStatus, ...rest } = item
-        return { ...rest, status: previousStatus }
+        return { ...rest, status: ticket.task.status }
       }),
     )
+  }
+
+  /**
+   * r91 回执第一段（锁内）：预检 + 落盘 gate 态并登记本次尝试身份。
+   * 返回 ticket 表示可以进入锁外门禁；返回 result 表示已经可以答复（拒绝/幂等）。
+   */
+  function receiptTicketLocked(sessionId: string, action: ReceiptAction, runId?: string): ReceiptEntry {
+    if (runId !== undefined && stateOf(sessionId, runId) === null) {
+      return { result: runMissingResult(sessionId, 'NOT_FOUND', runNotFoundText(runId)) }
+    }
+    const blocked = preflightGate(sessionId, action, runId)
+    if (blocked) return { result: blocked }
+    const state = targetStateOf(sessionId, runId)
+    if (!state) {
+      return {
+        result:
+          runId !== undefined
+            ? rejectAt('NOT_FOUND', runNotFoundText(runId), sessionId, undefined, runId)
+            : rejectAt('NO_PLAN', '当前会话还没有执行计划', sessionId),
+      }
+    }
+    const accept = (notices?: string[]): ActResult => acceptAt(sessionId, notices, runId)
+    const reject = (code: RejectionCode, message: string, notices?: string[]): ActResult =>
+      rejectAt(code, message, sessionId, notices, runId)
+    // t3：传了 runId 就只在该 run 上跑门禁（同一道 preflightGate + acceptance）。
+    const task = state.plan.tasks.find((item) => item.id === action.taskId)
+    if (!task) return { result: reject('NOT_FOUND', `找不到任务 ${action.taskId}`) }
+    // r37：任务级暂停 = 回执冻结。拒绝码复用 BAD_REQUEST（不新增码），文案必须说清「先点继续」。
+    if (task.status === 'paused') {
+      return {
+        result: reject('BAD_REQUEST', `任务 ${action.taskId} 已暂停：先对该任务点「继续」再提交回执`),
+      }
+    }
+    if (task.status === 'done') {
+      return { result: accept([`任务 ${action.taskId} 已完成，不重复跑门禁`]) }
+    }
+    // r42：验收态不是门禁重入点 —— 再跑一遍只会刷新证据，改不了「等人工验收」这件事。
+    if (task.status === 'review') {
+      return {
+        result: reject(
+          'BAD_REQUEST',
+          `任务 ${action.taskId} 在验收中：先打回（返工）或取消，不会重复跑门禁`,
+        ),
+      }
+    }
+
+    const empty = task.acceptance.trim() === ''
+    // settings 一次读：门禁超时与返工上限来自同一次读（否则一次回执会用到两个版本的设置）。
+    const settings = settingsOf()
+    // r91：超时退回落盘 gateRetryAt 冷却；冷却期内不重跑门禁，也不消耗任何次数。
+    if (task.gateRetryAt !== undefined) {
+      const waitMs = task.gateRetryAt - now()
+      if (waitMs > 0) {
+        return {
+          result: accept([
+            `门禁超时冷却中：任务 ${action.taskId} 约 ${Math.ceil(waitMs / 1000)} 秒后才允许再次重跑` +
+              `（超时不判失败、不消耗返工次数）`,
+          ]),
+        }
+      }
+    }
+    const submittedRedProof = action.redProof
+    const gateAt = now()
+    // r72：进入门禁前先把本次提交的有效红证（归一化）落盘；悬空 gate 兜底与
+    // review→done 都不带 redProof，届时由 applyReceipt 回退到 task.redProof。
+    // 无效/缺失/exit 0 一律不写，且不得覆盖任务已有的合法红证。
+    const gateState = withTask(state, action.taskId, (item) => ({
+      ...item,
+      status: 'gate',
+      // r90：记录本次门禁尝试的起点与进入前状态 —— 残留 gate 可确定性退回，旧证据不得误判。
+      gateAttemptAt: gateAt,
+      gatePrevStatus: item.status,
+      ...(submittedRedProof !== undefined && isValidRedProof(submittedRedProof, gateAt)
+        ? { redProof: normalizeRedProof(submittedRedProof) }
+        : {}),
+    }))
+    saveState(gateState)
+    return {
+      ticket: {
+        sessionId,
+        action,
+        targetRunId: state.plan.runId,
+        taskId: action.taskId,
+        task,
+        gateAt,
+        gateContext: gateContextOf(sessionId),
+        settings,
+        empty,
+        submittedRedProof,
+        priorGateTimeouts: task.gateTimeouts ?? 0,
+      },
+    }
+  }
+
+  /**
+   * r91：落盘前按**最新状态**判定「本次门禁结果是否仍代表当前任务」。
+   *
+   * 门禁等待期间任务可能被修订（revisedAt 不早于门禁起点即失效）、取消/跳过/人工收尾
+   * （status 已离开 gate）、被另一条证据收尾（gateAttemptAt 变化）、暂停（计划/任务级）
+   * 或运行收口（terminated/cancelled）。任一不满足都丢弃本次结果，绝不覆盖新状态。
+   */
+  function receiptAttemptStillCurrent(state: RunState, task: PlanTask, ticket: ReceiptGateTicket): boolean {
+    // r45⑤：自动代跑与成员回执共用一次在途门禁；门禁期间并发的 idle 观察可能把任务状态
+    // 落回 running（silentFinish 观察不推进任务）。只要本次尝试标记（gateAttemptAt）仍是
+    // 自己且任务仍在活跃态（gate / running），结果就归属本次尝试；取消/跳过/暂停/交接等
+    // 终态或非活跃态仍一律丢弃，绝不覆盖。
+    if (task.gateAttemptAt !== ticket.gateAt) return false
+    if (task.status !== 'gate' && task.status !== 'running') return false
+    if (task.revisedAt !== undefined && task.revisedAt >= ticket.gateAt) return false
+    if (
+      state.plan.status === 'paused' ||
+      state.plan.status === 'terminated' ||
+      state.plan.status === 'cancelled'
+    ) {
+      return false
+    }
+    if (state.pause !== undefined) return false
+    if (state.taskPauses?.[ticket.taskId] !== undefined) return false
+    return true
+  }
+
+  /** r91：旧门禁结果被丢弃时的统一答复（不写盘，只把发生了什么告诉调用方）。 */
+  function discardedReceiptResult(ticket: ReceiptGateTicket, task: PlanTask | undefined): ActResult {
+    if (task === undefined) {
+      return rejectAt('NOT_FOUND', `找不到任务 ${ticket.taskId}`, ticket.sessionId, undefined, ticket.targetRunId)
+    }
+    return acceptAt(
+      ticket.sessionId,
+      [
+        `任务 ${ticket.taskId} 的门禁结果已丢弃（不覆盖新状态）：门禁等待期间状态已变更为` +
+          `「${TASK_STATUS_LABELS[task.status] ?? task.status}」` +
+          (task.status === 'gate' ? '（本次门禁尝试已失效：被修订/暂停/收口）' : ''),
+      ],
+      ticket.targetRunId,
+    )
+  }
+
+  /**
+   * r91 回执第三段（锁内）：重新读盘，按**修订后的最新状态**决定落盘或丢弃旧结果。
+   * `rawOutcome`/`gateTimeoutMs` 来自锁外门禁；这里的状态基线是刚取锁后读到的盘面。
+   */
+  async function receiptAfterGateLocked(
+    ticket: ReceiptGateTicket,
+    rawOutcome: { ok: boolean; timedOut?: boolean; evidence: GateEvidence },
+    gateTimeoutMs: number,
+  ): Promise<ActResult> {
+    const { sessionId, action, taskId } = ticket
+    const runId = ticket.targetRunId
+    const accept = (notices?: string[]): ActResult => acceptAt(sessionId, notices, runId)
+    const reject = (code: RejectionCode, message: string, notices?: string[]): ActResult =>
+      rejectAt(code, message, sessionId, notices, runId)
+    const state = targetStateOf(sessionId, runId)
+    if (state === null) return reject('NOT_FOUND', runNotFoundText(runId))
+    const latestTask = state.plan.tasks.find((item) => item.id === taskId)
+    if (latestTask === undefined) return discardedReceiptResult(ticket, undefined)
+    if (!receiptAttemptStillCurrent(state, latestTask, ticket)) {
+      return discardedReceiptResult(ticket, latestTask)
+    }
+    const task = latestTask
+    const settings = ticket.settings
+    const submittedRedProof = ticket.submittedRedProof
+
+    // r91：timedOut 标记与 evidence.timeout 必须一致；任一为真都按超时证据交给唯一判定。
+    const evidence: GateEvidence =
+      rawOutcome.timedOut === true && rawOutcome.evidence.timeout !== true
+        ? { ...rawOutcome.evidence, timeout: true }
+        : rawOutcome.evidence
+    if (!rawOutcome.ok && ticket.empty) {
+      revertReceiptGateIfCurrent(ticket)
+      return reject(GATE_FAILED, '该任务没有验收命令，需要人工确认后放行', [
+        `门禁未执行：${action.taskId} 的 acceptance 为空（退出码 ${evidence.exitCode}）`,
+      ])
+    }
+
+    const gateVerdict = gateVerdictOf(evidence)
+    const at = now()
+    if (gateVerdict === 'retry') {
+      // r91：超时 ≠ 成员失败。绝不走 applyReceipt(rework)、绝不 attempts+1：
+      // 只加 gateTimeouts，退回进入 gate 前的状态等待重跑；用尽后落明确 failed/人工并可见提示。
+      const streak = ticket.priorGateTimeouts + 1
+      const exhausted = gateTimeoutStreakExhausted(streak)
+      const backStatus: TaskStatus =
+        task.gatePrevStatus !== undefined &&
+        task.gatePrevStatus !== 'gate' &&
+        task.gatePrevStatus !== 'failed'
+          ? task.gatePrevStatus
+          : 'pending'
+      let next = withTask(state, action.taskId, (item) => {
+        const patched: PlanTask = {
+          ...item,
+          status: exhausted ? 'failed' : backStatus,
+          evidence,
+          gateTimeouts: streak,
+        }
+        delete patched.gateAttemptAt
+        delete patched.gatePrevStatus
+        delete patched.gateRetryAt
+        if (!exhausted) patched.gateRetryAt = at + GATE_RETRY_COOLDOWN_MS
+        return patched
+      })
+      const noticeKey = `gate-timeout:${action.taskId}:${ticket.gateAt}`
+      const noticeBody = exhausted
+        ? `【门禁超时】任务 ${action.taskId} 门禁连续超时 ${streak}/${GATE_TIMEOUT_MAX_STREAK} 次` +
+          `（本次有效超时 ${gateTimeoutMs}ms）：超时被杀不是断言失败，已停止自动重跑并转人工处理；` +
+          `未消耗返工次数（attempts 不变）。请确认验收命令是否挂死或调大超时后人工重新回执。`
+        : `【门禁超时】任务 ${action.taskId} 门禁超时（有效超时 ${gateTimeoutMs}ms）被终止：` +
+          `这是超时，不是断言失败；不消耗返工次数（attempts 不变），未判返工。` +
+          `任务已退回可重跑状态（连续超时 ${streak}/${GATE_TIMEOUT_MAX_STREAK} 次，` +
+          `${Math.round(GATE_RETRY_COOLDOWN_MS / 1000)} 秒冷却后可再次回执）。`
+      if (!next.messages.some((message) => message.messageId === noticeKey)) {
+        const noticeRecord = recordOf({
+          from: 'captain',
+          to: 'user',
+          taskId: action.taskId,
+          at,
+          body: noticeBody,
+        })
+        next = withMessage(next, { ...noticeRecord, messageId: noticeKey })
+      }
+      const notices: string[] = []
+      if (exhausted) {
+        // failed 是终态：与 applyReceipt 的终态收口同口径释放写域、记结束时刻
+        //（不调用 applyReceipt，因为超时绝不走 rework/attempts+1 分支）。
+        next = releaseScopes(next, action.taskId, at)
+        next = stampTaskTime(next, action.taskId, { endedAt: at })
+        notices.push(
+          `门禁超时（${gateTimeoutMs}ms）：${action.taskId} 连续 ${streak} 次超时，未判断言失败、未消耗返工次数；已停止自动重跑并转人工处理`,
+        )
+      } else {
+        notices.push(
+          `门禁超时（${gateTimeoutMs}ms）：${action.taskId} 不是断言失败、不消耗返工次数；` +
+            `已退回「${TASK_STATUS_LABELS[backStatus] ?? backStatus}」等待重跑（连续第 ${streak} 次，冷却 ${Math.round(GATE_RETRY_COOLDOWN_MS / 1000)} 秒）`,
+        )
+        const binding = bindingFor(next, action.taskId)
+        if (binding) {
+          const text =
+            `门禁超时（${gateTimeoutMs}ms）：不是断言失败，任务已退回可重跑状态；` +
+            `请重新回执（未消耗返工次数）。`
+          const sent = await deps.sendMessage(binding.memberId, text, next.plan.sessionId)
+          if (!sent.ok) notices.push(`超时通知成员失败：${sent.error ?? '未知原因'}`)
+          next = withMessage(
+            next,
+            recordOf({
+              from: 'captain',
+              to: binding.name,
+              toMemberId: binding.memberId,
+              taskId: action.taskId,
+              at: now(),
+              body: text,
+            }),
+          )
+        } else {
+          notices.push('该任务没有成员：超时续跑只落在账本与面板里')
+        }
+      }
+      saveState(next, exhausted ? 'task-terminal' : 'plan-saved')
+      return accept(notices)
+    }
+    if (gateVerdict === 'unknown') {
+      // r91：null 且无超时标记 = 不可判定；保持 gate、不判失败、不消耗 attempts、不静默。
+      // 本次新证据处于宽限期内；过期告警统一由 watcher 调 withGateUnknownAlert（t6）补写。
+      const nextUnknown = withTask(state, action.taskId, (item) => ({ ...item, evidence }))
+      saveState(nextUnknown)
+      return accept([
+        `门禁结果未知（退出码 null 且没有超时标记）：${action.taskId} 保持待人工确认，未判失败、不消耗返工次数；` +
+          `请人工核对证据/日志（命令：${evidence.command || '无'}）`,
+      ])
+    }
+
+    // r42：门禁通过不再直接 done —— 按 settings.reviewPolicy 决定是否先转「待验收」。
+    // 只有门禁 exit 0 才有资格进 review；失败照旧转返工。
+    const reviewRequired = gateVerdict === 'complete' && needsReviewOf(task, settings.reviewPolicy)
+    const verdict: ReceiptInput['verdict'] =
+      gateVerdict === 'complete' ? (reviewRequired ? 'review' : 'done') : 'rework'
+    // r72：状态判定只在 applyReceipt 里做；这里用同一纯函数预判红证拒绝，
+    // 只为通知与返工消息生成真实文案（不写状态、不改 verdict）。
+    const redProofPending = submittedRedProof !== undefined ? submittedRedProof : task.redProof
+    const redProofRejection =
+      verdict === 'done' || verdict === 'review'
+        ? redProofRejectionOf(task.requireRedProof, redProofPending, at)
+        : null
+    const redProofReason =
+      redProofRejection === null ? undefined : redProofRejectText(redProofRejection, action.taskId)
+    let next = deps.applyReceipt(
+      state,
+      action.taskId,
+      { verdict, note: action.note, plainSummary: action.plainSummary, evidence, redProof: submittedRedProof },
+      at,
+      // AC-13 生效点：返工上限可配（缺省 = config.MAX_ATTEMPTS，值不变）。
+      settings.maxAttempts,
+    )
+    const settledAfterApply = next.plan.tasks.find((item) => item.id === action.taskId)
+    const redProofRejected =
+      redProofReason !== undefined &&
+      (settledAfterApply?.status === 'rework' || settledAfterApply?.status === 'failed')
+    const notices: string[] = [
+      redProofRejected
+        ? settledAfterApply?.status === 'failed'
+          ? `先红证明未通过：${action.taskId} 返工次数用尽转人工处理（第 ${attemptsOf(settledAfterApply)} 次）：${redProofReason}`
+          : `先红证明未通过：${action.taskId} 转返工（第 ${attemptsOf(settledAfterApply ?? task)} 次）：${redProofReason}`
+        : !rawOutcome.ok
+          ? `门禁未通过（退出码 ${evidence.exitCode}）：${action.taskId} 转返工`
+          : verdict === 'review'
+            ? `门禁通过（退出码 ${evidence.exitCode}）：${action.taskId} 转待验收（写域保持占用、下游保持阻塞，等人工验收）`
+            : `门禁通过（退出码 ${evidence.exitCode}）：${action.taskId} 已完成`,
+    ]
+
+    if (verdict === 'rework' || redProofRejected) {
+      const binding = bindingFor(next, action.taskId)
+      if (binding) {
+        const text = redProofRejected
+          ? `先红证明未通过：${redProofReason}\n请补齐红证后重新回执（不要重跑门禁前就删掉失败证据）。`
+          : `门禁未通过（退出码 ${evidence.exitCode}）：请按以下证据返工\n${evidence.tail}`
+        const sent = await deps.sendMessage(binding.memberId, text, next.plan.sessionId)
+        if (!sent.ok) {
+          notices.push(`证据回发失败：${sent.error ?? '未知原因'}`)
+        }
+        // applyReceipt 若已记账则不重复写（消息账本只允许一条同文记录）。
+        if (next.messages.length === state.messages.length) {
+          next = withMessage(
+            next,
+            recordOf({
+              from: 'captain',
+              to: binding.name,
+              toMemberId: binding.memberId,
+              taskId: action.taskId,
+              body: text,
+              at: now(),
+            }),
+          )
+        }
+      } else {
+        notices.push('该任务没有成员：证据只落在面板与日志里')
+      }
+    }
+
+    const updated = next.plan.tasks.find((item) => item.id === action.taskId)
+    if (updated?.status === 'failed') {
+      notices.push(`任务 ${action.taskId} 已返工 ${attemptsOf(updated)} 次仍未通过，转人工处理`)
+    }
+    // r90 F6：终态先落盘，再做上游交接实发 await —— 宿主端口 sendMessage 慢/挂起时，
+    // 旧顺序把 done 挡在盘外，面板与下游看到的仍是 gate。
+    // 直通投递实发（AC-4(a)）：在 applyReceipt 落盘之后，失败不影响落账。
+    // receipt 是本任务的状态机出口（done / review / rework / failed）→ `task-terminal`，
+    // 下游被解锁后自动派发应立即补位（不必等 3s tick）。
+    // r42：review 不是终态、不解锁下游，别推 `task-terminal`（推了也只是空扫一遍）。
+    // r72：review 分支按 applyReceipt 之后的真实状态判断 —— 红证被拒时
+    // verdict 原本是 review，但任务实际已转 rework/failed，不能触发验收召集。
+    if (updated?.status === 'review') {
+      saveState(next)
+      notices.push(...(await deliverPeerHandoffs(state, next)))
+      // t2：出现待验收任务 → 立即自动召集验收成员。为什么必须显式推这一把：
+      // auto-dispatch 的 kick 只在「有就绪任务」时才调 dispatchReady，而「只剩 review」
+      // 的 run 恰好没有就绪任务 —— 光靠 tick 永远走不到召集逻辑。
+      try {
+        await deps.dispatch(next)
+      } catch (error) {
+        notices.push(
+          `自动召集验收成员失败：${error instanceof Error ? error.message : String(error)}（下一轮派发会重试）`,
+        )
+      }
+    } else {
+      saveState(next, 'task-terminal')
+      notices.push(...(await deliverPeerHandoffs(state, next)))
+    }
+    return accept(notices)
+  }
+
+  /**
+   * r91：receipt 的分阶段执行（同一任务的在途单飞保持不变）。
+   *
+   *  ① 锁内：预检 + 落盘 gate 态并登记本次尝试（带 gateAt 身份）；
+   *  ② 锁外：在**本 run 的**门禁队列里等待 runGate（悬挂只阻塞本 run 的排队门禁）；
+   *  ③ 锁内：重新读盘，按修订/取消/暂停/收口后的最新状态落盘或丢弃旧结果。
+   *
+   * 锁只包 ①③ 两段状态读写，门禁等待不在锁内 —— 门禁悬挂时同 run 的自愈/其它动作与其它 run
+   * 的门禁都不再被这把锁堵住。
+   */
+  async function executeReceiptAction(
+    sessionId: string,
+    action: ReceiptAction,
+    runId?: string,
+    caller?: ActCaller,
+  ): Promise<ActResult> {
+    void caller
+    // r70 ①：回执入口对同一任务在途去重（整段含 gate await 都在 claim 内，异常也释放）。
+    const lockKey = lockKeyOf(sessionId, action, runId)
+    const claim = `${lockKey ?? `session:${sessionId}`}\u0000${action.taskId}`
+    if (receiptInflight.has(claim)) {
+      return reject(
+        'BAD_REQUEST',
+        `任务 ${action.taskId} 正在执行门禁（另一条回执尚未结束）：不会重复跑门禁，等这次结果落盘`,
+        sessionId,
+        undefined,
+        runId,
+      )
+    }
+    receiptInflight.add(claim)
+    try {
+      // 第一段：锁内预检 + 登记 gate。隐式目标在这里钉死为具体 runId（之后不跟新 run 走）。
+      const entry = await withRunLockOf(lockKey, async () => receiptTicketLocked(sessionId, action, runId))
+      if ('result' in entry) return entry.result
+      const ticket = entry.ticket
+      const lockId = ticket.targetRunId
+      let outcome: { ok: boolean; timedOut?: boolean; evidence: GateEvidence }
+      // r70 ②a 契约：timeoutMs 的读取留在排到门禁队列之后（排队期间抛错由 catch 回退）。
+      let gateTimeoutMs = 0
+      try {
+        outcome = await enqueueGate(lockId, () => {
+          gateTimeoutMs = escalatedGateTimeoutMsOf(
+            deps.gate.timeoutMs ?? ticket.settings.gateTimeoutMs,
+            ticket.priorGateTimeouts,
+          )
+          return Promise.resolve(
+            runGate(ticket.task, {
+              cwd: ticket.gateContext.cwd,
+              artifactsDir: ticket.gateContext.artifactsDir,
+              // AC-13 生效点：装配层显式注入优先（测试要定值），否则取 settings.gateTimeoutMs。
+              timeoutMs: gateTimeoutMs,
+              // r91：证据时间戳取门禁结束时刻（函数时钟在 runGate 结束后采样）。
+              now: () => now(),
+              ...(deps.gate.exec === undefined ? {} : { exec: deps.gate.exec }),
+            }),
+          )
+        })
+      } catch (error) {
+        // 队列满等：重新取锁回退到原状态（只退回仍是本次尝试的 gate，不覆盖期间的新状态）。
+        await withRunLockOf(lockId, async () => revertReceiptGateIfCurrent(ticket))
+        return reject(
+          'BAD_REQUEST',
+          `门禁执行失败：${error instanceof Error ? error.message : String(error)}`,
+          sessionId,
+          undefined,
+          lockId ?? runId,
+        )
+      }
+      // 第三段：重新取锁，按最新盘面判定并落盘。
+      return withRunLockOf(lockId, async () => receiptAfterGateLocked(ticket, outcome, gateTimeoutMs))
+    } finally {
+      receiptInflight.delete(claim)
+    }
   }
 
   /**
@@ -2658,24 +3147,8 @@ export function createBridge(deps: BridgeDeps): Bridge {
         executeActionUnlocked(sessionId, action, runId, caller),
       )
     }
-    // r70 ①：回执入口对同一任务在途去重（整段含 gate await 都在 claim 内，异常也释放）。
-    const lockKey = lockKeyOf(sessionId, action, runId)
-    const claim = `${lockKey ?? `session:${sessionId}`}\u0000${action.taskId}`
-    if (receiptInflight.has(claim)) {
-      return reject(
-        'BAD_REQUEST',
-        `任务 ${action.taskId} 正在执行门禁（另一条回执尚未结束）：不会重复跑门禁，等这次结果落盘`,
-        sessionId,
-        undefined,
-        runId,
-      )
-    }
-    receiptInflight.add(claim)
-    try {
-      return await withRunLockOf(lockKey, () => executeActionUnlocked(sessionId, action, runId, caller))
-    } finally {
-      receiptInflight.delete(claim)
-    }
+    // r91：receipt 分三段执行（run 锁只包状态读写，不包门禁等待）。
+    return executeReceiptAction(sessionId, action, runId, caller)
   }
 
   /** 执行体：所有 Action 的唯一实现（确认闸确认后也回到这里）。 */
@@ -3252,33 +3725,55 @@ export function createBridge(deps: BridgeDeps): Bridge {
             return reject('BAD_REQUEST', emptyAcceptanceError([{ id: task.id, title: task.title }]), sessionId)
           }
 
-          const nextState = withTask(state, task.id, (item) => ({ ...item, acceptance }))
           if (task.status !== 'done') {
+            const nextState = withTask(state, task.id, (item) => ({ ...item, acceptance }))
             saveState(nextState)
             return accept(sessionId, [
               `任务 ${task.id} 的验收命令已更新（当前状态：${TASK_STATUS_LABELS[task.status]}）`,
             ])
           }
 
+          // r91-t8：超时后的冷却期内不重跑门禁，也不消耗任何次数（与回执路径同一口径）。
+          if (task.gateRetryAt !== undefined) {
+            const waitMs = task.gateRetryAt - now()
+            if (waitMs > 0) {
+              return reject(
+                'BAD_REQUEST',
+                `门禁超时冷却中：任务 ${task.id} 约 ${Math.ceil(waitMs / 1000)} 秒后才允许再次重跑验收` +
+                  `（超时不判失败、不消耗返工次数）`,
+                sessionId,
+              )
+            }
+          }
+
           // `done` 的重跑：门禁期间任务保持终态（不写 gate）—— 它没有被「重开」，只是证据需要重新成立，
-          // 这样自动派发不会把下游重新排一遍；结论仍由 applyReceipt 一次落定。
+          // 这样自动派发不会把下游重新排一遍；通过/真实失败的结论仍由 applyReceipt 一次落定，
+          // 超时/未知则复用回执路径的 gateVerdictOf 语义（不判返工、不消耗 attempts）。
           const settings = settingsOf()
-          const gateTask = nextState.plan.tasks.find((item) => item.id === task.id) ?? task
+          const gateTask = withTask(state, task.id, (item) => ({ ...item, acceptance })).plan.tasks.find(
+            (item) => item.id === task.id,
+          ) ?? task
           const gateContext = gateContextOf(sessionId)
-          let outcome: { ok: boolean; evidence: GateEvidence }
+          const priorGateTimeouts = task.gateTimeouts ?? 0
+          const gateAt = now()
+          const gateTimeoutMs = escalatedGateTimeoutMsOf(
+            deps.gate.timeoutMs ?? settings.gateTimeoutMs,
+            priorGateTimeouts,
+          )
+          let outcome: { ok: boolean; timedOut?: boolean; evidence: GateEvidence }
           try {
-            outcome = await enqueueGate(() =>
+            outcome = await enqueueGate(targetRunId ?? state.plan.runId, () =>
               Promise.resolve(
                 runGate(gateTask, {
                   cwd: gateContext.cwd,
                   artifactsDir: gateContext.artifactsDir,
-                  timeoutMs: deps.gate.timeoutMs ?? settings.gateTimeoutMs,
+                  timeoutMs: gateTimeoutMs,
                   now,
                 }),
               ),
             )
           } catch (error) {
-            // 队列满等：nextState 未落盘，任务仍是 done、验收仍是旧值，不产生半截状态。
+            // 队列满等：尚未落盘，任务仍是 done、验收仍是旧值，不产生半截状态。
             return reject(
               'BAD_REQUEST',
               `门禁重跑失败：${error instanceof Error ? error.message : String(error)}`,
@@ -3286,23 +3781,128 @@ export function createBridge(deps: BridgeDeps): Bridge {
             )
           }
 
-          const passed = outcome.ok
+          // r91：落盘前按最新盘面确认本次尝试仍代表当前任务。暂停/修订/取消/收口等竞态
+          // 一律丢弃旧结果，不覆盖新状态，也不把旧验收写回。
+          const latest = targetState()
+          const latestTask = latest?.plan.tasks.find((item) => item.id === task.id)
+          if (
+            latest === null ||
+            latestTask === undefined ||
+            latestTask.status !== 'done' ||
+            latestTask.acceptance !== task.acceptance ||
+            latestTask.revisedAt !== task.revisedAt ||
+            latest.plan.status === 'paused' ||
+            latest.plan.status === 'terminated' ||
+            latest.plan.status === 'cancelled' ||
+            latest.pause !== undefined ||
+            latest.taskPauses?.[task.id] !== undefined
+          ) {
+            return accept(sessionId, [
+              `任务 ${task.id} 的重跑门禁结果已丢弃（不覆盖新状态）：门禁等待期间任务或计划已变更` +
+                `（当前状态：${latestTask !== undefined ? TASK_STATUS_LABELS[latestTask.status] ?? latestTask.status : '已删除'}）`,
+            ])
+          }
+
+          // r91：timedOut 标记与 evidence.timeout 必须一致；任一为真都按超时证据交给唯一判定。
+          const evidence: GateEvidence =
+            outcome.timedOut === true && outcome.evidence.timeout !== true
+              ? { ...outcome.evidence, timeout: true }
+              : outcome.evidence
+          const gateVerdict = gateVerdictOf(evidence)
+          const at = now()
+
+          if (gateVerdict === 'retry') {
+            // r91：超时 ≠ 断言失败，绝不走 applyReceipt(rework)/attempts+1：
+            // 只累计 gateTimeouts、写冷却与幂等可见提示；用尽后明确 failed 转人工并释放写域。
+            const streak = priorGateTimeouts + 1
+            const exhausted = gateTimeoutStreakExhausted(streak)
+            let next = withTask(latest, task.id, (item) => {
+              const patched: PlanTask = {
+                ...item,
+                acceptance,
+                status: exhausted ? 'failed' : item.status,
+                evidence,
+                gateTimeouts: streak,
+              }
+              delete patched.gateAttemptAt
+              delete patched.gatePrevStatus
+              delete patched.gateRetryAt
+              if (!exhausted) patched.gateRetryAt = at + GATE_RETRY_COOLDOWN_MS
+              return patched
+            })
+            const noticeKey = `gate-timeout:${task.id}:${gateAt}`
+            const noticeBody = exhausted
+              ? `【门禁超时】任务 ${task.id} 门禁连续超时 ${streak}/${GATE_TIMEOUT_MAX_STREAK} 次` +
+                `（本次有效超时 ${gateTimeoutMs}ms）：超时被杀不是断言失败，已停止自动重跑并转人工处理；` +
+                `未消耗返工次数（attempts 不变）。请确认验收命令是否挂死或调大超时后人工重新回执。`
+              : `【门禁超时】任务 ${task.id} 门禁超时（有效超时 ${gateTimeoutMs}ms）被终止：` +
+                `这是超时，不是断言失败；不消耗返工次数（attempts 不变），未判返工。` +
+                `任务已退回可重跑状态（连续超时 ${streak}/${GATE_TIMEOUT_MAX_STREAK} 次，` +
+                `${Math.round(GATE_RETRY_COOLDOWN_MS / 1000)} 秒冷却后可再次重跑验收）。`
+            if (!next.messages.some((message) => message.messageId === noticeKey)) {
+              const noticeRecord = recordOf({
+                from: 'captain',
+                to: 'user',
+                taskId: task.id,
+                at,
+                body: noticeBody,
+              })
+              next = withMessage(next, { ...noticeRecord, messageId: noticeKey })
+            }
+            const notices: string[] = []
+            if (exhausted) {
+              // failed 是终态：与 applyReceipt 的终态收口同口径释放写域、记结束时刻。
+              next = releaseScopes(next, task.id, at)
+              next = stampTaskTime(next, task.id, { endedAt: at })
+              notices.push(
+                `门禁超时（${gateTimeoutMs}ms）：${task.id} 连续 ${streak} 次超时，未判断言失败、未消耗返工次数；已停止自动重跑并转人工处理`,
+              )
+            } else {
+              notices.push(
+                `门禁超时（${gateTimeoutMs}ms）：${task.id} 不是断言失败、不消耗返工次数；` +
+                  `已退回可重跑状态等待重跑（连续第 ${streak} 次，冷却 ${Math.round(GATE_RETRY_COOLDOWN_MS / 1000)} 秒）`,
+              )
+            }
+            saveState(next, exhausted ? 'task-terminal' : 'plan-saved')
+            return accept(sessionId, notices)
+          }
+
+          if (gateVerdict === 'unknown') {
+            // r91：null 且无超时标记 = 不可判定；不判失败、不伪造通过、不消耗 attempts。
+            const nextUnknown = withTask(latest, task.id, (item) => {
+              const patched: PlanTask = { ...item, acceptance, evidence }
+              delete patched.gateRetryAt
+              return patched
+            })
+            saveState(nextUnknown)
+            return accept(sessionId, [
+              `门禁结果未知（退出码 ${evidence.exitCode} 且没有超时标记）：任务 ${task.id} 保持待人工确认，` +
+                `未判失败、不消耗返工次数；请人工核对证据/日志（命令：${evidence.command || '无'}）`,
+            ])
+          }
+
+          const passed = gateVerdict === 'complete'
+          const nextState = withTask(latest, task.id, (item) => {
+            const patched: PlanTask = { ...item, acceptance }
+            delete patched.gateRetryAt
+            return patched
+          })
           const next = deps.applyReceipt(
             nextState,
             task.id,
             {
               verdict: passed ? 'done' : 'rework',
               note: '已完成的任务改验收后重跑门禁',
-              evidence: outcome.evidence,
+              evidence,
             },
-            now(),
+            at,
             settings.maxAttempts,
           )
           saveState(next, 'task-terminal')
           return accept(sessionId, [
             passed
-              ? `门禁重跑通过（退出码 ${outcome.evidence.exitCode}）：任务 ${task.id} 保持已完成，证据已更新`
-              : `门禁重跑未通过（退出码 ${outcome.evidence.exitCode}）：任务 ${task.id} 转返工`,
+              ? `门禁重跑通过（退出码 ${evidence.exitCode}）：任务 ${task.id} 保持已完成，证据已更新`
+              : `门禁重跑未通过（退出码 ${evidence.exitCode}）：任务 ${task.id} 转返工`,
             `验收命令：${acceptance}`,
           ])
         }
@@ -3404,207 +4004,11 @@ export function createBridge(deps: BridgeDeps): Bridge {
         }
 
         case 'receipt': {
-          // t3：传了 runId 就只在该 run 上跑门禁（同一道 preflightGate + acceptance），
-          // 不存在/不属于本会话在上游 act 已回 NOT_FOUND，这里不会回退到活动 run。
-          const state = targetState()
-          if (!state) {
-            return runId !== undefined
-              ? reject('NOT_FOUND', runNotFoundText(runId), sessionId, undefined, runId)
-              : reject('NO_PLAN', '当前会话还没有执行计划', sessionId)
-          }
-          const task = state.plan.tasks.find((item) => item.id === action.taskId)
-          if (!task) return reject('NOT_FOUND', `找不到任务 ${action.taskId}`, sessionId, undefined, runId)
-          // r37：任务级暂停 = 回执冻结。拒绝码复用 BAD_REQUEST（不新增码），文案必须说清「先点继续」。
-          if (task.status === 'paused') {
-            return reject(
-              'BAD_REQUEST',
-              `任务 ${action.taskId} 已暂停：先对该任务点「继续」再提交回执`,
-              sessionId,
-              undefined,
-              runId,
-            )
-          }
-          if (task.status === 'done') {
-            return accept(sessionId, [`任务 ${action.taskId} 已完成，不重复跑门禁`], runId)
-          }
-          // r42：验收态不是门禁重入点 —— 再跑一遍只会刷新证据，改不了「等人工验收」这件事。
-          if (task.status === 'review') {
-            return reject(
-              'BAD_REQUEST',
-              `任务 ${action.taskId} 在验收中：先打回（返工）或取消，不会重复跑门禁`,
-              sessionId,
-              undefined,
-              runId,
-            )
-          }
-
-          const empty = task.acceptance.trim() === ''
-          // settings 一次读：门禁超时与返工上限来自同一次读（否则一次回执会用到两个版本的设置）。
-          const settings = settingsOf()
-          const submittedRedProof = action.redProof
-          const gateAt = now()
-          // r72：进入门禁前先把本次提交的有效红证（归一化）落盘；悬空 gate 兜底与
-          // review→done 都不带 redProof，届时由 applyReceipt 回退到 task.redProof。
-          // 无效/缺失/exit 0 一律不写，且不得覆盖任务已有的合法红证。
-          const gateState = withTask(state, action.taskId, (item) => ({
-            ...item,
-            status: 'gate',
-            // r90：记录本次门禁尝试的起点与进入前状态 —— 残留 gate 可确定性退回，旧证据不得误判。
-            gateAttemptAt: gateAt,
-            gatePrevStatus: item.status,
-            ...(submittedRedProof !== undefined && isValidRedProof(submittedRedProof, gateAt)
-              ? { redProof: normalizeRedProof(submittedRedProof) }
-              : {}),
-          }))
-          saveState(gateState)
-          const gateContext = gateContextOf(sessionId)
-
-          let outcome: { ok: boolean; evidence: GateEvidence }
-          try {
-            // `Promise.resolve` 让门禁既接受异步 GateExec（TECH §5.3 的 v2）也接受同步实现：
-            // 队列里排的永远是 Promise，同步实现不会阻塞其他回执的排队语义。
-            outcome = await enqueueGate(() =>
-              Promise.resolve(
-                runGate(task, {
-                  cwd: gateContext.cwd,
-                  artifactsDir: gateContext.artifactsDir,
-                  // AC-13 生效点：装配层显式注入优先（测试要定值），否则取 settings.gateTimeoutMs。
-                  timeoutMs: deps.gate.timeoutMs ?? settings.gateTimeoutMs,
-                  now,
-                }),
-              ),
-            )
-          } catch (error) {
-            // 队列满等：任务回到原状态，避免卡在 gate 上永远不动。
-            // r70 ②：回退基于最新落盘状态；任务已离开 gate 时不得覆盖。
-            revertGateIfStillHeld(sessionId, gateState, action.taskId, task.status)
-            return reject(
-              'BAD_REQUEST',
-              `门禁执行失败：${error instanceof Error ? error.message : String(error)}`,
-              sessionId,
-              undefined,
-              runId,
-            )
-          }
-
-          const evidence = outcome.evidence
-          if (!outcome.ok && empty) {
-            revertGateIfStillHeld(sessionId, gateState, action.taskId, task.status)
-            return reject(GATE_FAILED, '该任务没有验收命令，需要人工确认后放行', sessionId, [
-              `门禁未执行：${action.taskId} 的 acceptance 为空（退出码 ${evidence.exitCode}）`,
-            ], runId)
-          }
-
-          // r42：门禁通过不再直接 done —— 按 settings.reviewPolicy 决定是否先转「待验收」。
-          // 只有门禁 exit 0 才有资格进 review；失败照旧转返工。
-          const reviewRequired = outcome.ok && needsReviewOf(task, settings.reviewPolicy)
-          const verdict: ReceiptInput['verdict'] = outcome.ok ? (reviewRequired ? 'review' : 'done') : 'rework'
-          const at = now()
-          // r72：状态判定只在 applyReceipt 里做；这里用同一纯函数预判红证拒绝，
-          // 只为通知与返工消息生成真实文案（不写状态、不改 verdict）。
-          const redProofPending = submittedRedProof !== undefined ? submittedRedProof : task.redProof
-          const redProofRejection =
-            verdict === 'done' || verdict === 'review'
-              ? redProofRejectionOf(task.requireRedProof, redProofPending, at)
-              : null
-          const redProofReason =
-            redProofRejection === null ? undefined : redProofRejectText(redProofRejection, action.taskId)
-          let next = deps.applyReceipt(
-            gateState,
-            action.taskId,
-            { verdict, note: action.note, plainSummary: action.plainSummary, evidence, redProof: submittedRedProof },
-            at,
-            // AC-13 生效点：返工上限可配（缺省 = config.MAX_ATTEMPTS，值不变）。
-            settings.maxAttempts,
-          )
-          const settledAfterApply = next.plan.tasks.find((item) => item.id === action.taskId)
-          const redProofRejected =
-            redProofReason !== undefined &&
-            (settledAfterApply?.status === 'rework' || settledAfterApply?.status === 'failed')
-          const notices: string[] = [
-            redProofRejected
-              ? settledAfterApply?.status === 'failed'
-                ? `先红证明未通过：${action.taskId} 返工次数用尽转人工处理（第 ${attemptsOf(settledAfterApply)} 次）：${redProofReason}`
-                : `先红证明未通过：${action.taskId} 转返工（第 ${attemptsOf(settledAfterApply ?? task)} 次）：${redProofReason}`
-              : !outcome.ok
-                ? `门禁未通过（退出码 ${evidence.exitCode}）：${action.taskId} 转返工`
-                : verdict === 'review'
-                  ? `门禁通过（退出码 ${evidence.exitCode}）：${action.taskId} 转待验收（写域保持占用、下游保持阻塞，等人工验收）`
-                  : `门禁通过（退出码 ${evidence.exitCode}）：${action.taskId} 已完成`,
-          ]
-
-          if (verdict === 'rework' || redProofRejected) {
-            const binding = bindingFor(next, action.taskId)
-            if (binding) {
-              const text = redProofRejected
-                ? `先红证明未通过：${redProofReason}\n请补齐红证后重新回执（不要重跑门禁前就删掉失败证据）。`
-                : `门禁未通过（退出码 ${evidence.exitCode}）：请按以下证据返工\n${evidence.tail}`
-              const sent = await deps.sendMessage(binding.memberId, text, next.plan.sessionId)
-              if (!sent.ok) {
-                notices.push(`证据回发失败：${sent.error ?? '未知原因'}`)
-              }
-              // applyReceipt 若已记账则不重复写（消息账本只允许一条同文记录）。
-              if (next.messages.length === gateState.messages.length) {
-                next = withMessage(
-                  next,
-                  recordOf({
-                    from: 'captain',
-                    to: binding.name,
-                    toMemberId: binding.memberId,
-                    taskId: action.taskId,
-                    body: text,
-                    at: now(),
-                  }),
-                )
-              }
-            } else {
-              notices.push('该任务没有成员：证据只落在面板与日志里')
-            }
-          }
-
-          const updated = next.plan.tasks.find((item) => item.id === action.taskId)
-          if (updated?.status === 'failed') {
-            notices.push(`任务 ${action.taskId} 已返工 ${attemptsOf(updated)} 次仍未通过，转人工处理`)
-          }
-          // r90 F6：终态先落盘，再做上游交接实发 await —— 宿主端口 sendMessage 慢/挂起时，
-          // 旧顺序把 done 挡在盘外，面板与下游看到的仍是 gate。
-          // 直通投递实发（AC-4(a)）：在 applyReceipt 落盘之后，失败不影响落账。
-          // receipt 是本任务的状态机出口（done / review / rework / failed）→ `task-terminal`，
-          // 下游被解锁后自动派发应立即补位（不必等 3s tick）。
-          // r42：review 不是终态、不解锁下游，别推 `task-terminal`（推了也只是空扫一遍）。
-          // r72：review 分支按 applyReceipt 之后的真实状态判断 —— 红证被拒时
-          // verdict 原本是 review，但任务实际已转 rework/failed，不能触发验收召集。
-          if (updated?.status === 'review') {
-            saveState(next)
-            notices.push(...(await deliverPeerHandoffs(gateState, next)))
-            // t2：出现待验收任务 → 立即自动召集验收成员。为什么必须显式推这一把：
-            // auto-dispatch 的 kick 只在「有就绪任务」时才调 dispatchReady，而「只剩 review」
-            // 的 run 恰好没有就绪任务 —— 光靠 tick 永远走不到召集逻辑。
-            try {
-              await deps.dispatch(next)
-            } catch (error) {
-              notices.push(
-                `自动召集验收成员失败：${error instanceof Error ? error.message : String(error)}（下一轮派发会重试）`,
-              )
-            }
-          } else {
-            saveState(next, 'task-terminal')
-            notices.push(...(await deliverPeerHandoffs(gateState, next)))
-          }
-          return accept(sessionId, notices, runId)
+          // r91：回执由 executeAction → executeReceiptAction 分阶段执行（锁内预检 → 锁外门禁 →
+          // 锁内按最新状态落盘/丢弃），不会进入这里。保留分支只为 switch 穷尽与旧调用方可读。
+          return reject('BAD_REQUEST', '回执必须通过回执分阶段入口执行', sessionId, undefined, runId)
         }
 
-        /**
-         * t2：人工验收结论 —— `review` 状态的唯一出口（只下结论，不跑门禁、不写代码）。
-         *
-         * 三条硬校验，缺一条都会让「自己验自己」或在错误状态上下结论变成静默伤害：
-         *  ① 任务必须在 `review`：其它状态回 BAD_REQUEST，文案带上当前状态标签；
-         *  ② **评审人不得是原作者**：调用方成员 id 与该任务未退休 binding 的 memberId 比对；
-         *     面板/人入口不传 caller —— 那不是成员，任何任务都不可能是他写的；
-         *  ③ `verdict` 只接受 pass / fail（旧版前端/脚本可能塞别的字符串）。
-         * pass → `applyReceipt(verdict:'done')`（唯一状态写点）+ 写 `task.review`；
-         * fail → `rework`（attempts+1 由 applyReceipt 负责）+ 把 reasons 作为必改项发回原作者。
-         */
         case 'reviewTask': {
           const state = targetState()
           if (!state) {

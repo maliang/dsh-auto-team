@@ -25,11 +25,22 @@ export const SESSION_ACTION_TYPES = [
 /** confirm/reject 的目标只能由 body.runId 给出（action 自身没有 runId 字段），必须显式。 */
 export const RUN_ID_REQUIRED_TYPES = ['confirmPending', 'rejectPending'] as const
 
+/**
+ * r91：入口**不持 run 锁**的 run 级动作。
+ *
+ * `receipt` 的门禁执行可能长时间悬挂，整段等待不能放进 run 锁：否则同 run 的其它动作
+ * 与「门禁悬空自愈」都被堵在同一把锁后面。bridge 对 receipt 分三段处理：
+ * 锁内预检并登记 gate 态 → 锁外跑门禁 → 再取锁按最新状态落盘（门禁期间被修订/取消/暂停/
+ * 交接的竞态由第三段判定，旧结果不覆盖新状态）。
+ */
+export const RUN_LOCK_EXEMPT_ACTION_TYPES = ['receipt'] as const
+
 export type RunScopedActionType = (typeof RUN_SCOPED_ACTION_TYPES)[number]
 export type SessionActionType = (typeof SESSION_ACTION_TYPES)[number]
 
 const RUN_SCOPED_SET: ReadonlySet<string> = new Set<string>(RUN_SCOPED_ACTION_TYPES)
 const RUN_ID_REQUIRED_SET: ReadonlySet<string> = new Set<string>(RUN_ID_REQUIRED_TYPES)
+const RUN_LOCK_EXEMPT_SET: ReadonlySet<string> = new Set<string>(RUN_LOCK_EXEMPT_ACTION_TYPES)
 
 export function isRunScopedAction(type: PanelAction['type']): boolean {
   return RUN_SCOPED_SET.has(type)
@@ -37,4 +48,9 @@ export function isRunScopedAction(type: PanelAction['type']): boolean {
 
 export function requiresExplicitRunId(type: PanelAction['type']): boolean {
   return RUN_ID_REQUIRED_SET.has(type)
+}
+
+/** 入口是否豁免 run 锁（豁免者在执行体内自行分段持锁，不改变它的 run 级语义）。 */
+export function isRunLockExemptAction(type: PanelAction['type']): boolean {
+  return RUN_LOCK_EXEMPT_SET.has(type)
 }

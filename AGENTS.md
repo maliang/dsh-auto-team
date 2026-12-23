@@ -54,7 +54,7 @@
 **验证命令（提交前必须全绿）**
 ```bash
 pnpm typecheck   # tsc --noEmit
-pnpm test        # node --test test/*.test.ts（当前 2385 例：2383 通过 + 2 例缺省 skip 的真机可选钩子）
+pnpm test        # node --test test/*.test.ts（当前 2427 例：2424 通过 + 2 例缺省 skip 的真机可选钩子 + 1 例已知 todo（QA-DEF-02））
 pnpm build       # 双产物
 node --input-type=module -e "await import('./lib/index.js')"
 node --input-type=module -e "await import('./lib/client.js')"

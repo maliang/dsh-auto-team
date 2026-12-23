@@ -13,8 +13,18 @@ import type { RunState } from '../store.ts'
 import type { RunsStore } from '../store.ts'
 import { PLAN_TERMINAL_STATUSES, STALL_ALERTS_LIMIT } from '../store.ts'
 import type { ActivityEvent, AutoTeamSettings, MemberListSource, PlanTask, RunSummary } from '../../shared/types.ts'
-import { GATE_TIMEOUT_MS, MAX_ATTEMPTS, STALL_MS, STEP_BUDGET, STEP_REMINDER_AT, WATCHER_INTERVAL_MS } from '../config.ts'
-import { applyReceipt, needsReviewOf, stuckGateOf } from './dispatch.ts'
+import {
+  GATE_RETRY_COOLDOWN_MS,
+  GATE_TIMEOUT_MAX_STREAK,
+  GATE_TIMEOUT_MS,
+  MAX_ATTEMPTS,
+  STALL_MS,
+  STEP_BUDGET,
+  STEP_REMINDER_AT,
+  WATCHER_INTERVAL_MS,
+} from '../config.ts'
+import { escalatedGateTimeoutMsOf, gateTimeoutStreakExhausted, gateVerdictOf } from '../gate/verdict.ts'
+import { applyReceipt, needsReviewOf, stampTaskTime, withGateUnknownAlert } from './dispatch.ts'
 import { appendMessage, makeMessage } from './messages.ts'
 import { releaseScopes } from './scope-locks.ts'
 import { isSilentFinish, silentFinishBodyOf, withSilentFinish, withoutSilentFinish } from './silent-finish.ts'
@@ -645,6 +655,7 @@ export function advanceStuckGates(state: RunState, input: StuckGateAdvanceInput)
   let next = state
   const healedTaskIds: string[] = []
   const reworkTaskIds: string[] = []
+  let changedCount = 0
   for (const task of state.plan.tasks) {
     if (task.status !== 'gate') continue
     // 暂停中的单个任务不推进（与计划暂停同一口径：暂停只掐推进）。
@@ -659,9 +670,73 @@ export function advanceStuckGates(state: RunState, input: StuckGateAdvanceInput)
     if (freshEvidence !== undefined) {
       // r90 边界：用户在本证据之后修订过需求 → 旧证据不再代表本次验收要求，不自动收尾。
       if (task.revisedAt !== undefined && (freshEvidence.at ?? 0) < task.revisedAt) continue
-      const verdict = stuckGateOf(task)
-      // exitCode = null（超时/被杀）是「不确定」而不是失败也不是通过：维持 gate 留给人工。
-      if (verdict === undefined) continue
+      const verdict = gateVerdictOf(freshEvidence)
+      // r91：null 且无 timeout 标记 = 不可判定：保持 gate、不伪造 done/rework，
+      // 宽限期后由 t5 的 withGateUnknownAlert 补一条幂等可见告警（不再静默死等）。
+      if (verdict === 'unknown') {
+        const alerted = withGateUnknownAlert(next, task.id, input.now, input.gateTimeoutMs)
+        if (alerted !== next) {
+          next = alerted
+          changedCount += 1
+        }
+        continue
+      }
+      // r91：带 timeout 标记的证据 = 超时被杀，不是断言失败：按 t5 同一口径退回可重跑、
+      // 累计 gateTimeouts、写冷却与幂等【门禁超时】提示；用尽后落明确 failed 转人工。
+      if (verdict === 'retry') {
+        const streak = (task.gateTimeouts ?? 0) + 1
+        const exhausted = gateTimeoutStreakExhausted(streak)
+        const liveBinding = next.bindings.find((binding) => binding.taskId === task.id && binding.retired !== true)
+        const backStatus: PlanTask['status'] =
+          task.gatePrevStatus !== undefined && task.gatePrevStatus !== 'gate' && task.gatePrevStatus !== 'failed'
+            ? task.gatePrevStatus
+            : liveBinding !== undefined
+              ? 'running'
+              : 'pending'
+        let advanced: RunState = {
+          ...next,
+          plan: {
+            ...next.plan,
+            tasks: next.plan.tasks.map((item) => {
+              if (item.id !== task.id) return item
+              const { gateAttemptAt: _gateAttemptAt, gatePrevStatus: _gatePrevStatus, gateRetryAt: _gateRetryAt, ...rest } =
+                item
+              const patched: PlanTask = {
+                ...rest,
+                status: exhausted ? 'failed' : backStatus,
+                evidence: freshEvidence,
+                gateTimeouts: streak,
+              }
+              if (!exhausted) patched.gateRetryAt = input.now + GATE_RETRY_COOLDOWN_MS
+              return patched
+            }),
+          },
+        }
+        if (exhausted) {
+          advanced = releaseScopes(advanced, task.id, input.now)
+          advanced = stampTaskTime(advanced, task.id, { endedAt: input.now })
+        }
+        const key = `gate-timeout:${task.id}:${attemptAt ?? 0}`
+        const effectiveTimeoutMs = escalatedGateTimeoutMsOf(input.gateTimeoutMs, task.gateTimeouts)
+        if (!advanced.messages.some((message) => message.messageId === key)) {
+          const body = exhausted
+            ? `【门禁超时】任务 ${task.id} 门禁连续超时 ${streak}/${GATE_TIMEOUT_MAX_STREAK} 次` +
+              `（本次有效超时 ${effectiveTimeoutMs}ms）：超时被杀不是断言失败，已停止自动重跑并转人工处理；` +
+              `未消耗返工次数（attempts 不变）。请确认验收命令是否挂死或调大超时后人工重新回执。`
+            : `【门禁超时】任务 ${task.id} 门禁超时（有效超时 ${effectiveTimeoutMs}ms）被终止：` +
+              `这是超时，不是断言失败；不消耗返工次数（attempts 不变），未判返工。` +
+              `任务已退回可重跑状态（连续超时 ${streak}/${GATE_TIMEOUT_MAX_STREAK} 次，` +
+              `${Math.round(GATE_RETRY_COOLDOWN_MS / 1000)} 秒冷却后可再次回执）。`
+          advanced = appendMessage(advanced, {
+            ...makeMessage({ from: 'captain', to: 'user', taskId: task.id, at: input.now, body }),
+            messageId: key,
+          })
+        }
+        next = advanced
+        healedTaskIds.push(task.id)
+        changedCount += 1
+        continue
+      }
       const key = stuckGateKeyOf(task)
       // r90 F4：幂等键只表示「活动写过」，不代表状态已推进（t4 现场即 messageId 已在账本而
       // 任务仍停在 gate）。所以键已存在时仍必须走 applyReceipt 把任务带离 gate，只是不再补写通知。
@@ -689,6 +764,7 @@ export function advanceStuckGates(state: RunState, input: StuckGateAdvanceInput)
         })
       }
       healedTaskIds.push(task.id)
+      changedCount += 1
       if (settledStatus === 'rework') reworkTaskIds.push(task.id)
       continue
     }
@@ -723,8 +799,9 @@ export function advanceStuckGates(state: RunState, input: StuckGateAdvanceInput)
       messageId: key,
     })
     healedTaskIds.push(task.id)
+    changedCount += 1
   }
-  return { state: next, healedTaskIds, reworkTaskIds, changed: healedTaskIds.length }
+  return { state: next, healedTaskIds, reworkTaskIds, changed: changedCount }
 }
 
 /** 自愈活动的收尾标签（只用于文案；状态机语义仍只在 applyReceipt 里）。 */

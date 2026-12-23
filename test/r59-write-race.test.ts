@@ -153,7 +153,8 @@ test('① reviewTask 与 receipt 并发：两边字段都落盘，后执行者�
     }),
   )
 
-  // receipt 先进门禁（此时它持有该 run 的锁），再在同一 run 上下验收结论。
+  // receipt 先进门禁；r91 起门禁等待在 run 锁外（锁只包状态读写），所以此时同一 run 上
+  // 的验收结论可以并发进来，并且必须读到 receipt 已落盘的 gate 状态，而不是更早的旧快照。
   const receiptP = h.bridge.act(SESSION, { type: 'receipt', taskId: 't2' })
   await waitForFile(gateStart)
   const reviewP = h.bridge.act(
@@ -181,12 +182,13 @@ test('① reviewTask 与 receipt 并发：两边字段都落盘，后执行者�
   assert.equal(t2.status, 'done', '门禁通过必须落成 done')
   assert.equal(t2.evidence?.exitCode, 0, '门禁证据必须落盘')
 
-  // 串行化的直接证据：reviewTask 的返回快照必须在 receipt 写完之**后**读盘，
-  // 因此它看到的 t2 已经是 done；没有锁时这里会是 gate。
+  // r91 迁移：门禁等待不再占 run 锁，reviewTask 与 receipt 的「读状态→改→写回」各自持锁
+  // 交错执行：reviewTask 在门禁进行中即可完成，其返回快照看到的 t2 是已落盘的 gate；
+  // receipt 的终态落盘在之后发生，两边字段都必须保留（不得拿旧快照覆盖对方的写）。
   assert.equal(
     review.snapshot.tasks.find((task) => task.id === 't2')?.status,
-    'done',
-    'reviewTask 读到了门禁中的旧快照 —— 说明「读状态→改→写回」没有被同一把 run 锁串起来',
+    'gate',
+    'reviewTask 应读到 receipt 已落盘的 gate 状态（门禁等待期间同一 run 的其它动作不被堵）',
   )
 })
 

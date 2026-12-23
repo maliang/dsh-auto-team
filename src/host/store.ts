@@ -10,7 +10,7 @@
  * 写盘纪律：先写 `<file>.tmp` 再 rename（同目录 rename 是原子的），避免面板在写到一半时
  * 读到半个 JSON 而整块显示空白——这类「偶发空白」在用户侧表现为「面板有时候不显示」。
  */
-import { AsyncLocalStorage } from 'node:async_hooks'
+import { AsyncLocalStorage, executionAsyncResource } from 'node:async_hooks'
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import type {
@@ -567,7 +567,15 @@ function messageIdentity(record: unknown): string {
 function arrayIdentity(path: string, record: unknown): string {
   if (!isPlainRecord(record)) return JSON.stringify(record) ?? String(record)
   if (path === 'messages') return messageIdentity(record)
-  if (path === 'bindings') return String(record.memberId ?? '')
+  // bindings：一条派发 binding 的身份 = (memberId, taskId, spawnedAt)。
+  // r91：复用成员可同时持多张任务卡（同 memberId 多条未退休 binding）；只按 memberId 对齐会把
+  // 它们当成同一条 —— CAS 三方合并只留下 base 里最早那条，本次动作新增的 binding（如 t3）被塌缩掉，
+  // 而 tasks 里的 memberId 保留，于是成员本人提交回执时找不到自己的 binding。
+  // 带上 taskId：同成员多卡各留各的；带上 spawnedAt：同一 (成员, 任务) 的重新派发是新的一条，
+  // 否则并发下「ours 退休旧条 / theirs 新增新条」会被并成一条、继承 retired 标记。
+  if (path === 'bindings') {
+    return `${String(record.memberId ?? '')}\u0000${String(record.taskId ?? '')}\u0000${String(record.spawnedAt ?? '')}`
+  }
   // `plan.tasks`：先按 id 对齐、再逐字段三方合并。
   if (path === 'tasks' || path.endsWith('.tasks')) return String(record.id ?? '')
   if (path === 'routeAudits') return `${String(record.taskId ?? '')}|${String(record.roleId ?? '')}|${String(record.at ?? '')}`
@@ -718,6 +726,13 @@ export function saveWithCas(
 interface RunLockFrame {
   /** 当前异步链**已持有**的 runId：同一链再次申请直接放行（可重入）。 */
   held: Set<string>
+  /**
+   * 上一层锁帧（嵌套拿不同 run 的锁时形成的链）。
+   *
+   * 可重入判据不能只看 `held`：持有者可能是祖先帧（先拿 A 再在 A 的临界区里拿 B，B 的回调
+   * 再重入 A），也可能这个帧根本已经释放、只是被 setTimeout 等回调继承了（见 {@link RunsStore.holdsLock}）。
+   */
+  parent?: RunLockFrame
   /** 当前异步链在每个 run 上**已写**的最新版本号：同一次动作里多次 save 的 CAS 基准。 */
   revs: Map<string, number>
   /**
@@ -727,6 +742,25 @@ interface RunLockFrame {
    * 于是 `theirs === base` → 取 ours，对方的字段被静默丢弃。
    */
   bases: Map<string, RunState | null>
+}
+
+/**
+ * r91：当前同步调用栈是否处在 `setTimeout` / `setImmediate` / `queueMicrotask` / `nextTick`
+ * 这类独立派发回调里（`await` 之后本链自己的续体资源是 Promise/普通对象，不在此列）。
+ *
+ * ALS 会把锁帧继承给临界区里排出去的 timer 回调；如果外层回调还握着锁在 `await`，timer
+ * 回调继续调用 `withRunLock` 时 `holders` 里仍是同一个外层帧 —— 只看 `frame.held` 会把
+ * 它误判成「同链重入」，绕过真锁与正在运行的临界区并发。独立回调必须排队重新拿真锁。
+ */
+function isDetachedMacrotask(): boolean {
+  const resource = executionAsyncResource() as
+    | { constructor?: { name?: string }; _idleTimeout?: unknown; _onImmediate?: unknown }
+    | null
+    | undefined
+  if (resource === null || resource === undefined || typeof resource !== 'object') return false
+  if (typeof resource._idleTimeout === 'number' || typeof resource._onImmediate === 'function') return true
+  const name = resource.constructor?.name
+  return name === 'Timeout' || name === 'Immediate' || name === 'AsyncResource' || name === 'TickObject'
 }
 
 export class RunsStore {
@@ -744,12 +778,38 @@ export class RunsStore {
   private readonly tails: Map<string, Promise<void>>
   /** 可重入判据：同一异步链（一次动作的 await 上下文）内重复申请同一把锁不排队。 */
   private readonly lockContext: AsyncLocalStorage<RunLockFrame>
+  /**
+   * 每个 runId 当前**真实持有**锁的帧（锁释放即删除）。
+   *
+   * r91：AsyncLocalStorage 会把锁帧继承给临界区里排出去的 `setTimeout` 回调 —— 锁早已释放，
+   * timer 回调里的 `frame.held` 却还写着 runId。只看 `frame.held` 会把这类迟到回调误判成
+   * 「同链重入」：不排队（与真正持锁者并发写盘）、沿用早已过期的 base/revs（CAS 合并基准错位）。
+   */
+  private readonly holders: Map<string, RunLockFrame>
 
   constructor(dir: string) {
     this.dir = dir
     this.writeCount = 0
     this.tails = new Map()
     this.lockContext = new AsyncLocalStorage()
+    this.holders = new Map()
+  }
+
+  /**
+   * 当前异步链（帧及其祖先）是否**真的**还握着该 run 的锁。
+   *
+   * 三个条件缺一不可：帧继承链上有该 run 的 `held` 标记、该 run 的当前持有者存在、且持有者
+   * 正是本帧或本帧的某个祖先帧（先拿 A 再拿 B，在 B 的临界区里重入 A 仍是真重入）。
+   * 锁释放后 `holders` 删除持有者，任何继承了旧帧的迟到回调都会落回「重新排队拿真锁」。
+   */
+  private holdsLock(frame: RunLockFrame | undefined, runId: string): boolean {
+    if (frame === undefined || !frame.held.has(runId) || isDetachedMacrotask()) return false
+    const active = this.holders.get(runId)
+    if (active === undefined) return false
+    for (let cursor: RunLockFrame | undefined = frame; cursor !== undefined; cursor = cursor.parent) {
+      if (cursor === active) return true
+    }
+    return false
   }
 
   /**
@@ -779,7 +839,7 @@ export class RunsStore {
    */
   baseline(runId: string): RunState | null | undefined {
     const frame = this.lockContext.getStore()
-    if (frame === undefined || !frame.bases.has(runId)) return undefined
+    if (frame === undefined || !this.holdsLock(frame, runId) || !frame.bases.has(runId)) return undefined
     return frame.bases.get(runId) ?? null
   }
 
@@ -807,7 +867,8 @@ export class RunsStore {
   async withRunLock<T>(runId: string, fn: () => Promise<T> | T): Promise<T> {
     if (runId === '') return await fn()
     const frame = this.lockContext.getStore()
-    if (frame !== undefined && frame.held.has(runId)) return await fn()
+    // 只有「真正仍握着这把锁的帧/祖先帧」才可重入；锁释放后被 timer 继承的旧帧必须重新排队。
+    if (this.holdsLock(frame, runId)) return await fn()
     const previous = this.tails.get(runId) ?? Promise.resolve()
     let release!: () => void
     const current = new Promise<void>((resolve) => {
@@ -820,12 +881,17 @@ export class RunsStore {
     const held = new Set(frame?.held ?? [])
     held.add(runId)
     const bases = new Map(frame?.bases ?? [])
-    // 最早那次拿锁的快照才是公共祖先：可重入/嵌套时不许刷新。
-    if (!bases.has(runId)) bases.set(runId, this.load(runId))
-    const child: RunLockFrame = { held, revs: new Map(frame?.revs ?? []), bases }
+    const revs = new Map(frame?.revs ?? [])
+    // 此刻是**新拿到**锁：公共祖先一律取盘上真值。继承来的 base/revs 若属同一 run，只可能来自
+    // 已释放的旧帧（迟到回调）——那是上一次动作的快照，拿它当 CAS 基准会触发错位三方合并。
+    bases.set(runId, this.load(runId))
+    revs.delete(runId)
+    const child: RunLockFrame = { held, revs, bases, parent: frame }
+    this.holders.set(runId, child)
     try {
       return await this.lockContext.run(child, fn)
     } finally {
+      if (this.holders.get(runId) === child) this.holders.delete(runId)
       release()
       // 队尾清理：只有自己还是尾巴时才删，避免把后来者的链断掉。
       if (this.tails.get(runId) === tail) this.tails.delete(runId)
@@ -844,7 +910,8 @@ export class RunsStore {
     if (path === null) throw new Error(`非法 runId：${state.plan.runId}`)
     const runId = state.plan.runId
     const frame = this.lockContext.getStore()
-    const inLock = frame !== undefined && frame.held.has(runId)
+    // 与 withRunLock 同一判据：迟到回调继承的旧帧不算锁内（不享自动 CAS，也不得改写旧帧的 revs）。
+    const inLock = this.holdsLock(frame, runId) && frame !== undefined
     const diskRev = this.revOf(runId)
     const stateRev = normalizeRev(state.rev)
     // 严格 CAS：调用方显式给了 `expectRev` 就以它为准，不匹配直接抛。

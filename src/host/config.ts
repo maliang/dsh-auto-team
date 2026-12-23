@@ -38,6 +38,21 @@ export const GATE_TIMEOUT_MS = 300_000
  */
 export const GATE_FLUSH_TIMEOUT_MS = 1000
 
+/**
+ * r91：超时门禁的自动重试策略。
+ *
+ * - 每次超时只增加 `gateTimeouts`，不消耗 `attempts`；
+ * - 下一次重跑的有效超时 = 基数 × 2^(已超时次数)，封顶 600000（不改可配域与默认值）；
+ * - 连续超时达到 MAX_STREAK 次即转人工，不再自动重跑（防「超时 → 立刻再超时」的 tick 风暴）；
+ * - 超时退回后冷却 30s 才允许再次重跑；
+ * - 退出码 null 且无 timeout 标记的未知证据，宽限期 = 有效超时 + 30s，过期必须有可见告警。
+ */
+export const GATE_TIMEOUT_ESCALATION_FACTOR = 2
+export const GATE_TIMEOUT_ESCALATION_CAP_MS = 600_000
+export const GATE_TIMEOUT_MAX_STREAK = 2
+export const GATE_RETRY_COOLDOWN_MS = 30_000
+export const GATE_UNKNOWN_GRACE_MS = 30_000
+
 /** 成员存活对账轮询间隔（毫秒）。AC-18：1500 + 前端 2000 = 3500 ≤ 5000 刷新预算。 */
 export const WATCHER_INTERVAL_MS = 1500
 

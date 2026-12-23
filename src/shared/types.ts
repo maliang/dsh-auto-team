@@ -142,6 +142,16 @@ export interface PlanTask {
   gateAttemptAt?: number
   /** r90：进入 `gate` 前的任务状态；残留 gate 退回时恢复它，回执收口后清除。 */
   gatePrevStatus?: TaskStatus
+  /**
+   * r91：超时门禁的自动升级重试计数（只统计「超时被杀」的次数；真实非 0 走 rework，不计入）。
+   * 旧 run 缺键 = 尚未升级过，按旧行为处理。
+   */
+  gateTimeouts?: number
+  /**
+   * r91：下一次允许自动重试门禁的时刻（epoch ms；用于冷却与幂等，避免超时任务被立即反复重跑）。
+   * 旧 run 缺键 = 没有待重试的门禁。
+   */
+  gateRetryAt?: number
   /** r42：最近一次人工验收结论（门禁通过进入 `review` 时写 pass，打回时写 fail）。 */
   review?: TaskReview
   /**
@@ -628,6 +638,11 @@ export interface GateEvidence {
   command: string
   /** 退出码；null = 超时 / 被信号杀掉（与「命令返回非 0」必须区分）。 */
   exitCode: number | null
+  /**
+   * r91：仅当确知是**超时被宿主强制终止**时为 true；真实非 0、外部信号、启动失败都不带该键
+   * （旧 run 的证据同样缺省）。上层须据此区分「超时」与「真失败」。
+   */
+  timeout?: true
   /** 输出尾部（默认 GATE_TAIL_CHARS 字符），面板证据抽屉直接显示。 */
   tail: string
   /**
@@ -635,6 +650,7 @@ export interface GateEvidence {
    * 空数组 = 没有落盘（例如 acceptance 为空、根本没执行命令）。
    */
   artifacts: string[]
+  /** 证据产生时刻（r91 起为门禁**结束**时刻，epoch ms）。 */
   at: number
 }
 

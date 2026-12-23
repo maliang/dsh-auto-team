@@ -1916,7 +1916,7 @@ test('t5 面板：复用成员挂两条 binding 时只显示一行，且显示�
   )
 })
 
-test('t2：同一 run 的其它动作必须等门禁回执释放锁（锁内重新 load，不信任锁外快照）', async () => {
+test('t2（r91 迁移）：门禁等待不占 run 锁，同 run 的其它动作可推进且旧快照不覆盖新写盘', async () => {
   const h = setup()
   await enable(h.bridge)
   const gateStart = join(h.dir, 'gate-start.txt')
@@ -1937,21 +1937,28 @@ test('t2：同一 run 的其它动作必须等门禁回执释放锁（锁内重�
     }),
   )
 
-  // receipt 进锁后会在门禁里 await（持锁窗口）：这段时间同一 run 的写口必须排队。
+  // r91：receipt 只把状态读写放在锁内，门禁等待在锁外 —— 这段时间同一 run 的其它动作必须能完成。
   const receiptP = h.bridge.act(SESSION, { type: 'receipt', taskId: 't1' })
   await waitForFile(gateStart)
   const messageP = h.bridge.act(SESSION, { type: 'message', taskId: 't1', text: '门禁期间的并发动作' })
-  await messageP
+  const message = await messageP
 
-  // 直接判据：message 完成时门禁必须已经结束；否则说明它没排队（读到了门禁中的旧快照）。
+  // 直接判据：message 完成时门禁还没结束 —— 说明 run 锁没有被整段门禁等待占住。
+  assert.equal(message.rejected, undefined, '门禁期间同 run 的消息动作不应被拒')
   assert.equal(
     existsSync(gateEnd),
-    true,
-    '门禁还没结束就执行了 message —— 同一 run 的动作没有串行化（锁没包住读→改→写回）',
+    false,
+    'message 等到门禁结束才完成 —— 门禁等待仍在 run 锁内',
   )
   const receipt = await receiptP
   assert.equal(receipt.rejected, undefined)
-  assert.equal(h.store.load('run-t4')?.plan.tasks[0]?.status, 'done')
+  const final = h.store.load('run-t4')
+  assert.equal(final?.plan.tasks[0]?.status, 'done')
+  // 落盘判据：门禁结束后的第三段必须基于最新盘面合并，不能拿进入前的 gateState 覆盖 message 的写盘。
+  assert.ok(
+    final?.messages.some((item) => item.body === '门禁期间的并发动作'),
+    '门禁落盘覆盖了等待期间的新消息（旧结果覆盖新状态）',
+  )
 })
 
 /**

@@ -11,7 +11,7 @@
  * `bridge.act`，所以「工具能用、面板不能」这类历史缺陷不会从装配层长出来。
  */
 import { homedir } from 'node:os'
-import { MODEL_CATALOG_TTL_MS, NOWAIT_THRESHOLD_MS } from './config.ts'
+import { GATE_TIMEOUT_MAX_STREAK, MODEL_CATALOG_TTL_MS, NOWAIT_THRESHOLD_MS } from './config.ts'
 import { globalDataRoot, deviationsPath, projectArtifactsDir, projectMemoryDir, publicMemoryDir, rolesDir, runsDir, settingsPath, skillsDir, systemSkillsDir } from './paths.ts'
 import { RunsStore, type RunState } from './store.ts'
 import { createRoleRepo } from './roles/repo.ts'
@@ -477,6 +477,38 @@ export function apply(ctx: HostContext, options?: { workspace?: string }): void 
   function claimAutoReceipt(job: AutoReceiptJob, trigger: 'idle' | 'silent-finish' | 'watchdog'): boolean {
     if (autoReceiptInflight.has(job.key)) return false
     if (trigger !== 'watchdog' && autoReceiptAttempts.has(job.key)) return false
+    // r91 R7：同一任务连续门禁超时达到上限（gateTimeouts >= 2）后停止自动代跑，
+    // 人工/成员显式回执仍可走 bridge.act('receipt')；这里只写一次「需人工」可见提示。
+    const current = store.load(job.runId)
+    const currentTask = current?.plan.tasks.find((item) => item.id === job.taskId)
+    if (
+      current !== null &&
+      currentTask !== undefined &&
+      (currentTask.gateTimeouts ?? 0) >= GATE_TIMEOUT_MAX_STREAK
+    ) {
+      const noticeKey = `gate-timeout-manual:${job.taskId}:${currentTask.attempts ?? 0}:${currentTask.gateTimeouts}`
+      if (!current.messages.some((message) => message.messageId === noticeKey)) {
+        const next = appendMessage(current, {
+          ...makeMessage({
+            from: 'captain',
+            to: 'user',
+            taskId: job.taskId,
+            at: job.at,
+            body:
+              `【门禁超时】任务 ${job.taskId} 已连续超时 ${currentTask.gateTimeouts} 次` +
+              `（上限 ${GATE_TIMEOUT_MAX_STREAK} 次）：已停止自动代跑门禁，需人工核对验收命令或超时设置后手动重新回执` +
+              `（超时不消耗返工次数）。`,
+          }),
+          messageId: noticeKey,
+        })
+        try {
+          store.save(next)
+        } catch (error) {
+          warn(ctx, `门禁超时转人工提示落盘失败（任务 ${job.taskId}）：${messageOf(error)}`)
+        }
+      }
+      return false
+    }
     const taskKey = `${job.runId}|${job.taskId}`
     if (trigger === 'watchdog') {
       if (!receiptWatchdogCooldownElapsed(autoReceiptAttempts.get(job.key)?.at, job.at)) return false

@@ -4,7 +4,7 @@
 
 Turn the current DeepSeek Harness session into a team lead: the goal becomes a **dependency-aware task graph**, roles **dispatch in parallel** to resumable sub-agents, every completion must pass a **quality gate**, and the whole run stays visible and editable from the composer switch and the right-side panel.
 
-Current version `dsh-auto-team@0.3.17` (`package.json`), compatible with Node `^24.22.3 || >=26.13.1` and DSH `>=0.3.0-rc.2 <0.4.0`; the client runtime requires React 19 (peer `^19.3.1`, supplied by the host); the plugin is confirmed active with its tools available on host `0.3.0-rc.2`.
+Current version `dsh-auto-team@0.3.18` (`package.json`), compatible with Node `^24.22.3 || >=26.13.1` and DSH `>=0.3.0-rc.2 <0.4.0`; the client runtime requires React 19 (peer `^19.3.1`, supplied by the host); the plugin is confirmed active with its tools available on host `0.3.0-rc.2`.
 
 ## Features
 
@@ -37,7 +37,7 @@ grep -n '"dsh-auto-team"' package.json
 
 If `grep` shows only 1 line (no `dsh.profile.bundles` entry), add `"dsh-auto-team"` to that array by hand, then restart.
 
-**Upgrade (local profile)**: after `pnpm build`, hard-linking only `lib/` into the profile does **not** update the `dsh-auto-team/package.json` version inside the profile (it stays `0.3.16`); you must re-`add`/re-`install`. The DSH-bundled pnpm on this machine is `11.28.5` (while `pnpm --version` on PATH is `10.34.7`); from the profile directory run `pnpm remove dsh-auto-team && pnpm add "file:$REPO"` (set `$REPO` to the repo root per "30-second tour" first); then `grep -n '"version"' node_modules/dsh-auto-team/package.json` should show `0.3.17` — restart the host and refresh the GUI; the always-on prompt is fixed when a session is created / the host loads, so reload the host and open a new session to get the new wording (existing sessions do not refresh).
+**Upgrade (local profile)**: after `pnpm build`, hard-linking only `lib/` into the profile does **not** update the `dsh-auto-team/package.json` version inside the profile (it stays `0.3.17`); you must re-`add`/re-`install`. The DSH-bundled pnpm on this machine is `11.28.5` (while `pnpm --version` on PATH is `10.34.7`); from the profile directory run `pnpm remove dsh-auto-team && pnpm add "file:$REPO"` (set `$REPO` to the repo root per "30-second tour" first); then `grep -n '"version"' node_modules/dsh-auto-team/package.json` should show `0.3.18` — restart the host and refresh the GUI; the always-on prompt is fixed when a session is created / the host loads, so reload the host and open a new session to get the new wording (existing sessions do not refresh).
 
 2. **Turn it on**: restart the host and refresh the GUI. The "auto team" capsule on the **left** of the composer is the per-session master switch, off by default; it is live only when all four are present — capsule, session-header button, right-side tab, settings section. Miss one and the install is incomplete.
 
@@ -180,7 +180,7 @@ Reproduce the whole chain in one line:
 export REPO="$(git rev-parse --show-toplevel)" && cd "$REPO" && pnpm typecheck && pnpm test && pnpm build && node --input-type=module -e "await import('./lib/index.js')" && node --input-type=module -e "await import('./lib/client.js')" && npm pack --dry-run --cache /tmp/npm-pack-cache
 ```
 
-- Baseline (measured 2026-12-22 on this machine, Node `v26.11.1`): `pnpm test` exits 0 with **2383 pass / 0 fail / 2 skipped** (2385 tests in total; the skips are the two optional real-host hooks `R24_REAL_RUN` and `R65_REAL_RUN`, which do not run by default and need no data from the local disk); `npm pack --dry-run` lists 9 files (`package.json`, `LICENSE`, both READMEs, `cordis.patch.yml`, both `lib/` bundles, `locale/en.json`, `locale/zh.json`), with `LICENSE` included automatically by npm.
+- Baseline (measured 2026-12-23 on this machine, Node `v26.11.1`): `pnpm test` exits 0 with **2424 pass / 0 fail / 2 skipped / 1 todo** (2427 tests in total; the skips are the two optional real-host hooks `R24_REAL_RUN` and `R65_REAL_RUN`, which do not run by default and need no data from the local disk; the single todo is the known leftover QA-DEF-02 — an already-`done` task whose acceptance is edited still waits for the re-run gate while holding the run lock); `npm pack --dry-run` lists 9 files (`package.json`, `LICENSE`, both READMEs, `cordis.patch.yml`, both `lib/` bundles, `locale/en.json`, `locale/zh.json`), with `LICENSE` included automatically by npm.
 - Do not bypass: `lib/` must be committed (it is the `pnpm add file:` install source); local imports carry the `.ts` extension; host and client never import each other and only talk over `GET/POST /api/auto-team`; host service access is concentrated in `src/host/adapters.ts`.
 
 ## Documentation

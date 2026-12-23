@@ -33,11 +33,14 @@ import type { RoleRepo } from '../roles/repo.ts'
 import type { HostMember } from '../adapters.ts'
 import {
   DEFAULT_MAX_CONCURRENT,
+  GATE_TIMEOUT_MS,
+  GATE_UNKNOWN_GRACE_MS,
   HOST_MEMBER_NAME_MAX,
   MAX_ATTEMPTS,
   MAX_CONCURRENT_LIMIT,
   RESUME_DEBOUNCE_MS,
 } from '../config.ts'
+import { gateVerdictOf } from '../gate/verdict.ts'
 import { depSatisfied, readyTasks, settleUnreachable } from '../plan/graph.ts'
 import { waitReasonOf } from '../plan/scope.ts'
 import { handoffBodiesFor, handoffMessages } from './handoff.ts'
@@ -1355,10 +1358,51 @@ export type StuckGateVerdict = 'complete' | 'fail'
 
 export function stuckGateOf(task: PlanTask): StuckGateVerdict | undefined {
   if (task.status !== 'gate') return undefined
-  const exitCode = task.evidence?.exitCode
-  if (exitCode === 0) return 'complete'
-  if (typeof exitCode === 'number' && Number.isFinite(exitCode) && exitCode !== 0) return 'fail'
+  const verdict = gateVerdictOf(task.evidence)
+  if (verdict === 'complete') return 'complete'
+  if (verdict === 'fail') return 'fail'
   return undefined
+}
+
+/**
+ * r91 R6：退出码 null 且无 timeout 标记的「未知证据」不得永久沉默。
+ *
+ * 纯状态转换：任务仍在 gate、本判定为 unknown、且距本次门禁尝试开始已超过
+ * `gateTimeoutMs + GATE_UNKNOWN_GRACE_MS` 时，追加**恰好一条** captain→user 可见告警
+ * （幂等键 `gate-unknown:<taskId>:<gateAttemptAt>`）。不伪造 done/rework，不改任务状态。
+ * watcher 的 unknown 分支（t6）与单测共用此函数，不再各自写文案/幂等。
+ */
+export function withGateUnknownAlert(
+  state: RunState,
+  taskId: string,
+  now: number,
+  gateTimeoutMs: number = GATE_TIMEOUT_MS,
+): RunState {
+  const task = state.plan.tasks.find((item) => item.id === taskId)
+  if (!task || task.status !== 'gate') return state
+  const evidence = task.evidence
+  if (gateVerdictOf(evidence) !== 'unknown') return state
+  const attemptAt = task.gateAttemptAt ?? state.taskTimes?.[taskId]?.startedAt ?? state.plannedAt
+  const effectiveTimeoutMs =
+    typeof gateTimeoutMs === 'number' && Number.isFinite(gateTimeoutMs) && gateTimeoutMs > 0
+      ? gateTimeoutMs
+      : GATE_TIMEOUT_MS
+  const after = attemptAt + effectiveTimeoutMs + GATE_UNKNOWN_GRACE_MS
+  if (now < after) return state
+  const key = `gate-unknown:${taskId}:${task.gateAttemptAt ?? 0}`
+  if (state.messages.some((message) => message.messageId === key)) return state
+  const message = makeMessage({
+    from: 'captain',
+    to: 'user',
+    taskId,
+    at: now,
+    body:
+      `【门禁未知】任务 ${taskId} 的门禁退出码为 null 且没有超时标记，已超过宽限期 ` +
+      `（有效超时 ${effectiveTimeoutMs}ms + ${GATE_UNKNOWN_GRACE_MS}ms 宽限）仍无结论：` +
+      `无法确认是通过、超时还是被外部终止，保持「待人工」不自动判失败。` +
+      `请人工核对该证据/日志并重新回执（命令：${evidence?.command ?? '无'}）。`,
+  })
+  return appendMessage(state, { ...message, messageId: key })
 }
 
 /** 回执应用：`done` 是任务完成的**唯一**写点（AC-19 的机械保证）。 */
@@ -1775,7 +1819,7 @@ function reviveForcedWaits(state: RunState, forced: ReadonlySet<string>): RunSta
  *  - `startedAt` / `endedAt` 都是「首次写入生效」——重派、重放回执、续跑都不得让用时漂移；
  *  - 没有 `startedAt` 就不写 `endedAt`（任务从未开始就被跳过时，用时口径是「未开始」而不是 0）。
  */
-function stampTaskTime(state: RunState, taskId: string, patch: TaskTimeRecord): RunState {
+export function stampTaskTime(state: RunState, taskId: string, patch: TaskTimeRecord): RunState {
   const current = state.taskTimes?.[taskId] ?? {}
   const next: TaskTimeRecord = { ...current }
   if (patch.startedAt !== undefined && next.startedAt === undefined) next.startedAt = patch.startedAt

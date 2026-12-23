@@ -4,7 +4,7 @@
 
 把当前 DeepSeek Harness 会话变成队长：目标拆成**带依赖的任务图**，按角色**并行**派出可续聊的子 Agent，完成必须过**质量门禁**，全过程在输入框左侧开关与右栏面板里可见可改。
 
-当前版本 `dsh-auto-team@0.3.17`（`package.json`），兼容 Node `^24.22.3 || >=26.13.1`、DSH `>=0.3.0-rc.2 <0.4.0`，client 运行时要求 React 19（peer `^19.3.1`，由宿主提供）；已验证插件在宿主 `0.3.0-rc.2` 上激活且工具可用。
+当前版本 `dsh-auto-team@0.3.18`（`package.json`），兼容 Node `^24.22.3 || >=26.13.1`、DSH `>=0.3.0-rc.2 <0.4.0`，client 运行时要求 React 19（peer `^19.3.1`，由宿主提供）；已验证插件在宿主 `0.3.0-rc.2` 上激活且工具可用。
 
 ## 特色
 
@@ -37,7 +37,7 @@ grep -n '"dsh-auto-team"' package.json
 
 `grep` 只有 1 行（缺 `dsh.profile.bundles`）时，手工在数组里补 `"dsh-auto-team"` 再重启。
 
-**升级（本地 profile）**：`pnpm build` 之后，只把 `lib/` 硬链进 profile **不会**更新 profile 里 `dsh-auto-team/package.json` 的版本（仍是旧版 `0.3.16`），必须重新 `add`/`install`。本机 DSH 内置的 pnpm 是 `11.28.5`（PATH 上的 `pnpm --version` 实测为 `10.34.7`），在 profile 目录执行 `pnpm remove dsh-auto-team && pnpm add "file:$REPO"`（`$REPO` 按「30 秒上手」先设为仓库根）；再 `grep -n '"version"' node_modules/dsh-auto-team/package.json` 确认已是 `0.3.17`，重启宿主并刷新 GUI；常驻提示词在会话创建/宿主加载时固化，需重载宿主并新开会话才会用新词（旧会话不刷新）。
+**升级（本地 profile）**：`pnpm build` 之后，只把 `lib/` 硬链进 profile **不会**更新 profile 里 `dsh-auto-team/package.json` 的版本（仍是旧版 `0.3.17`），必须重新 `add`/`install`。本机 DSH 内置的 pnpm 是 `11.28.5`（PATH 上的 `pnpm --version` 实测为 `10.34.7`），在 profile 目录执行 `pnpm remove dsh-auto-team && pnpm add "file:$REPO"`（`$REPO` 按「30 秒上手」先设为仓库根）；再 `grep -n '"version"' node_modules/dsh-auto-team/package.json` 确认已是 `0.3.18`，重启宿主并刷新 GUI；常驻提示词在会话创建/宿主加载时固化，需重载宿主并新开会话才会用新词（旧会话不刷新）。
 
 2. **打开开关**：重启宿主、刷新 GUI。输入框**左侧**的「自动团队」胶囊是按会话的总开关，默认关；判定生效要四者都在——胶囊、会话头按钮、右栏页签、设置页分区，只缺一个就是没装好。
 
@@ -180,7 +180,7 @@ npm pack --dry-run --cache /tmp/npm-pack-cache
 export REPO="$(git rev-parse --show-toplevel)" && cd "$REPO" && pnpm typecheck && pnpm test && pnpm build && node --input-type=module -e "await import('./lib/index.js')" && node --input-type=module -e "await import('./lib/client.js')" && npm pack --dry-run --cache /tmp/npm-pack-cache
 ```
 
-- 基线（2026-12-22 实测，本机 Node `v26.11.1`）：`pnpm test` 退出码 0，**2383 通过 / 0 失败 / 2 skipped**（共 2385 例；跳过的是 `R24_REAL_RUN`、`R65_REAL_RUN` 两个真机可选钩子，缺省不跑，门禁不依赖本机实盘数据）；`npm pack --dry-run` 9 个文件（`package.json`、`LICENSE`、中英两份 README、`cordis.patch.yml`、两份 `lib/`、`locale/en.json`、`locale/zh.json`），`LICENSE` 由 npm 自动收录。
+- 基线（2026-12-23 实测，本机 Node `v26.11.1`）：`pnpm test` 退出码 0，**2424 通过 / 0 失败 / 2 skipped / 1 todo**（共 2427 例；跳过的是 `R24_REAL_RUN`、`R65_REAL_RUN` 两个真机可选钩子，缺省不跑，门禁不依赖本机实盘数据；1 例 todo 是已知遗留 QA-DEF-02：已 `done` 任务改验收重跑门禁仍在 run 锁内等待）；`npm pack --dry-run` 9 个文件（`package.json`、`LICENSE`、中英两份 README、`cordis.patch.yml`、两份 `lib/`、`locale/en.json`、`locale/zh.json`），`LICENSE` 由 npm 自动收录。
 - 不要绕过：`lib/` 必须入库（`pnpm add file:` 的安装源）；本地 import 带 `.ts` 扩展名；host 与 client 零直接 import，只走 `GET/POST /api/auto-team`；宿主服务读取集中在 `src/host/adapters.ts`。
 
 ## 文档索引

@@ -261,6 +261,65 @@ async function seedStuck(
   store.save(state)
 }
 
+/** r91 迁移夹具：同 run 的 8 张占位卡各有真实在册成员（否则巡检/reconcile 会把找不到成员的 running 标成 interrupted）。 */
+const FILL_MEMBERS: HostMember[] = [
+  { id: MEMBER_ID, name: MEMBER_NAME, status: 'running' },
+  ...Array.from({ length: 8 }, (_, i) => ({
+    id: `fill-member-${i + 1}`,
+    name: `占位成员-t${i + 2}`,
+    status: 'running',
+  })),
+]
+
+/**
+ * r91 迁移：门禁队列已按 run 分链（悬挂门禁不占跨 run 队列位），队列满只能在**同一个 run**
+ * 内构造：目标卡 t1 与 8 张占位卡 t2..t9 同处一个 run，占位卡各占一个排队门禁，把本 run
+ * 的队深推满（上限 8）。占位卡进度是新的（progress.at = T0）→ 第一拍巡检不会取它们。
+ */
+function seedQueueFullRun(
+  store: RunsStore,
+  options: { releaseFile: string; targetAcceptance: string },
+): void {
+  const plannedAt = T0 - 7 * MIN
+  const target = taskOf({ acceptance: options.targetAcceptance })
+  const fills: PlanTask[] = Array.from({ length: 8 }, (_, i) =>
+    taskOf({
+      id: `t${i + 2}`,
+      title: `占位门禁 ${i + 1}`,
+      status: 'running',
+      acceptance: waitingGateScript(options.releaseFile),
+      memberId: `fill-member-${i + 1}`,
+    }),
+  )
+  const tasks = [target, ...fills]
+  const state: RunState = {
+    version: RUN_STATE_VERSION,
+    plan: {
+      runId: RUN,
+      sessionId: SESSION,
+      createdAt: plannedAt,
+      status: 'dispatching',
+      tasks,
+      maxConcurrent: 3,
+    },
+    plannedAt,
+    messages: [],
+    bindings: tasks.map((task) =>
+      bindingOf({
+        taskId: task.id,
+        memberId: task.memberId ?? MEMBER_ID,
+        name: task.id === 't1' ? MEMBER_NAME : `占位成员-${task.id}`,
+      }),
+    ),
+    routeAudits: [],
+    taskTimes: Object.fromEntries(tasks.map((task) => [task.id, { startedAt: T0 - 6 * MIN }])),
+    progress: Object.fromEntries(
+      fills.map((task) => [task.memberId ?? '', { at: T0, calls: 1 }]),
+    ),
+  }
+  store.save(state)
+}
+
 async function enable(h: Harness, sessionId = SESSION): Promise<void> {
   const toggled = await h.act(sessionId, { type: 'toggle', enabled: true })
   assert.equal(toggled.error, undefined, `toggle 必须受理：${toggled.error ?? ''}`)
@@ -455,23 +514,18 @@ test('r85-I04 门禁队列满导致代跑被拒：回退 silentFinish、保留 a
     await enable(h)
     const targetCounter = join(home, 'gate-i04-target.txt')
     const releaseFile = join(home, 'release-i04.txt')
-    // 8 个「活跃」填充任务：各占一个门禁，把串行队列（上限 8）占满。
+    // 8 个「活跃」占位任务：与目标同 run，各占一个门禁，把**本 run** 的串行队列（上限 8）占满
+    // （r91 起队列按 run 分链，跨 run 的门禁不再互相占位）。
     // 门禁脚本一直等到 release 文件出现才退出 → 第一拍巡检时 8 个都还在飞，队深恰为 8。
     // 它们的 progress 是新的 → 巡检不会取它们（只有目标会被巡检取中）。
-    for (let i = 0; i < 8; i += 1) {
-      await seedStuck(h, store, taskOf({ acceptance: waitingGateScript(releaseFile) }), {
-        runId: `run-i04-fill-${i}`,
-        // 收口态的 plan 不会被 autoDispatcher.tick 排队等 run 锁（否则 tick 会先 await 填充 run 的
-        // 门禁而卡住，本轮巡检根本走不到）；receipt 动作本身不看 plan.status，仍能占住门禁队列。
-        plan: { status: 'terminated' },
-        progress: { [MEMBER_ID]: { at: T0, calls: 1 } },
-      })
-    }
-    await seedStuck(h, store, taskOf({ acceptance: gateScript(targetCounter, 0) }))
+    seedQueueFullRun(store, {
+      releaseFile,
+      targetAcceptance: gateScript(targetCounter, 0),
+    })
 
     // 直接走既有 receipt 动作占满队列（不锁 await：8 个门禁在队列里串行排着）。
     const fillActs = Array.from({ length: 8 }, (_, i) =>
-      h.act(SESSION, { type: 'receipt', taskId: 't1' }, `run-i04-fill-${i}`),
+      h.act(SESSION, { type: 'receipt', taskId: `t${i + 2}` }, RUN),
     )
     // 等 8 个门禁都真的在队列里（计数文件此刻不该有 target，但 fill 门禁已启动）。
     await sleep(120)
@@ -491,10 +545,11 @@ test('r85-I04 门禁队列满导致代跑被拒：回退 silentFinish、保留 a
     // 放行填充门禁 → 全部退出 → 队列排空。
     writeFileSync(releaseFile, 'go')
     for (const job of fillActs) await job
+    const fillIds = Array.from({ length: 8 }, (_, i) => `t${i + 2}`)
     await waitFor(
       () =>
-        Array.from({ length: 8 }, (_, i) => taskOfRun(store, `run-i04-fill-${i}`)?.status).every(
-          (status) => status === 'done',
+        fillIds.every(
+          (id) => store.load(RUN)?.plan.tasks.find((task) => task.id === id)?.status === 'done',
         ),
       '填充门禁全部完成',
       10_000,
@@ -515,7 +570,7 @@ test('r85-I04 门禁队列满导致代跑被拒：回退 silentFinish、保留 a
       1,
       '成功账本恰一条',
     )
-  })
+  }, { members: [...FILL_MEMBERS] })
 })
 
 test('r85-I05 慢门禁在飞期间下一拍与时钟推进都不会重复触发（task 已进入 gate，巡检不再取它）', async () => {
@@ -638,17 +693,14 @@ test('r85-I06 idle 快路径触发被拒（队列满）→ 回退 silentFinish �
     await enable(h)
     const targetCounter = join(home, 'gate-i06-target.txt')
     const releaseFile = join(home, 'release-i06.txt')
-    for (let i = 0; i < 8; i += 1) {
-      await seedStuck(h, store, taskOf({ acceptance: waitingGateScript(releaseFile) }), {
-        runId: `run-i06-fill-${i}`,
-        plan: { status: 'terminated' },
-        progress: { [MEMBER_ID]: { at: T0, calls: 1 } },
-      })
-    }
-    await seedStuck(h, store, taskOf({ acceptance: gateScript(targetCounter, 0) }))
+    // r91 迁移：队列满在同一个 run 内构造（见 seedQueueFullRun）。
+    seedQueueFullRun(store, {
+      releaseFile,
+      targetAcceptance: gateScript(targetCounter, 0),
+    })
     await enableWatch(h)
     const fillActs = Array.from({ length: 8 }, (_, i) =>
-      h.act(SESSION, { type: 'receipt', taskId: 't1' }, `run-i06-fill-${i}`),
+      h.act(SESSION, { type: 'receipt', taskId: `t${i + 2}` }, RUN),
     )
     await sleep(120)
     emitRunning(h)
@@ -662,10 +714,11 @@ test('r85-I06 idle 快路径触发被拒（队列满）→ 回退 silentFinish �
 
     writeFileSync(releaseFile, 'go')
     for (const job of fillActs) await job
+    const fillIds = Array.from({ length: 8 }, (_, i) => `t${i + 2}`)
     await waitFor(
       () =>
-        Array.from({ length: 8 }, (_, i) => taskOfRun(store, `run-i06-fill-${i}`)?.status).every(
-          (status) => status === 'done',
+        fillIds.every(
+          (id) => store.load(RUN)?.plan.tasks.find((task) => task.id === id)?.status === 'done',
         ),
       '填充门禁全部完成',
       10_000,
@@ -678,7 +731,7 @@ test('r85-I06 idle 快路径触发被拒（队列满）→ 回退 silentFinish �
     assert.equal(gateRuns(targetCounter), 1, '重试时门禁恰跑一次')
     assert.equal(done.autoReceipt?.exitCode, 0, '重试成功应写 autoReceipt 退出码 0')
     assert.equal(noticesOf(store).filter((message) => /宿主代跑门禁/.test(message.body)).length, 1, '成功账本恰一条')
-  }, { settings: { stallMs: 300_000 } }) // 停滞告警阈值拉到 5 分钟：避免 4 分钟时的告警写 progress 抹掉 calls、换掉幂等键
+  }, { members: [...FILL_MEMBERS], settings: { stallMs: 300_000 } }) // 停滞告警阈值拉到 5 分钟：避免 4 分钟时的告警写 progress 抹掉 calls、换掉幂等键
 })
 
 test('r85-I07 团队暂停时 idle 触发 receipt 被拒(PAUSED) → 键被清、回退 silentFinish；恢复后到 due 周期再触发', async () => {

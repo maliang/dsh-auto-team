@@ -289,26 +289,51 @@ export interface MemberIdentityView {
  * 取 `plannedAt` 最大的那份（计划越新越相关），同一时刻再用 `createdAt`、`runId` 兜底，
  * 保证结果确定而不是依赖目录遍历顺序。
  *
- * **按请求 taskId 命中 binding（复用成员的修正）**：同一个 memberId 名下可能有多张卡
- * （`bindings` 追加多条），只按「最新一条」解析会让成员拿第二张卡后，receipt 仍被当成
- * 首张卡的身份而回 FORBIDDEN、status 也永远显示首张卡。所以调用方给了 `taskId` 时先精确
- * 找 `memberId` 相同、`!retired`、`binding.taskId === taskId` 的那条绑定；找不到（或没给
- * taskId）才退化成「该成员最新一条未退休绑定」的旧行为。**只按绑定归属命中**，不因为
- * 「run 里有这个 taskId」就放行——别人名下的任务 id 仍然解析不到本成员身份。
+ * **按请求 taskId 命中归属（复用成员 + r91 丢失 binding 的修正）**：同一个 memberId 名下
+ * 可能有多张卡（`bindings` 追加多条），只按「最新一条」解析会让成员拿第二张卡后，receipt
+ * 仍被当成首张卡的身份而回 FORBIDDEN、status 也永远显示首张卡。所以调用方给了 `taskId`
+ * 时先在（给了 `runId` 就只在该 run）精确找 `memberId` 相同、`!retired`、
+ * `binding.taskId === taskId` 的那条绑定；找不到再看 `plan.tasks` 里**该任务 `memberId`
+ * 就是本成员**、且该成员对这张卡**没有任何退休绑定记录**的归属（r91：复用成员的 t3 卡
+ * 因并发合并丢过 binding，不能因此把本人提交拒成 FORBIDDEN；而 r56 明确退休的绑定仍不提供
+ * 身份）。两者都命中不到（或没给 taskId）才退化成「该成员最新一条未退休绑定」的旧行为。
+ * **只按归属命中**，不因为「run 里有这个 taskId」就放行——别人名下的任务仍解析不到本成员身份。
  *
  * **只判身份，不判开关**：这里刻意不看 `settings.enabled`——身份解析与准入是两件事。
  * 成员自助（status/receipt）的准入必须再叠一层 `memberSelfServiceOf`：开关关闭时
  * 两个工具都要回 tools.ts 的 `NOT_ENABLED` 原文案，不能一个放行一个被桥拦。
  */
-export function memberIdentityOf(deps: ToolsDeps, meta: unknown, taskId?: string): MemberIdentityView | null {
+export function memberIdentityOf(deps: ToolsDeps, meta: unknown, taskId?: string, runId?: string): MemberIdentityView | null {
   const agentId = agentIdOf(meta)
   if (agentId === undefined) return null
   const wanted = typeof taskId === 'string' && taskId.trim() !== '' ? taskId.trim() : undefined
-  // ① 请求带了 taskId：先只认「本成员 + 未退休 + 绑定任务正是它」的那条，命中即返回。
-  const exact = wanted === undefined ? null : memberIdentityAcrossRuns(deps, agentId, wanted)
-  // ② 没给 taskId 或精确命中不到：退化为旧行为（该成员最新一条未退休绑定）。
-  const hit = exact ?? memberIdentityAcrossRuns(deps, agentId, undefined)
+  const wantedRun = typeof runId === 'string' && runId.trim() !== '' ? runId.trim() : undefined
+  // ① 请求带了 taskId：先在指定 run（或全部 run）认本成员对该任务的有效归属，命中即返回。
+  if (wanted !== undefined) {
+    const exact = memberExactIdentity(deps, agentId, wanted, wantedRun)
+    if (exact !== null) return identityViewOf(exact)
+  }
+  // ② 给了 runId（复核/回执显式锁定那份 run）：先在该 run 里找本成员（未退休绑定，或
+  //    binding 丢失但 plan.memberId 指向本人的卡）——复核目标卡不属于本人也要先认出本人。
+  if (wantedRun !== undefined) {
+    const state = deps.store.load(wantedRun)
+    const local = state === null ? null : memberIdentityInState(state, agentId)
+    if (local !== null) return identityViewOf(local)
+  }
+  // ③ 没给 taskId / 精确命中不到 / 指定 run 里没有本成员：退化为跨 run 的最新有效身份
+  //   （旧行为：最新一条未退休绑定；若绑定曾丢失但有 plan 归属的本人卡，也可认领）。
+  const hit = memberIdentityAcrossRuns(deps, agentId)
   if (hit === null) return null
+  return identityViewOf(hit)
+}
+
+interface MemberIdentityHit {
+  state: RunState
+  binding: MemberBinding
+  task: PlanTask
+}
+
+function identityViewOf(hit: MemberIdentityHit): MemberIdentityView {
   return {
     runId: hit.state.plan.runId,
     sessionId: hit.state.plan.sessionId,
@@ -318,25 +343,92 @@ export function memberIdentityOf(deps: ToolsDeps, meta: unknown, taskId?: string
 }
 
 /**
- * 跨 run 找成员的绑定身份；`taskId` 非空时只考虑绑定到该任务的（找不到返回 null，
- * **不**退化成该 run 的其它绑定——否则精确命中的语义会被别的 run 悄悄放回旧行为）。
+ * 指定任务上的**精确归属**：未退休绑定，或（r91）无任何退休绑定记录时按 `plan.task.memberId`
+ * 认领。给了 `runId` 只在那一份 run 里找（跨 run 同名 taskId 不会串）。
+ */
+function memberExactIdentity(
+  deps: ToolsDeps,
+  agentId: string,
+  taskId: string,
+  runId: string | undefined,
+): MemberIdentityHit | null {
+  let best: MemberIdentityHit | null = null
+  const consider = (state: RunState): void => {
+    const hit = memberOwnershipInState(state, agentId, taskId)
+    if (hit === null) return
+    if (best === null || newerBinding(state, best.state)) best = { state, binding: hit.binding, task: hit.task }
+  }
+  if (runId !== undefined) {
+    const state = deps.store.load(runId)
+    if (state !== null) consider(state)
+  } else {
+    for (const summary of deps.store.list()) {
+      const state = deps.store.load(summary.runId)
+      if (state !== null) consider(state)
+    }
+  }
+  return best
+}
+
+/**
+ * 一份 run 里该成员的有效身份：优先最新一条未退休绑定；一条活的都没有时，才看
+ * `plan.memberId` 指向本人、且没有任何退休绑定记录的卡（r91 丢失 binding 的复核人/本人）。
+ */
+function memberIdentityInState(state: RunState, agentId: string): MemberIdentityHit | null {
+  const latest = latestBindingFor(state, agentId, undefined)
+  if (latest !== undefined) {
+    const task = state.plan.tasks.find((item) => item.id === latest.taskId)
+    if (task !== undefined) return { state, binding: latest, task }
+  }
+  for (const task of state.plan.tasks) {
+    if (task.memberId !== agentId) continue
+    const hit = memberOwnershipInState(state, agentId, task.id)
+    if (hit !== null) return { state, binding: hit.binding, task: hit.task }
+  }
+  return null
+}
+
+function memberOwnershipInState(
+  state: RunState,
+  agentId: string,
+  taskId: string,
+): { binding: MemberBinding; task: PlanTask } | null {
+  const owned = state.bindings.filter((binding) => binding.memberId === agentId && binding.taskId === taskId)
+  const active = latestBindingFor(state, agentId, taskId)
+  if (active !== undefined) {
+    const task = state.plan.tasks.find((item) => item.id === taskId)
+    return task === undefined ? null : { binding: active, task }
+  }
+  // r56：该成员对这张卡有过绑定（已 retired）就不允许凭 plan.memberId 复活身份，保持旧语义。
+  if (owned.length > 0) return null
+  const task = state.plan.tasks.find((item) => item.id === taskId)
+  if (task === undefined || task.memberId !== agentId) return null
+  const template = latestBindingFor(state, agentId, undefined)
+  const binding: MemberBinding = {
+    taskId: task.id,
+    roleId: task.roleId,
+    memberId: agentId,
+    name: template?.name ?? agentId,
+    spawnedAt: template?.spawnedAt ?? state.plannedAt ?? 0,
+  }
+  return { binding, task }
+}
+
+/**
+ * 跨 run 找成员的最新有效身份（每份 run 的判据见 {@link memberIdentityInState}）。
+ * 多个 run 命中时取 `plannedAt` 最大的那份（同一时刻按 `createdAt`、`runId` 兜底）。
  */
 function memberIdentityAcrossRuns(
   deps: ToolsDeps,
   agentId: string,
-  taskId: string | undefined,
-): { state: RunState; binding: MemberBinding; task: PlanTask } | null {
-  let best: { state: RunState; binding: MemberBinding; task: PlanTask } | null = null
+): MemberIdentityHit | null {
+  let best: MemberIdentityHit | null = null
   for (const summary of deps.store.list()) {
     const state = deps.store.load(summary.runId)
     if (state === null) continue
-    const binding = latestBindingFor(state, agentId, taskId)
-    if (binding === undefined) continue
-    const task = state.plan.tasks.find((item) => item.id === binding.taskId)
-    if (task === undefined) continue
-    if (best === null || newerBinding(state, best.state)) {
-      best = { state, binding, task }
-    }
+    const hit = memberIdentityInState(state, agentId)
+    if (hit === null) continue
+    if (best === null || newerBinding(state, best.state)) best = hit
   }
   return best
 }
@@ -361,8 +453,8 @@ function latestBindingFor(state: RunState, agentId: string, taskId: string | und
  * 「一个放行一个拒绝 + 两处文案」对用户是纯噪音。现在两个工具共用这一个谓词，
  * 关闭时都回本文件的 `NOT_ENABLED` 原文案；开启时都放行，receipt 仍走 `bridge.act` 同一道门禁。
  */
-function memberSelfServiceOf(deps: ToolsDeps, meta: unknown, taskId?: string): MemberIdentityView | null {
-  const member = memberIdentityOf(deps, meta, taskId)
+function memberSelfServiceOf(deps: ToolsDeps, meta: unknown, taskId?: string, runId?: string): MemberIdentityView | null {
+  const member = memberIdentityOf(deps, meta, taskId, runId)
   if (member === null) return null
   return deps.bridge.enabled(member.sessionId) ? member : null
 }
@@ -412,7 +504,7 @@ function memberForRequest(
   requestedTaskId: string | undefined,
   requestedRunId: string | undefined,
 ): { ok: true; member: MemberIdentityView } | { ok: false; code: 'FORBIDDEN'; error: string } | null {
-  const member = memberSelfServiceOf(deps, meta, requestedTaskId)
+  const member = memberSelfServiceOf(deps, meta, requestedTaskId, requestedRunId)
   if (member === null) return null
   if (requestedTaskId !== undefined && member.binding.taskId !== requestedTaskId) {
     const owned = memberTaskIdsOf(deps, member)
@@ -441,11 +533,12 @@ function memberForRequest(
 /**
  * t18：复核身份解析（auto_team_review 专用）—— 只按 agentId 认成员，不要求目标 taskId
  * 等于 binding.taskId（自动召集的 QA 成员绑在 pending[0] 上，却要验整批 t3/t4…）。
+ * 身份本身仍按请求 taskId/runId 精确优先（r91：成员名下卡丢了 binding 时凭 plan.memberId
+ * 归属仍能解析出本人身份）；「目标任务是否存在于本 run」的校验保持不变。
  *
  * 与 memberForRequest 的差别只在「目标任务归属」这一条：
  *  - runId 仍锁死到 binding 所在的那份 run（给了错 runId 照样 FORBIDDEN，文案不变）；
  *  - 目标 taskId 必须真实存在于该 run 的 plan 里（不在 → 沿用归属拒绝文案）；
- *  - 不按请求 taskId 挑 binding（memberIdentityOf 的精确匹配会跨 run 找同名任务，复核不走那条）。
  * 放行后由 bridge.act('reviewTask') 再做「评审人不得是原作者」与任务状态校验。
  *
  * 返回 `null` = 「根本不是成员」：调用方照旧回 `NOT_ENABLED`，与既有文案一致。
@@ -456,7 +549,7 @@ function memberForReviewRequest(
   requestedTaskId: string,
   requestedRunId: string | undefined,
 ): { ok: true; member: MemberIdentityView } | { ok: false; code: 'FORBIDDEN'; error: string } | null {
-  const member = memberSelfServiceOf(deps, meta)
+  const member = memberSelfServiceOf(deps, meta, requestedTaskId, requestedRunId)
   if (member === null) return null
   if (requestedRunId !== undefined && requestedRunId !== member.runId) {
     return {
@@ -1170,11 +1263,13 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
       async handler(args, meta) {
         const sessionId = sessionOf(meta)
         const requestedTaskId = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+        const requestedRunId = runIdOf(args)
         // 队长路径完全不变；未启用时才尝试成员身份 —— 且开关关闭的 run 里成员也不放行
         // （memberSelfServiceOf 与 status 同一谓词）。放行后仍由 bridge.act 走同一道门禁。
         // 身份解析带上本次请求的 taskId：复用成员有多条绑定时，命中「本请求那张卡」而不是首张。
+        // r91：同时带 runId，并在该 run 里允许按 plan.task.memberId 归属认领丢失 binding 的本人卡。
         const leaderMode = deps.bridge.enabled(sessionId)
-        const member = leaderMode ? null : memberSelfServiceOf(deps, meta, requestedTaskId)
+        const member = leaderMode ? null : memberSelfServiceOf(deps, meta, requestedTaskId, requestedRunId)
         if (!leaderMode && member === null) return { ok: false, error: NOT_ENABLED }
 
         const taskId = requestedTaskId
@@ -1201,7 +1296,7 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
         // 成员的门禁必须落在 run 所属会话上：成员的 agent id 不是任何一份 run 的 sessionId。
         const targetSessionId = member === null ? sessionId : member.sessionId
         // t3：传了 runId 就只在那份 run 上跑门禁（同一道 preflightGate + acceptance）。
-        const runId = runIdOf(args)
+        const runId = requestedRunId
         const targetError = runTargetError(deps.store, targetSessionId, runId)
         if (targetError) return targetError
         const result = await deps.bridge.act(
@@ -1255,11 +1350,14 @@ export function buildToolSpecs(deps: ToolsDeps): ToolSpec[] {
       async handler(args, meta) {
         const sessionId = sessionOf(meta)
         const requestedRunId = runIdOf(args)
+        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : ''
         const leaderMode = deps.bridge.enabled(sessionId)
         // 旧优先级先保住：非成员（开关关闭 / 无绑定）一律先回 NOT_ENABLED，不能因为参数
         // 缺失就换一句「taskId 不能为空」——r30 ⑤ 逐字钉着这条文案。
-        if (!leaderMode && memberSelfServiceOf(deps, meta) === null) return { ok: false, error: NOT_ENABLED }
-        const taskId = typeof args.taskId === 'string' ? args.taskId.trim() : ''
+        // r91：身份解析带请求 taskId/runId（丢失 binding 的本人卡按 plan.memberId 归属仍可解析）。
+        if (!leaderMode && memberSelfServiceOf(deps, meta, taskId, requestedRunId) === null) {
+          return { ok: false, error: NOT_ENABLED }
+        }
         if (taskId === '') return { ok: false, error: 'taskId 不能为空' }
         // verdict 只接受 pass|fail：面板/脚本塞别的字符串时不能当成 pass 静默放行。
         if (args.verdict !== 'pass' && args.verdict !== 'fail') {
